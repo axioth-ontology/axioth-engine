@@ -5,11 +5,14 @@
 import type { Schema, Table } from './ddl';
 
 export type Reuse = { iri: string; label: string; ontology: string; rel: 'sub' | 'eq' };
-export type DClass = { id: string; table: string; name: string; label: string; labelKo?: string; comment: string | null; include: boolean; reuse?: Reuse | null; reified?: boolean };
+// keys: owl:hasKey로 적을 식별자 속성 이름
+export type DClass = { id: string; table: string; name: string; label: string; labelKo?: string; comment: string | null; include: boolean; reuse?: Reuse | null; reified?: boolean; keys?: string[] };
 export type DProp = {
   id: string; kind: 'data' | 'object'; table: string; columns: string[]; name: string; label: string; labelKo?: string; comment: string | null; include: boolean;
   domain: string; range: string; // 데이터 속성의 range는 xsd 타입, 객체 속성은 클래스 id
   refTable?: string; refColumns?: string[]; join?: boolean; reuse?: Reuse | null;
+  // codeList: 값을 문자열 대신 SKOS 개념으로(scheme은 개념 체계 이름), unit: 숫자 값의 QUDT 단위
+  codeList?: { scheme: string; values: string[] } | null; unit?: { iri: string; label: string } | null;
 };
 export type Draft = { ns: string; classes: DClass[]; props: DProp[]; tables: Table[]; notes: string[] };
 
@@ -94,18 +97,22 @@ const iriOfProp = (d: Draft, p: DProp) => `${d.ns}${p.name}`;
 // 행의 IRI: 기본키 열로 만든다(…/Class/키). 기본키가 없으면 모든 열을 쓴다.
 const keyCols = (t: Table) => (t.pk.length ? t.pk : t.columns.map((c) => c.name));
 const resBase = (d: Draft, c: DClass) => `${d.ns.replace(/[#/]$/, '')}/${c.name.toLowerCase()}/`;
+const nsBase = (d: Draft) => d.ns.replace(/[#/]$/, '');
+export const conceptBase = (d: Draft, p: DProp) => `${nsBase(d)}/${p.codeList!.scheme.replace(/Scheme$/, '').toLowerCase()}/`;
 const templ = (d: Draft, c: DClass, cols: string[]) => `${resBase(d, c)}${cols.map((x) => `{${x}}`).join('/')}`;
 
 // title은 화면 언어로 적었을 수 있으므로 그 언어 태그를 붙인다(영어 글자만이면 @en).
 export function ontologyTurtle(d: Draft, title: string, date: string, locale = 'en') {
   const titleLang = /^[\x00-\x7f]*$/.test(title) ? 'en' : locale.toLowerCase();
-  const L = [`@prefix : <${d.ns}> .`, '@prefix owl: <http://www.w3.org/2002/07/owl#> .', '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .', '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .', '@prefix dcterms: <http://purl.org/dc/terms/> .', '',
+  const L = [`@prefix : <${d.ns}> .`, '@prefix owl: <http://www.w3.org/2002/07/owl#> .', '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .', '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .', '@prefix dcterms: <http://purl.org/dc/terms/> .', '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .', '@prefix qudt: <http://qudt.org/schema/qudt/> .', '',
     `<${d.ns.replace(/[#/]$/, '')}> a owl:Ontology ;`, `  rdfs:label ${lit(title)}@${titleLang} ;`, `  dcterms:created "${date}"^^xsd:date ;`, `  rdfs:comment "Draft made from a relational schema by Axioth Ontology Hub. Review the names, definitions and reuse choices before publishing."@en .`, ''];
   for (const c of d.classes.filter((x) => x.include)) {
     const parts = [`:${c.name} a owl:Class`, `rdfs:label ${lit(c.label)}@en`];
     if (c.labelKo) parts.push(`rdfs:label ${lit(c.labelKo)}@${locale.toLowerCase()}`);
     if (c.comment) parts.push(`rdfs:comment ${lit(c.comment)}@en`);
     if (c.reuse) parts.push(`${c.reuse.rel === 'eq' ? 'owl:equivalentClass' : 'rdfs:subClassOf'} <${c.reuse.iri}>`);
+    // 식별자마다 따로 적는다(하나의 hasKey에 여럿을 넣으면 '모두 같아야 같은 것'인 복합 키가 된다).
+    for (const k of c.keys || []) parts.push(`owl:hasKey ( :${k} )`);
     L.push(parts.join(' ;\n  ') + ' .');
   }
   L.push('');
@@ -115,15 +122,29 @@ export function ontologyTurtle(d: Draft, title: string, date: string, locale = '
   for (const [, ps] of groups) {
     const p = ps[0];
     const doms = [...new Set(ps.map((x) => classById(d, x.domain)!.name))];
-    const range = p.kind === 'data' ? `xsd:${p.range}` : classById(d, p.range)?.include ? `:${classById(d, p.range)!.name}` : null;
-    const parts = [`:${p.name} a ${p.kind === 'data' ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'}`, `rdfs:label ${lit(p.label)}@en`];
+    const code = ps.find((x) => x.codeList)?.codeList;
+    const range = code ? `skos:Concept` : p.kind === 'data' ? `xsd:${p.range}` : classById(d, p.range)?.include ? `:${classById(d, p.range)!.name}` : null;
+    const parts = [`:${p.name} a ${p.kind === 'data' && !code ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'}`, `rdfs:label ${lit(p.label)}@en`];
     if (p.labelKo) parts.push(`rdfs:label ${lit(p.labelKo)}@${locale.toLowerCase()}`);
     const comment = ps.find((x) => x.comment)?.comment;
     if (comment) parts.push(`rdfs:comment ${lit(comment)}@en`);
     parts.push(doms.length === 1 ? `rdfs:domain :${doms[0]}` : `rdfs:domain [ a owl:Class ; owl:unionOf ( ${doms.map((x) => `:${x}`).join(' ')} ) ]`);
     if (range) parts.push(`rdfs:range ${range}`);
     if (p.reuse) parts.push(`${p.reuse.rel === 'eq' ? 'owl:equivalentProperty' : 'rdfs:subPropertyOf'} <${p.reuse.iri}>`);
+    const unit = ps.find((x) => x.unit)?.unit;
+    if (unit) parts.push(`qudt:hasUnit <${unit.iri}>`);
     L.push(parts.join(' ;\n  ') + ' .');
+  }
+  // 코드 목록: 개념 체계와 값마다 개념 하나
+  const schemes = new Map<string, { p: DProp; values: Set<string> }>();
+  for (const p of d.props.filter((x) => x.include && x.codeList && classById(d, x.domain)?.include)) {
+    const e = schemes.get(p.codeList!.scheme) || { p, values: new Set<string>() };
+    p.codeList!.values.forEach((v) => e.values.add(v));
+    schemes.set(p.codeList!.scheme, e);
+  }
+  for (const [scheme, { p, values }] of schemes) {
+    L.push('', `:${scheme} a skos:ConceptScheme ;\n  rdfs:label ${lit(`${p.label} codes`)}@en .`);
+    for (const v of values) L.push(`<${conceptBase(d, p)}${encodeURIComponent(v)}> a skos:Concept ;\n  skos:prefLabel ${lit(v)} ;\n  skos:notation ${lit(v)} ;\n  skos:inScheme :${scheme} .`);
   }
   return L.join('\n') + '\n';
 }
@@ -134,7 +155,8 @@ export function r2rmlTurtle(d: Draft) {
     const t = tableOf(d, c.table);
     const poms: string[] = [];
     for (const p of d.props.filter((x) => x.include && x.domain === c.id && x.table === c.table && !x.join)) {
-      if (p.kind === 'data') poms.push(`rr:predicateObjectMap [ rr:predicate :${p.name} ; rr:objectMap [ rr:column "${p.columns[0]}" ; rr:datatype xsd:${p.range} ] ]`);
+      if (p.kind === 'data' && p.codeList) poms.push(`rr:predicateObjectMap [ rr:predicate :${p.name} ; rr:objectMap [ rr:template "${conceptBase(d, p)}{${p.columns[0]}}" ] ]`);
+      else if (p.kind === 'data') poms.push(`rr:predicateObjectMap [ rr:predicate :${p.name} ; rr:objectMap [ rr:column "${p.columns[0]}" ; rr:datatype xsd:${p.range} ] ]`);
       else {
         const target = classById(d, p.range);
         if (!target?.include) continue;
@@ -171,7 +193,7 @@ export function sampleTriples(d: Draft) {
       if (!s) continue;
       out.push(`${s} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${iriOfClass(d, c)}> .`);
       for (const p of d.props.filter((x) => x.include && x.domain === c.id && x.table === c.table && !x.join)) {
-        if (p.kind === 'data') { const v = row[p.columns[0]]; if (v != null) out.push(`${s} <${iriOfProp(d, p)}> ${ntLit(v, p.range)} .`); continue; }
+        if (p.kind === 'data') { const v = row[p.columns[0]]; if (v != null) out.push(`${s} <${iriOfProp(d, p)}> ${p.codeList ? `<${conceptBase(d, p)}${enc(v)}>` : ntLit(v, p.range)} .`); continue; }
         const target = classById(d, p.range);
         if (!target?.include) continue;
         const tt = tableOf(d, target.table);
@@ -197,12 +219,15 @@ export function sampleTriples(d: Draft) {
 }
 
 // 기본 테스트: 클래스마다 인스턴스가 있는지, 객체 속성이 가리키는 대상이 실제로 있는지(끊긴 참조), 한 단계 조인이 답을 내는지.
-export type DTest = { id: string; kind: 'count' | 'dangling' | 'join'; title: string; sparql: string; expect: 'some' | 'none' };
+export type DTest = { id: string; kind: 'count' | 'dangling' | 'join' | 'code'; title: string; sparql: string; expect: 'some' | 'none' };
 export function draftTests(d: Draft): DTest[] {
   const P = `PREFIX : <${d.ns}>\n`;
   const tests: DTest[] = [];
   const live = d.classes.filter((c) => c.include && tableOf(d, c.table).rows.length);
   for (const c of live) tests.push({ id: `count-${c.name}`, kind: 'count', title: c.name, sparql: `${P}SELECT (COUNT(?x) AS ?n) WHERE { ?x a :${c.name} }`, expect: 'some' });
+  for (const p of d.props.filter((x) => x.include && x.codeList && classById(d, x.domain)?.include)) {
+    tests.push({ id: `code-${p.id}`, kind: 'code', title: `${classById(d, p.domain)!.name} → ${p.name} → ${p.codeList!.scheme}`, sparql: `${P}PREFIX skos: <http://www.w3.org/2004/02/skos/core#>\nSELECT ?s ?o WHERE { ?s :${p.name} ?o FILTER NOT EXISTS { ?o skos:inScheme :${p.codeList!.scheme} } } LIMIT 20`, expect: 'none' });
+  }
   for (const p of d.props.filter((x) => x.include && x.kind === 'object' && classById(d, x.domain)?.include && classById(d, x.range)?.include)) {
     const dom = classById(d, p.domain)!, rng = classById(d, p.range)!;
     tests.push({ id: `dangling-${p.name}`, kind: 'dangling', title: `${dom.name} → ${p.name} → ${rng.name}`, sparql: `${P}SELECT ?s ?o WHERE { ?s :${p.name} ?o FILTER NOT EXISTS { ?o a :${rng.name} } } LIMIT 20`, expect: 'none' });

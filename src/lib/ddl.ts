@@ -1,7 +1,8 @@
 // SQL DDL(CREATE TABLE, ALTER TABLE … FOREIGN KEY, COMMENT ON)과 INSERT 문을 읽는다. 브라우저에서 돌며 데이터는 밖으로 나가지 않는다.
 // PostgreSQL·MySQL·SQLite에서 흔한 문법만 다룬다. 읽지 못한 문장은 건너뛰고 경고로 남긴다.
 
-export type Column = { name: string; type: string; nullable: boolean; comment: string | null };
+// enumValues: ENUM('a','b') 타입이나 CHECK (열 IN ('a','b'))로 정해진 값 목록
+export type Column = { name: string; type: string; nullable: boolean; comment: string | null; enumValues?: string[] };
 export type ForeignKey = { columns: string[]; table: string; refColumns: string[] };
 export type Table = { name: string; columns: Column[]; pk: string[]; fks: ForeignKey[]; uniques: string[][]; comment: string | null; rows: Record<string, string | number | boolean | null>[] };
 export type Schema = { tables: Table[]; warnings: string[] };
@@ -52,6 +53,8 @@ function inner(s: string, from = 0): [string, number] | null {
   }
   return null;
 }
+// CHECK (열 IN ('a', 'b')) 에서 열과 값 목록을 뽑는다.
+const checkIn = (s: string): [string, string[]][] => [...s.matchAll(/check\s*\(\s*[`"[]?(\w+)[`"\]]?\s+in\s*\(([^)]*)\)/gi)].map((m) => [m[1], [...m[2].matchAll(/'((?:[^']|'')*)'/g)].map((x) => x[1].replace(/''/g, "'"))]);
 const strLit = (s: string) => { const m = s.match(/'((?:[^']|'')*)'/); return m ? m[1].replace(/''/g, "'") : null; };
 
 function parseValue(v: string): string | number | boolean | null {
@@ -77,6 +80,7 @@ export function parseDdl(sql: string): Schema {
       const body = inner(st);
       if (!m || !body) { warnings.push(st.slice(0, 60)); continue; }
       const t: Table = { name: lastPart(m[1]), columns: [], pk: [], fks: [], uniques: [], comment: null, rows: [] };
+      const pendingEnums: [string, string[]][] = [];
       const after = st.slice(body[1]);
       const tc = after.match(/comment\s*=?\s*'((?:[^']|'')*)'/i);
       if (tc) t.comment = tc[1].replace(/''/g, "'");
@@ -90,12 +94,16 @@ export function parseDdl(sql: string): Schema {
           continue;
         }
         if (/^unique/i.test(it)) { const p = inner(it); if (p) t.uniques.push(idList(p[0])); continue; }
-        if (/^(check|index|key|fulltext|spatial|exclude)\b/i.test(it)) continue;
+        if (/^check/i.test(it)) { checkIn(it).forEach(([c, v]) => pendingEnums.push([c, v])); continue; }
+        if (/^(index|key|fulltext|spatial|exclude)\b/i.test(it)) continue;
         const cm = item.match(/^([`"[]?[^\s`"\]]+[`"\]]?)\s+(.*)$/s);
         if (!cm) continue;
         const name = unq(cm[1]), rest = cm[2];
         const type = (rest.match(/^([a-z_][\w ]*?(\([^)]*\))?)(?=\s|$|,)/i)?.[1] || rest.split(/\s/)[0]).trim();
         const col: Column = { name, type, nullable: !/not\s+null/i.test(rest) && !/primary\s+key/i.test(rest), comment: null };
+        const en = type.match(/^enum\s*\((.*)\)$/i) || rest.match(/^enum\s*\(([^)]*)\)/i);
+        if (en) col.enumValues = [...en[1].matchAll(/'((?:[^']|'')*)'/g)].map((x) => x[1].replace(/''/g, "'"));
+        for (const [c, v] of checkIn(rest)) if (c.toLowerCase() === name.toLowerCase()) col.enumValues = v;
         const cc = rest.match(/comment\s+'((?:[^']|'')*)'/i);
         if (cc) col.comment = cc[1].replace(/''/g, "'");
         t.columns.push(col);
@@ -104,6 +112,7 @@ export function parseDdl(sql: string): Schema {
         const ref = rest.match(/references\s+([^\s(]+)\s*(\(([^)]*)\))?/i);
         if (ref) t.fks.push({ columns: [name], table: lastPart(ref[1]), refColumns: ref[3] ? idList(ref[3]) : [] });
       }
+      for (const [c, v] of pendingEnums) { const col = t.columns.find((x) => x.name.toLowerCase() === c.toLowerCase()); if (col) col.enumValues = v; }
       tables.set(t.name.toLowerCase(), t);
       continue;
     }
