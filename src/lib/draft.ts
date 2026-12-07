@@ -5,7 +5,14 @@
 import type { Schema, Table } from './ddl';
 
 // sub·eq는 상대 용어의 뜻을 내 공리로 받아들인다. close는 skos:closeMatch로 잇기만 하고 뜻은 들이지 않는다.
-export type Reuse = { iri: string; label: string; ontology: string; rel: 'sub' | 'eq' | 'close' };
+// 가져오는 용어가 함께 끌고 오는 것(허브의 용어 검색이 알려 준다). sub·eq로 고르면 들어오고, close는 들이지 않는다.
+//   foundations  그 용어를 정의한 온톨로지가 기대는 상위 온톨로지(slug)
+//   up           상위 클래스(속성) 사슬
+//   domain·range 속성의 정의역·치역. inferred가 거짓이면 domainIncludes 같은 권장 사용처라 추론되지 않는다.
+export type Hop = { iri: string; label: string };
+export type Ends = { classes: Hop[]; inferred: boolean };
+export type Brings = { foundations?: string[]; up?: Hop[]; top?: string | null; domain?: Ends | null; range?: Ends | null };
+export type Reuse = { iri: string; label: string; ontology: string; rel: 'sub' | 'eq' | 'close' } & Brings;
 // keys: owl:hasKey로 적을 식별자 속성 이름
 export type DClass = { id: string; table: string; name: string; label: string; labelKo?: string; comment: string | null; include: boolean; reuse?: Reuse | null; reified?: boolean; keys?: string[] };
 export type DProp = {
@@ -325,3 +332,27 @@ INSERT INTO orders VALUES (1042, 7, '2026-11-30 14:05:00', 'paid'), (1043, 7, '2
 INSERT INTO order_items VALUES (1042, 'A-100', 1), (1042, 'B-200', 2), (1043, 'B-200', 1), (1044, 'A-100', 3);
 `,
 };
+
+// 가져온 속성이 내 클래스를 다른 클래스로 추론하게 만드는가.
+// 하위 속성·같은 속성으로 들이면 상대의 rdfs:domain·range를 물려받는다. 내 클래스가 그 클래스(나 그 하위)로 이미 연결되어 있으면 문제없다.
+export type PropIssue = { prop: string; kind: 'dom' | 'ran' | 'type'; cls: string; to: string };
+const isDatatypeIri = (iri: string) => iri.startsWith('http://www.w3.org/2001/XMLSchema#') || iri === 'http://www.w3.org/2000/01/rdf-schema#Literal' || iri.startsWith('http://www.w3.org/1999/02/22-rdf-syntax-ns#');
+const fits = (ends: Ends, cls?: DClass | null) => {
+  if (!cls?.reuse || cls.reuse.rel === 'close') return false;
+  const mine = new Set([cls.reuse.iri, ...(cls.reuse.up || []).map((h) => h.iri)]);
+  return ends.classes.some((h) => mine.has(h.iri));
+};
+export function propIssues(d: Draft, p: DProp, b: Brings | null | undefined): PropIssue[] {
+  if (!b) return [];
+  const out: PropIssue[] = [];
+  const names = (e: Ends) => e.classes.map((h) => h.label).join(' | ');
+  const dom = d.classes.find((c) => c.id === p.domain);
+  if (b.domain?.inferred && dom && !fits(b.domain, dom)) out.push({ prop: p.name, kind: 'dom', cls: dom.name, to: names(b.domain) });
+  if (b.range?.inferred) {
+    const typed = b.range.classes.every((h) => isDatatypeIri(h.iri));
+    if (p.kind === 'object' && !typed) { const ran = d.classes.find((c) => c.id === p.range); if (ran && !fits(b.range, ran)) out.push({ prop: p.name, kind: 'ran', cls: ran.name, to: names(b.range) }); }
+    // 값 타입이 다르면 OWL에서는 모순이 된다. rdfs:Literal은 무엇이든 받는다.
+    if (p.kind === 'data' && !p.codeList && typed && !b.range.classes.some((h) => h.iri.endsWith('#Literal') || h.iri === `http://www.w3.org/2001/XMLSchema#${p.range}`)) out.push({ prop: p.name, kind: 'type', cls: `xsd:${p.range}`, to: b.range.classes.map((h) => h.label).join(' | ') });
+  }
+  return out;
+}
