@@ -4,7 +4,8 @@
 //   외래키 두 개에 다른 열이 더 있는 연결 테이블 → 관계 자체를 클래스로(n항 관계 패턴). IRI는 기본키로 만들어 같은 행은 늘 같은 IRI가 된다.
 import type { Schema, Table } from './ddl';
 
-export type Reuse = { iri: string; label: string; ontology: string; rel: 'sub' | 'eq' };
+// sub·eq는 상대 용어의 뜻을 내 공리로 받아들인다. close는 skos:closeMatch로 잇기만 하고 뜻은 들이지 않는다.
+export type Reuse = { iri: string; label: string; ontology: string; rel: 'sub' | 'eq' | 'close' };
 // keys: owl:hasKey로 적을 식별자 속성 이름
 export type DClass = { id: string; table: string; name: string; label: string; labelKo?: string; comment: string | null; include: boolean; reuse?: Reuse | null; reified?: boolean; keys?: string[] };
 export type DProp = {
@@ -101,6 +102,9 @@ const nsBase = (d: Draft) => d.ns.replace(/[#/]$/, '');
 export const conceptBase = (d: Draft, p: DProp) => `${nsBase(d)}/${p.codeList!.scheme.replace(/Scheme$/, '').toLowerCase()}/`;
 const templ = (d: Draft, c: DClass, cols: string[]) => `${resBase(d, c)}${cols.map((x) => `{${x}}`).join('/')}`;
 
+export const REUSE_CLASS = { sub: 'rdfs:subClassOf', eq: 'owl:equivalentClass', close: 'skos:closeMatch' } as const;
+export const REUSE_PROP = { sub: 'rdfs:subPropertyOf', eq: 'owl:equivalentProperty', close: 'skos:closeMatch' } as const;
+
 // title은 화면 언어로 적었을 수 있으므로 그 언어 태그를 붙인다(영어 글자만이면 @en).
 export function ontologyTurtle(d: Draft, title: string, date: string, locale = 'en') {
   const titleLang = /^[\x00-\x7f]*$/.test(title) ? 'en' : locale.toLowerCase();
@@ -110,7 +114,7 @@ export function ontologyTurtle(d: Draft, title: string, date: string, locale = '
     const parts = [`:${c.name} a owl:Class`, `rdfs:label ${lit(c.label)}@en`];
     if (c.labelKo) parts.push(`rdfs:label ${lit(c.labelKo)}@${locale.toLowerCase()}`);
     if (c.comment) parts.push(`rdfs:comment ${lit(c.comment)}@en`);
-    if (c.reuse) parts.push(`${c.reuse.rel === 'eq' ? 'owl:equivalentClass' : 'rdfs:subClassOf'} <${c.reuse.iri}>`);
+    if (c.reuse) parts.push(`${REUSE_CLASS[c.reuse.rel]} <${c.reuse.iri}>`);
     // 식별자마다 따로 적는다(하나의 hasKey에 여럿을 넣으면 '모두 같아야 같은 것'인 복합 키가 된다).
     for (const k of c.keys || []) parts.push(`owl:hasKey ( :${k} )`);
     L.push(parts.join(' ;\n  ') + ' .');
@@ -130,7 +134,7 @@ export function ontologyTurtle(d: Draft, title: string, date: string, locale = '
     if (comment) parts.push(`rdfs:comment ${lit(comment)}@en`);
     parts.push(doms.length === 1 ? `rdfs:domain :${doms[0]}` : `rdfs:domain [ a owl:Class ; owl:unionOf ( ${doms.map((x) => `:${x}`).join(' ')} ) ]`);
     if (range) parts.push(`rdfs:range ${range}`);
-    if (p.reuse) parts.push(`${p.reuse.rel === 'eq' ? 'owl:equivalentProperty' : 'rdfs:subPropertyOf'} <${p.reuse.iri}>`);
+    if (p.reuse) parts.push(`${REUSE_PROP[p.reuse.rel]} <${p.reuse.iri}>`);
     const unit = ps.find((x) => x.unit)?.unit;
     if (unit) parts.push(`qudt:hasUnit <${unit.iri}>`);
     L.push(parts.join(' ;\n  ') + ' .');
