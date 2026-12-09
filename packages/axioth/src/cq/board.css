@@ -42,6 +42,9 @@ details.card > summary { list-style: none; cursor: pointer; padding: 11px 14px; 
 details.card > summary::-webkit-details-marker { display: none; }
 details.card .id { font-family: var(--mono); font-size: 0.8rem; color: var(--fg-3); flex: none; min-width: 52px; }
 details.card .title { flex: 1; font-weight: 500; }
+details.card .title .short { display: block; font-weight: 400; font-size: 0.8rem; color: var(--fg-3); margin-top: 1px; }
+details.card > summary { align-items: flex-start; }
+details.card .id { padding-top: 3px; }
 details.card .body { padding: 2px 14px 14px 76px; border-top: 1px solid var(--border); }
 @media (max-width: 600px) { details.card .body { padding-left: 14px; } }
 .badge { flex: none; font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }

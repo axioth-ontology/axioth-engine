@@ -22,6 +22,8 @@
   var chips = function (names, cls) { return h('div', { class: 'terms' }, names.map(function (n) { return h('span', { class: 'term ' + (cls || '') }, n); })); };
   var termBy = {};
   D.terms.forEach(function (t) { termBy[t.name] = t; });
+  // 질문을 가리킬 때 쓰는 글: 질문 문장이 있으면 그것을, 없으면 짧은 제목을 쓴다.
+  var sentence = function (q) { return q.question || q.title || q.id; };
   var shown = function (t) { return t.label && t.label !== t.name ? t.label + ' (' + t.name + ')' : t.name; };
 
   var hasArea = D.questions.some(function (q) { return q.area.length; });
@@ -56,7 +58,6 @@
   // ---------- 질문 ----------
   function card(q) {
     var body = h('div', { class: 'body' });
-    if (q.question) body.append(h('p', null, q.question));
     if (q.status === 'held' && q.reason) body.append(h('div', { class: 'label' }, T.reason), h('p', null, q.reason));
     if (q.expected && q.expected.description) body.append(h('div', { class: 'label' }, T.expected), h('p', null, q.expected.description));
     if (q.missing.length) body.append(h('div', { class: 'label' }, T.missing), chips(q.missing, 'missing'));
@@ -66,7 +67,10 @@
     if (q.shape) body.append(h('div', { class: 'label' }, T.shape), chips([q.shape], 'soft'));
     if (q.query) body.append(h('details', { class: 'inner' }, h('summary', null, T.query), h('pre', null, q.query.trim())));
     return h('details', { class: 'card', open: state.open === q.id, 'data-id': q.id },
-      h('summary', null, h('span', { class: 'id' }, q.id), h('span', { class: 'title' }, q.title || q.question), h('span', { class: 'badge ' + q.status }, T.status[q.status])),
+      // 카드를 열지 않아도 질문 문장이 보이게 한다. 짧은 제목은 그 아래에 작게 둔다.
+      h('summary', null, h('span', { class: 'id' }, q.id),
+        h('span', { class: 'title' }, sentence(q), q.question && q.title && q.title !== q.question ? h('span', { class: 'short' }, q.title) : null),
+        h('span', { class: 'badge ' + q.status }, T.status[q.status])),
       body);
   }
   function groupsOf(qs) {
@@ -145,7 +149,7 @@
         var qs = cells[k][band[0]], dots = placeDots(qs.length, a0 + pad, a1 - pad, band[1], band[2]);
         dots.forEach(function (d, j) {
           var q = qs[j];
-          var dot = sv('circle', { cx: d.x, cy: d.y, r: d.size, class: 'q ' + q.status, tabindex: 0, role: 'button', 'aria-label': q.id + ' ' + (q.title || '') + ', ' + T.status[q.status] }, sv('title', null, q.id + ' · ' + (q.title || q.question || '')));
+          var dot = sv('circle', { cx: d.x, cy: d.y, r: d.size, class: 'q ' + q.status, tabindex: 0, role: 'button', 'aria-label': q.id + ' ' + sentence(q) + ', ' + T.status[q.status] }, sv('title', null, q.id + ' · ' + sentence(q)));
           var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
           dot.addEventListener('click', open);
           dot.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
@@ -257,7 +261,7 @@
       var grid = sv('svg', { viewBox: '0 0 ' + W + ' ' + Hh, width: W, height: Hh, class: 'grid', role: 'img', 'aria-label': T.grid });
       live.forEach(function (q, c) {
         var x = left + c * cell + cell / 2;
-        var label = sv('text', { x: x, y: top - 8, transform: 'rotate(-60 ' + x + ' ' + (top - 8) + ')', class: 'col ' + q.status, tabindex: 0, role: 'button' }, q.id, sv('title', null, q.id + ' · ' + (q.title || '')));
+        var label = sv('text', { x: x, y: top - 8, transform: 'rotate(-60 ' + x + ' ' + (top - 8) + ')', class: 'col ' + q.status, tabindex: 0, role: 'button' }, q.id, sv('title', null, q.id + ' · ' + sentence(q)));
         var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
         label.addEventListener('click', open); label.addEventListener('keydown', function (e) { if (e.key === 'Enter') open(); });
         grid.append(label);
