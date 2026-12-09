@@ -7,16 +7,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 /**
  * @param {ReturnType<import('./analyze.mjs').analyze>} result
- * @param {{title?: string, lang?: string, queries?: Record<string,string>, generatedAt?: string}} options
+ * @param {{title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], generatedAt?: string}} options  areas: 지도에서 영역을 놓을 순서
  */
-export async function boardHtml(result, { title, lang = 'ko', queries = {}, generatedAt = new Date().toISOString().slice(0, 10) } = {}) {
+export async function boardHtml(result, { title, lang = 'ko', queries = {}, areas = [], generatedAt = new Date().toISOString().slice(0, 10) } = {}) {
   const t = TEXT[lang] || TEXT.en;
   const [css, client] = await Promise.all([readFile(here('./board.css'), 'utf8'), readFile(here('./board-client.js'), 'utf8')]);
   const data = {
-    title: title || t.board, lang, generatedAt, text: t,
+    title: title || t.board, lang, generatedAt, text: t, areas,
     summary: result.summary, toBuild: result.toBuild, problems: result.problems,
     questions: result.questions.map((q) => ({
-      id: q.id, title: q.title, question: q.question, status: q.status, layer: q.layer, askedBy: q.askedBy, reason: q.reason,
+      id: q.id, title: q.title, question: q.question, status: q.status, layer: q.layer, askedBy: q.askedBy, area: q.area === undefined ? [] : [].concat(q.area), reason: q.reason,
       buildsOn: q.buildsOn, shape: q.shape, expected: q.expected && { description: q.expected.description, values: q.expected.values },
       uses: q.uses, missing: q.missing, reached: q.reached, query: q.file ? queries[q.file] : undefined,
     })),

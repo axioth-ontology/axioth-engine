@@ -8,7 +8,7 @@ import { termsInSparql } from './sparql-terms.mjs';
  * 설정 파일(JSON)의 모양. 경로는 root 기준이고, root는 설정 파일이 있는 폴더 기준이다.
  *   { "root": ".", "title": "…", "questions": "queries/manifest.json", "queries": "queries",
  *     "ontology": ["ontology/my.ttl"], "shapes": ["ontology/shapes.ttl"], "data": ["mappings/*.ttl"] }
- * ontology, shapes, data의 경로에는 *를 쓸 수 있다.
+ * ontology, shapes, data의 경로에는 *를 쓸 수 있다. "areas": ["…"]로 지도에서 영역을 놓을 순서를 정한다.
  */
 export async function readConfig(path) {
   const config = JSON.parse(await readFile(path, 'utf8'));

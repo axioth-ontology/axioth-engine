@@ -26,9 +26,19 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
   "queries": "queries",
   "ontology": ["ontology/library.ttl"],
   "shapes": ["ontology/shapes.ttl"],
-  "data": ["mappings/*.ttl"]
+  "data": ["mappings/*.ttl"],
+  "areas": ["소장 자료", "대출", "예약"]
 }
 ```
+
+`areas`는 지도에서 영역을 놓을 순서다. 적지 않으면 질문 파일에 나온 순서를 따른다.
+
+## 보드에서 보는 것
+
+- **질문**: 묻는 사람·영역·층으로 묶은 카드. 상태로 거르고 글로 찾는다.
+- **지도**: 영역마다 부채꼴 하나, 질문마다 점 하나. 안쪽 고리는 답할 수 있음, 가운데는 준비 중, 바깥 점선은 범위 밖. 아래에 묻는 사람 × 영역 표가 붙는다.
+- **범위**: 만들 개념, 클래스 나무, 속성 표, 질문 없는 데이터, 어디에도 닿지 않는 용어.
+- **확인할 것**: 오류와 주의.
 
 출력: 기본은 터미널 요약, `--md`는 문서에 붙일 마크다운, `--json`은 전체 결과, `--out`은 파일 하나짜리 HTML 보드.
 오류(없는 질의 파일, 없는 제약, 겹치는 ID)가 있으면 종료 코드 1로 끝난다. `--strict`는 주의도 실패로 본다.
@@ -47,6 +57,7 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
 | `needs` | 질의가 아직 없을 때 필요한 용어 이름을 직접 적는다 |
 | `layer` | `model`, `domain`, `task`, `constraint` 또는 자유로운 이름 |
 | `askedBy` | 묻는 사람. 보드에서 이것으로 묶는다 |
+| `area` | 도메인의 영역. 이름 하나 또는 여러 개. 지도의 부채꼴이 된다 |
 | `buildsOn` | 먼저 답해야 하는 질문의 ID |
 | `expected.description`, `expected.values` | 어떤 답이 나오면 맞는지 |
 

@@ -40,7 +40,7 @@ async function cq(argv) {
   const project = await loadProject(config);
   const result = analyze(project);
   if (values.out) {
-    await writeFile(resolve(values.out), await boardHtml(result, { title: config.title, lang, queries: project.queries }));
+    await writeFile(resolve(values.out), await boardHtml(result, { title: config.title, lang, queries: project.queries, areas: config.areas }));
     console.error(`→ ${resolve(values.out)}`);
   }
   console.log(values.json ? JSON.stringify(result, null, 2) : values.md ? markdownReport(result, lang) : textReport(result, lang));

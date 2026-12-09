@@ -114,6 +114,15 @@ test('보드는 바깥 자원 없이 열리는 파일 하나다. 글 안의 태�
   assert.doesNotMatch(html, /(src|href)="https?:(?!\/\/www\.axioth\.com)/);
   const data = JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)[1]);
   assert.equal(data.questions[0].title, '</script><script>alert(1)</script>');
+  assert.deepEqual(data.questions[0].area, []); // 영역이 없으면 빈 배열
+});
+
+test('보드에 지도가 쓸 영역과 순서가 들어간다', async () => {
+  const html = await boardHtml(result, { areas: ['대출', '예약'] });
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)[1]);
+  assert.deepEqual(data.areas, ['대출', '예약']);
+  assert.deepEqual(data.questions.find((q) => q.id === 'Q5').area, ['예약', '소장 자료']); // 여러 영역에 걸친 질문
+  assert.deepEqual(data.questions.find((q) => q.id === 'Q2').area, ['대출']); // 글자 하나로 적어도 배열로
 });
 
 test('명령줄: 오류가 없으면 0, 있으면 1로 끝난다', async () => {

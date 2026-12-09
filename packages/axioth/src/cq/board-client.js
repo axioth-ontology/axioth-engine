@@ -24,7 +24,22 @@
   D.terms.forEach(function (t) { termBy[t.name] = t; });
   var shown = function (t) { return t.label && t.label !== t.name ? t.label + ' (' + t.name + ')' : t.name; };
 
-  var state = { tab: 'questions', status: 'all', search: '', group: D.questions.some(function (q) { return q.askedBy && q.askedBy.length; }) ? 'asker' : 'layer' };
+  var hasArea = D.questions.some(function (q) { return q.area.length; });
+  var hasAsker = D.questions.some(function (q) { return q.askedBy && q.askedBy.length; });
+  var state = { tab: 'questions', status: 'all', search: '', group: hasAsker ? 'asker' : 'layer', map: hasArea ? 'area' : hasAsker ? 'asker' : 'layer', open: '' };
+  // 묶는 기준 하나에 대해, 질문이 속한 묶음의 이름들.
+  function keysOf(q, by) {
+    if (by === 'area') return q.area.length ? q.area : [T.noArea];
+    if (by === 'asker') return q.askedBy && q.askedBy.length ? q.askedBy : [T.noAsker];
+    return [q.layer ? (T.layer[q.layer] || q.layer) : T.noLayer];
+  }
+  var shortLabel = function (label) { return label.split(':')[0]; };
+  var bySelect = function (value, onchange) {
+    return h('select', { 'aria-label': T.groupBy, onchange: onchange },
+      hasArea ? h('option', { value: 'area', selected: value === 'area' }, T.groupBy + ': ' + T.byArea) : null,
+      h('option', { value: 'asker', selected: value === 'asker' }, T.groupBy + ': ' + T.byAsker),
+      h('option', { value: 'layer', selected: value === 'layer' }, T.groupBy + ': ' + T.byLayer));
+  };
   try { var saved = JSON.parse(location.hash.slice(1) ? decodeURIComponent(location.hash.slice(1)) : '{}'); for (var k in saved) if (k in state) state[k] = saved[k]; } catch (e) {}
 
   // ---------- 머리 ----------
@@ -50,18 +65,17 @@
     if (q.buildsOn && q.buildsOn.length) body.append(h('div', { class: 'label' }, T.buildsOn), chips(q.buildsOn, 'soft'));
     if (q.shape) body.append(h('div', { class: 'label' }, T.shape), chips([q.shape], 'soft'));
     if (q.query) body.append(h('details', { class: 'inner' }, h('summary', null, T.query), h('pre', null, q.query.trim())));
-    return h('details', { class: 'card' },
+    return h('details', { class: 'card', open: state.open === q.id, 'data-id': q.id },
       h('summary', null, h('span', { class: 'id' }, q.id), h('span', { class: 'title' }, q.title || q.question), h('span', { class: 'badge ' + q.status }, T.status[q.status])),
       body);
   }
   function groupsOf(qs) {
     var groups = [], by = {};
-    var put = function (key, label, q) { if (!by[key]) { by[key] = { label: label, items: [] }; groups.push(by[key]); } by[key].items.push(q); };
     qs.forEach(function (q) {
-      if (state.group === 'asker') {
-        var askers = q.askedBy && q.askedBy.length ? q.askedBy : [null];
-        askers.forEach(function (a) { put(a || '\u0000', a || T.noAsker, q); });
-      } else put(q.layer || '\u0000', q.layer ? (T.layer[q.layer] || q.layer) : T.noLayer, q);
+      keysOf(q, state.group).forEach(function (key) {
+        if (!by[key]) { by[key] = { label: key, items: [] }; groups.push(by[key]); }
+        by[key].items.push(q);
+      });
     });
     return groups;
   }
@@ -78,10 +92,92 @@
     }));
     var search = h('input', { type: 'search', placeholder: T.search, 'aria-label': T.search, value: state.search });
     search.addEventListener('input', function () { state.search = search.value; list.replaceWith(list = questionsTab().lastChild); save(); });
-    var group = h('select', { 'aria-label': T.groupBy, onchange: function (e) { state.group = e.target.value; render(); } },
-      h('option', { value: 'asker', selected: state.group === 'asker' }, T.groupBy + ': ' + T.byAsker),
-      h('option', { value: 'layer', selected: state.group === 'layer' }, T.groupBy + ': ' + T.byLayer));
+    var group = bySelect(state.group, function (e) { state.group = e.target.value; render(); });
     return h('div', null, h('div', { class: 'tools' }, statusChips, search, group), list);
+  }
+
+  // ---------- 지도 ----------
+  var SVG = 'http://www.w3.org/2000/svg';
+  function sv(tag, attrs) {
+    var el = document.createElementNS(SVG, tag);
+    for (var k in attrs || {}) if (attrs[k] != null) el.setAttribute(k, attrs[k]);
+    for (var i = 2; i < arguments.length; i++) { var c = arguments[i]; if (c != null) el.append(c.nodeType ? c : document.createTextNode(String(c))); }
+    return el;
+  }
+  // 고리 한 칸(각도 a0~a1, 반지름 r0~r1)에 점 n개를 놓는다. 안쪽 줄부터 채우고, 모자라면 간격을 줄인다.
+  function placeDots(n, a0, a1, r0, r1) {
+    for (var gap = 21; gap >= 7; gap -= 2) {
+      var rows = [], left = n;
+      for (var r = r0 + gap * 0.7; r <= r1 - gap * 0.5 && left > 0; r += gap) {
+        var cap = Math.max(1, Math.floor((a1 - a0) * r / gap));
+        var take = Math.min(cap, left);
+        rows.push({ r: r, n: take }); left -= take;
+      }
+      if (left > 0) continue;
+      if (rows.length === 1) rows[0].r = (r0 + r1) / 2; // 한 줄이면 고리 가운데에
+      var out = [];
+      rows.forEach(function (row) { for (var i = 0; i < row.n; i++) { var a = a0 + (a1 - a0) * (i + 0.5) / row.n; out.push({ x: Math.cos(a) * row.r, y: Math.sin(a) * row.r, size: Math.min(8, gap * 0.38) }); } });
+      return out;
+    }
+    return [];
+  }
+  function mapTab() {
+    var by = state.map;
+    var order = by === 'area' ? (D.areas || []).slice() : [];
+    D.questions.forEach(function (q) { keysOf(q, by).forEach(function (k) { if (order.indexOf(k) < 0) order.push(k); }); });
+    var cells = {};
+    order.forEach(function (k) { cells[k] = { answerable: [], pending: [], held: [] }; });
+    D.questions.forEach(function (q) { keysOf(q, by).forEach(function (k) { cells[k][q.status].push(q); }); });
+    var weight = order.map(function (k) { var c = cells[k]; return Math.max(2, c.answerable.length + c.pending.length + c.held.length); });
+    var sum = weight.reduce(function (a, b) { return a + b; }, 0);
+    var R = { hub: 46, answerable: 176, pending: 248, held: 300 }, CX = 480, CY = 345; // 양옆은 영역 이름이 들어갈 자리
+    var svg = sv('svg', { viewBox: '0 0 ' + CX * 2 + ' ' + CY * 2, role: 'img', 'aria-label': T.tabs.map, class: 'map' });
+    var g = sv('g', { transform: 'translate(' + CX + ' ' + CY + ')' });
+    svg.append(g);
+    g.append(sv('circle', { r: R.held, class: 'ring held' }), sv('circle', { r: R.pending, class: 'ring pending' }), sv('circle', { r: R.answerable, class: 'ring answerable' }), sv('circle', { r: R.hub, class: 'ring hub' }));
+    g.append(sv('text', { y: -2, 'text-anchor': 'middle', class: 'hub-n' }, D.summary.answerable + '/' + (D.summary.answerable + D.summary.pending)), sv('text', { y: 15, 'text-anchor': 'middle', class: 'hub-l' }, T.status.answerable));
+    var a = -Math.PI / 2;
+    order.forEach(function (k, i) {
+      var span = order.length === 1 ? Math.PI * 2 : Math.PI * 2 * weight[i] / sum, a0 = a, a1 = a + span, pad = order.length === 1 ? 0 : 0.035;
+      a = a1;
+      if (order.length > 1) g.append(sv('line', { x1: Math.cos(a0) * R.hub, y1: Math.sin(a0) * R.hub, x2: Math.cos(a0) * R.held, y2: Math.sin(a0) * R.held, class: 'spoke' }));
+      [['answerable', R.hub, R.answerable], ['pending', R.answerable, R.pending], ['held', R.pending, R.held]].forEach(function (band) {
+        var qs = cells[k][band[0]], dots = placeDots(qs.length, a0 + pad, a1 - pad, band[1], band[2]);
+        dots.forEach(function (d, j) {
+          var q = qs[j];
+          var dot = sv('circle', { cx: d.x, cy: d.y, r: d.size, class: 'q ' + q.status, tabindex: 0, role: 'button', 'aria-label': q.id + ' ' + (q.title || '') + ', ' + T.status[q.status] }, sv('title', null, q.id + ' · ' + (q.title || q.question || '')));
+          var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
+          dot.addEventListener('click', open);
+          dot.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+          g.append(dot);
+        });
+      });
+      var mid = (a0 + a1) / 2, lx = Math.cos(mid) * (R.held + 16), ly = Math.sin(mid) * (R.held + 16);
+      var anchor = Math.abs(Math.cos(mid)) < 0.25 ? 'middle' : Math.cos(mid) > 0 ? 'start' : 'end';
+      var c = cells[k], label = shortLabel(k);
+      g.append(sv('text', { x: lx, y: ly, 'text-anchor': anchor, 'dominant-baseline': 'middle', class: 'sector' }, label.length > 14 ? label.slice(0, 13) + '…' : label,
+        sv('tspan', { class: 'sector-n', dx: 5 }, c.answerable.length + '/' + (c.answerable.length + c.pending.length))));
+    });
+    var legend = h('div', { class: 'legend' }, ['answerable', 'pending', 'held'].map(function (k) { return h('span', null, h('span', { class: 'dot ' + k }), T.status[k] + ' ', h('b', null, D.summary[k])); }));
+    var out = h('div', null,
+      h('div', { class: 'tools' }, bySelect(by, function (e) { state.map = e.target.value; render(); })),
+      h('p', { class: 'muted small' }, T.mapNote + ' ' + T.mapMulti), h('div', { class: 'map-wrap' }, svg), legend);
+
+    // 묻는 사람 × 영역
+    if (hasArea && hasAsker) {
+      var areas = (D.areas || []).slice(), askers = [];
+      var live = D.questions.filter(function (q) { return q.status !== 'held'; });
+      live.forEach(function (q) { keysOf(q, 'area').forEach(function (k) { if (areas.indexOf(k) < 0) areas.push(k); }); keysOf(q, 'asker').forEach(function (k) { if (askers.indexOf(k) < 0) askers.push(k); }); });
+      var n = function (asker, area) { return live.filter(function (q) { return keysOf(q, 'asker').indexOf(asker) >= 0 && keysOf(q, 'area').indexOf(area) >= 0; }).length; };
+      var max = 1; askers.forEach(function (s1) { areas.forEach(function (a1) { max = Math.max(max, n(s1, a1)); }); });
+      out.append(h('h2', null, T.heat), h('p', { class: 'muted small' }, T.heatNote), h('div', { class: 'scroll' }, h('table', { class: 'heat' },
+        h('thead', null, h('tr', null, h('th', null, ''), areas.map(function (a1) { return h('th', null, a1); }), h('th', null, T.total))),
+        h('tbody', null, askers.map(function (s1) {
+          var total = live.filter(function (q) { return keysOf(q, 'asker').indexOf(s1) >= 0; }).length;
+          return h('tr', null, h('th', { scope: 'row' }, s1), areas.map(function (a1) { var v = n(s1, a1); return h('td', { style: v ? 'background: color-mix(in srgb, var(--ok) ' + Math.round(12 + 58 * v / max) + '%, transparent)' : '' }, v || ''); }), h('td', { class: 'muted' }, total));
+        })))));
+    }
+    return out;
   }
 
   // ---------- 범위 ----------
@@ -156,8 +252,8 @@
   function render() {
     var app = document.getElementById('app');
     var urgent = D.problems.filter(function (p) { return p.level !== 'note'; }).length;
-    var tabs = [['questions', T.tabs.questions + ' ' + D.summary.questions], ['scope', T.tabs.scope], ['problems', T.tabs.problems + (urgent ? ' ' + urgent : '')]];
-    var panel = state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : questionsTab();
+    var tabs = [['questions', T.tabs.questions + ' ' + D.summary.questions], ['map', T.tabs.map], ['scope', T.tabs.scope], ['problems', T.tabs.problems + (urgent ? ' ' + urgent : '')]];
+    var panel = state.tab === 'map' ? mapTab() : state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : questionsTab();
     app.replaceChildren(header(),
       h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1]); })),
       h('main', { role: 'tabpanel' }, panel),

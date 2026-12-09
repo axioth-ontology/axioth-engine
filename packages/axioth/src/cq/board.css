@@ -68,6 +68,25 @@ th { color: var(--fg-3); font-weight: 500; font-size: 0.78rem; border-top: 0; }
 .problem { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border); }
 .problem .lv { flex: none; font-size: 0.75rem; padding: 1px 8px; border-radius: 999px; height: fit-content; margin-top: 3px; }
 .problem .lv.error { color: var(--bad); background: var(--bad-bg); } .problem .lv.warn { color: var(--wait); background: var(--wait-bg); } .problem .lv.note { color: var(--out); background: var(--out-bg); }
+.map-wrap { max-width: 860px; margin: 8px auto 12px; }
+svg.map { width: 100%; height: auto; display: block; font-family: var(--sans); }
+svg.map .ring { fill: none; stroke: var(--border); }
+svg.map .ring.answerable { fill: var(--ok-bg); stroke: none; opacity: 0.55; }
+svg.map .ring.pending { fill: var(--wait-bg); stroke: none; opacity: 0.6; }
+svg.map .ring.held { fill: var(--bg-2); stroke: var(--fg-3); stroke-dasharray: 4 4; }
+svg.map .ring.hub { fill: var(--bg); stroke: var(--border); }
+svg.map .spoke { stroke: var(--bg); stroke-width: 3; }
+svg.map .hub-n { font-size: 20px; font-weight: 700; fill: var(--fg); }
+svg.map .hub-l { font-size: 10px; fill: var(--fg-2); }
+svg.map .sector { font-size: 13px; font-weight: 600; fill: var(--fg); }
+svg.map .sector-n { font-size: 11px; font-weight: 400; fill: var(--fg-3); }
+svg.map .q { cursor: pointer; stroke-width: 2; }
+svg.map .q.answerable { fill: var(--ok); stroke: var(--ok); }
+svg.map .q.pending { fill: var(--bg); stroke: var(--wait); stroke-dasharray: 3 2; }
+svg.map .q.held { fill: var(--bg); stroke: var(--fg-3); }
+svg.map .q:hover, svg.map .q:focus-visible { stroke: var(--fg); stroke-dasharray: none; outline: none; }
+table.heat th, table.heat td { text-align: center; padding: 7px 10px; }
+table.heat th[scope="row"] { text-align: left; font-weight: 500; color: var(--fg); font-size: 0.875rem; }
 footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--fg-3); }
 footer a { color: inherit; }
 [hidden] { display: none !important; }
