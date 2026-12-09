@@ -56,10 +56,6 @@ details.inner > summary { cursor: pointer; font-size: 0.85rem; color: var(--fg-2
 .build { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--border); }
 .build:first-of-type { border-top: 0; }
 .bar { height: 8px; background: var(--wait); border-radius: 4px; margin: 7px 0 6px; min-width: 6px; }
-ul.tree, ul.tree ul { list-style: none; margin: 0; padding-left: 18px; }
-ul.tree { padding-left: 0; }
-ul.tree li { padding: 2px 0; }
-ul.tree .n { font-variant-numeric: tabular-nums; color: var(--fg-3); font-size: 0.8rem; margin-left: 6px; }
 .faded { color: var(--fg-3); }
 table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }
 th, td { text-align: left; padding: 6px 10px 6px 0; border-top: 1px solid var(--border); vertical-align: top; }
@@ -87,6 +83,30 @@ svg.map .q.held { fill: var(--bg); stroke: var(--fg-3); }
 svg.map .q:hover, svg.map .q:focus-visible { stroke: var(--fg); stroke-dasharray: none; outline: none; }
 table.heat th, table.heat td { text-align: center; padding: 7px 10px; }
 table.heat th[scope="row"] { text-align: left; font-weight: 500; color: var(--fg); font-size: 0.875rem; }
+.dot.missing { background: none; border: 2px dashed var(--bad); }
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin: 10px 0 4px; }
+.tile { border: 1px solid var(--border); border-radius: 9px; background: var(--bg); padding: 3px; max-width: 100%; }
+.tile.cov-direct { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.tile.cov-reached, .tile.cov-answer { background: color-mix(in srgb, var(--accent) 9%, var(--bg)); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.tile.cov-guard { background: var(--wait-bg); }
+.tile.cov-data, .tile.cov-none { background: var(--bg-2); }
+.tile.cov-none .tile-name, .tile.cov-data .tile-name { color: var(--fg-3); }
+.tile.cov-missing { border: 1.5px dashed var(--bad); background: var(--bad-bg); }
+.tile.on { outline: 2px solid var(--fg); outline-offset: 1px; }
+.tile-head { display: flex; align-items: center; gap: 2px; border: 0; background: none; font: inherit; font-size: 0.85rem; color: var(--fg); padding: 4px 8px; cursor: pointer; border-radius: 6px; text-align: left; }
+.tile-head:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.tile-head .n { font-variant-numeric: tabular-nums; font-size: 0.75rem; font-weight: 600; margin-left: 6px; }
+.tile-kids { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 4px 4px; align-items: flex-start; }
+.detail { border: 1px solid var(--border); border-radius: 10px; padding: 4px 16px 14px; margin: 14px 0 0; background: var(--bg-2); }
+.detail h3 { color: var(--fg); margin-top: 12px; }
+button.term.link { border: 1px solid var(--border); cursor: pointer; color: var(--accent); background: var(--bg); }
+button.term.link:hover { border-color: var(--accent); }
+svg.grid { display: block; font-family: var(--mono); font-size: 10px; }
+svg.grid .col { fill: var(--fg-2); cursor: pointer; } svg.grid .col.pending { fill: var(--wait); } svg.grid .col:hover { fill: var(--fg); text-decoration: underline; }
+svg.grid .row { fill: var(--fg); } svg.grid .row.missing { fill: var(--bad); }
+svg.grid .guide { stroke: var(--border); }
+svg.grid .cell.answerable { fill: var(--ok); } svg.grid .cell.pending { fill: var(--wait); }
+svg.grid .cell.missing { fill: var(--bad-bg); stroke: var(--bad); stroke-dasharray: 2 1.5; }
 footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--fg-3); }
 footer a { color: inherit; }
 [hidden] { display: none !important; }

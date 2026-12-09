@@ -59,12 +59,13 @@ function irisBehind(node, bySubject, seen = new Set()) {
 
 /**
  * @param {{name: string, text: string}[]} files 온톨로지 파일들
- * @returns {{terms: Map<string, object>, defined: Set<string>, reach: Map<string, Map<string, string>>, namespaces: Set<string>, prefixes: Record<string,string>}}
+ * @returns {{terms: Map<string, object>, defined: Set<string>, reach: Map<string, Map<string, string>>, namespaces: Set<string>, prefixes: Record<string,string>, relations: {from: string, property: string, to: string}[]}}
  */
 export function loadOntology(files) {
   const terms = new Map();
   const defined = new Set();
   const reach = new Map(); // from → (to → 이유)
+  const domains = new Map(), ranges = new Map(); // 속성 → 클래스들
   const prefixes = {};
   const link = (from, to, why) => {
     if (from === to || isStandard(from) || isStandard(to)) return;
@@ -92,7 +93,12 @@ export function loadOntology(files) {
         if (p === OWL + 'inverseOf') { link(s.value, o.value, 'inverse'); link(o.value, s.value, 'inverse'); }
         if (p === OWL + 'equivalentClass' || p === OWL + 'equivalentProperty') { link(s.value, o.value, 'equivalent'); link(o.value, s.value, 'equivalent'); }
         // 정의역·치역: 속성을 쓰면 그 클래스의 개체로 추론되므로, 클래스를 묻는 질문은 속성의 데이터에 기댄다.
-        if (p === RDFS + 'domain' || p === RDFS + 'range') link(o.value, s.value, 'domainRange');
+        if (p === RDFS + 'domain' || p === RDFS + 'range') {
+          link(o.value, s.value, 'domainRange');
+          const side = p === RDFS + 'domain' ? domains : ranges;
+          if (!side.has(s.value)) side.set(s.value, new Set());
+          side.get(s.value).add(o.value);
+        }
       }
       // 속성 체인: 체인으로 만들어지는 속성을 물으면 체인을 이루는 속성들의 데이터에 기댄다.
       if (p === OWL + 'propertyChainAxiom') for (const m of irisBehind(o, bySubject)) link(s.value, m, 'chain');
@@ -108,14 +114,49 @@ export function loadOntology(files) {
     }
   }
   const namespaces = new Set([...terms.keys()].map(namespaceOf));
-  return { terms, defined, reach, namespaces, prefixes };
+  // 정의역과 치역이 모두 선언된 속성은 클래스와 클래스를 잇는다.
+  const relations = [];
+  for (const [property, froms] of domains) for (const from of froms) for (const to of ranges.get(property) || []) relations.push({ from, property, to });
+  return { terms, defined, reach, namespaces, prefixes, relations };
 }
 
-/** 데이터 파일(R2RML 매핑, 예시 데이터 등 Turtle)에 나오는 IRI. 질문은 없어도 데이터가 들어오는 용어를 가르는 데 쓴다. */
-export function irisInData(files) {
-  const out = new Set();
-  for (const f of files) for (const q of parseTurtle(f.text, f.name).quads) for (const n of [q.subject, q.predicate, q.object]) if (n.termType === 'NamedNode' && !isStandard(n.value)) out.add(n.value);
-  return out;
+const RR = 'http://www.w3.org/ns/r2rml#';
+
+/**
+ * 데이터 파일(R2RML 매핑, 예시 데이터 등 Turtle)을 읽는다.
+ *   iris       파일에 나오는 IRI. 질문은 없어도 데이터가 들어오는 용어를 가르는 데 쓴다.
+ *   relations  "클래스 —속성→ 클래스". R2RML 매핑(주어 클래스, 술어, 목적어가 가리키는 다른 매핑의 클래스)과
+ *              예시 데이터(양쪽 개체의 rdf:type)에서 읽는다.
+ */
+export function loadData(files) {
+  const iris = new Set();
+  const relations = new Map();
+  const add = (from, property, to) => { if (![from, property, to].some(isStandard)) relations.set(`${from} ${property} ${to}`, { from, property, to }); };
+  for (const f of files) {
+    const { quads } = parseTurtle(f.text, f.name);
+    const bySubject = index(quads);
+    const objects = (s, p) => (bySubject.get(s) || []).filter((q) => q.predicate.value === p).map((q) => q.object);
+    const types = new Map();
+    for (const q of quads) {
+      for (const n of [q.subject, q.predicate, q.object]) if (n.termType === 'NamedNode' && !isStandard(n.value) && !n.value.startsWith(RR)) iris.add(n.value);
+      if (q.predicate.value === RDF + 'type' && q.object.termType === 'NamedNode') { if (!types.has(q.subject.value)) types.set(q.subject.value, []); types.get(q.subject.value).push(q.object.value); }
+    }
+    // R2RML: 매핑 하나가 만드는 개체의 클래스
+    const classesOf = (map) => objects(map, RR + 'subjectMap').flatMap((sm) => objects(sm.value, RR + 'class')).map((c) => c.value);
+    for (const [s] of bySubject) {
+      for (const pom of objects(s, RR + 'predicateObjectMap')) {
+        const predicates = [...objects(pom.value, RR + 'predicate'), ...objects(pom.value, RR + 'predicateMap').flatMap((pm) => objects(pm.value, RR + 'constant'))].map((p) => p.value);
+        const parents = objects(pom.value, RR + 'objectMap').flatMap((om) => objects(om.value, RR + 'parentTriplesMap')).map((p) => p.value);
+        for (const from of classesOf(s)) for (const property of predicates) for (const parent of parents) for (const to of classesOf(parent)) add(from, property, to);
+      }
+    }
+    // 예시 데이터: 두 개체가 모두 클래스에 속하면 그 사이의 속성은 클래스를 잇는다.
+    for (const q of quads) {
+      if (q.object.termType !== 'NamedNode' || q.predicate.value === RDF + 'type' || q.predicate.value.startsWith(RR)) continue;
+      for (const from of types.get(q.subject.value) || []) for (const to of types.get(q.object.value) || []) if (!from.startsWith(RR) && !to.startsWith(RR) && !from.startsWith(OWL) && !to.startsWith(OWL)) add(from, q.predicate.value, to);
+    }
+  }
+  return { iris, relations: [...relations.values()] };
 }
 
 /**
@@ -149,7 +190,12 @@ export function loadShapes(files, termsInSparql) {
       };
       walk(s);
       iris.delete(s);
-      shapes.push({ iri: s, keys, iris, file: f.name });
+      // 대상 클래스 —경로→ sh:class 인 제약은 두 클래스를 잇는다.
+      const value = (subject, p) => (bySubject.get(subject) || []).filter((q) => q.predicate.value === p && q.object.termType === 'NamedNode').map((q) => q.object.value);
+      const relations = [];
+      const propertyShapes = [s, ...(bySubject.get(s) || []).filter((q) => q.predicate.value === SH + 'property').map((q) => q.object.value)];
+      for (const from of value(s, SH + 'targetClass')) for (const ps of propertyShapes) for (const property of value(ps, SH + 'path')) for (const to of value(ps, SH + 'class')) relations.push({ from, property, to });
+      shapes.push({ iri: s, keys, iris, relations, file: f.name });
     }
   }
   return shapes;

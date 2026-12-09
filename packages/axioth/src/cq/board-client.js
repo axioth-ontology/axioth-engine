@@ -26,7 +26,7 @@
 
   var hasArea = D.questions.some(function (q) { return q.area.length; });
   var hasAsker = D.questions.some(function (q) { return q.askedBy && q.askedBy.length; });
-  var state = { tab: 'questions', status: 'all', search: '', group: hasAsker ? 'asker' : 'layer', map: hasArea ? 'area' : hasAsker ? 'asker' : 'layer', open: '' };
+  var state = { tab: 'questions', status: 'all', search: '', group: hasAsker ? 'asker' : 'layer', map: hasArea ? 'area' : hasAsker ? 'asker' : 'layer', open: '', concept: '' };
   // 묶는 기준 하나에 대해, 질문이 속한 묶음의 이름들.
   function keysOf(q, by) {
     if (by === 'area') return q.area.length ? q.area : [T.noArea];
@@ -198,20 +198,82 @@
     out.append(h('h2', null, fill(T.summaryTerms, { n: s.terms })),
       h('div', { class: 'legend' }, ['direct', 'reached', 'answer', 'above', 'guard', 'data', 'none'].map(function (k) { return h('span', null, h('span', { class: 'dot ' + k }), T.coverage[k] + ' ', h('b', null, s[k])); })));
 
-    // 클래스 나무
-    var classes = D.terms.filter(function (t) { return t.kind === 'class'; });
-    var isClass = {}; classes.forEach(function (c) { isClass[c.name] = true; });
-    var children = {};
-    classes.forEach(function (c) { c.parents.filter(function (p) { return isClass[p]; }).forEach(function (p) { (children[p] = children[p] || []).push(c); }); });
-    var node = function (c, path) {
-      var kids = path.indexOf(c.name) >= 0 ? [] : (children[c.name] || []);
-      return h('li', null,
-        h('span', { class: c.coverage === 'none' || c.coverage === 'data' ? 'faded' : '', title: T.coverage[c.coverage] }, h('span', { class: 'dot ' + c.coverage }), shown(c)),
-        c.direct.length ? h('span', { class: 'n' }, c.direct.length) : null,
-        kids.length ? h('ul', null, kids.map(function (k) { return node(k, path.concat([c.name])); })) : null);
+    // 개념 지도: 계층을 겹친 타일
+    var nodes = D.concepts.nodes, nodeBy = {}, kids = {};
+    nodes.forEach(function (n) { nodeBy[n.name] = n; });
+    nodes.forEach(function (n) { n.parents.forEach(function (p) { (kids[p] = kids[p] || []).push(n); }); });
+    var weightOf = function (n, seen) { seen = seen || {}; if (seen[n.name]) return 0; seen[n.name] = 1; return n.questions.length + (kids[n.name] || []).reduce(function (a, k) { return a + weightOf(k, seen); }, 0); };
+    var byWeight = function (a, b) { return weightOf(b) - weightOf(a) || a.name.localeCompare(b.name); };
+    var nameOf = function (name) { var t = termBy[name]; return t ? shown(t) : name; };
+    var pick = function (name) { state.concept = name; render(); var el = document.getElementById('concept-detail'); if (el) el.scrollIntoView({ block: 'nearest' }); };
+    var tile = function (n, path) {
+      var children = path.indexOf(n.name) >= 0 ? [] : (kids[n.name] || []).slice().sort(byWeight);
+      return h('div', { class: 'tile cov-' + n.coverage + (state.concept === n.name ? ' on' : '') },
+        h('button', { type: 'button', class: 'tile-head', 'aria-pressed': String(state.concept === n.name), title: T.coverage[n.coverage], onclick: function () { pick(n.name); } },
+          h('span', { class: 'dot ' + n.coverage }), h('span', { class: 'tile-name' }, nameOf(n.name)), n.questions.length ? h('span', { class: 'n' }, n.questions.length) : null),
+        children.length ? h('div', { class: 'tile-kids' }, children.map(function (k) { return tile(k, path.concat([n.name])); })) : null);
     };
-    var roots = classes.filter(function (c) { return !c.parents.some(function (p) { return isClass[p]; }); });
-    if (classes.length) out.append(h('h2', null, T.classTree), h('p', { class: 'muted small' }, T.classTreeNote), h('ul', { class: 'tree' }, roots.map(function (r) { return node(r, []); })));
+    var real = nodes.filter(function (n) { return n.coverage !== 'missing'; }), ghosts = nodes.filter(function (n) { return n.coverage === 'missing'; });
+    var roots = real.filter(function (n) { return !n.parents.length; }).sort(byWeight);
+    if (nodes.length) {
+      out.append(h('h2', null, T.conceptMap), h('p', { class: 'muted small' }, T.conceptMapNote), h('div', { class: 'tiles' }, roots.map(function (r) { return tile(r, []); })));
+      if (ghosts.length) out.append(h('h3', null, T.missingConcepts + ' · ' + ghosts.length), h('p', { class: 'muted small' }, T.missingConceptsNote), h('div', { class: 'tiles' }, ghosts.sort(byWeight).map(function (g) { return tile(g, []); })));
+      var sel = nodeBy[state.concept];
+      var detail = h('div', { class: 'detail', id: 'concept-detail' });
+      if (!sel) detail.append(h('p', { class: 'muted small' }, T.pickConcept));
+      else {
+        var outs = D.concepts.relations.filter(function (r) { return r.from === sel.name; }), ins = D.concepts.relations.filter(function (r) { return r.to === sel.name; });
+        var openQ = function (id) { return h('button', { type: 'button', class: 'term link', onclick: function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = id; render(); var el = document.querySelector('details[data-id="' + id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); } }, id); };
+        var relTable = function (rows, otherTitle, other) {
+          return h('div', { class: 'scroll' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, T.property), h('th', null, otherTitle), h('th', null, T.learnedFrom), h('th', null, T.by))),
+            h('tbody', null, rows.map(function (r) {
+              var o = other(r);
+              return h('tr', null,
+                h('td', null, h('span', { class: 'term' + (r.missing ? ' missing' : '') }, r.property)),
+                h('td', null, o ? h('button', { type: 'button', class: 'term link', onclick: function () { pick(o); } }, o) : h('span', { class: 'muted' }, T.unknownEnd)),
+                h('td', { class: 'small' }, r.sources.map(function (x) { return T.source[x] || x; }).join(', ')),
+                h('td', null, h('div', { class: 'terms' }, r.questions.map(openQ))));
+            }))));
+        };
+        detail.append(h('h3', null, nameOf(sel.name) + ' · ' + T.coverage[sel.coverage]));
+        if (sel.questions.length) detail.append(h('div', { class: 'label' }, T.by), h('div', { class: 'terms' }, sel.questions.map(openQ)));
+        if (outs.length) detail.append(h('div', { class: 'label' }, T.outProps), relTable(outs, T.target, function (r) { return r.to; }));
+        if (ins.length) detail.append(h('div', { class: 'label' }, T.inProps), relTable(ins, T.origin, function (r) { return r.from; }));
+        if (!outs.length && !ins.length) detail.append(h('p', { class: 'muted small' }, T.noProps));
+      }
+      out.append(detail);
+    }
+
+    // 질문 × 개념 격자
+    var live = D.questions.filter(function (q) { return q.status !== 'held' && (q.uses.length || q.missing.length); });
+    var rank = { answerable: 0, pending: 1 };
+    live.sort(function (a, b) { return rank[a.status] - rank[b.status] || a.id.localeCompare(b.id, undefined, { numeric: true }); });
+    var rowsBy = {};
+    live.forEach(function (q, c) { q.uses.forEach(function (t) { (rowsBy[t] = rowsBy[t] || { name: t, missing: false, cols: [] }).cols.push(c); }); q.missing.forEach(function (t) { (rowsBy[t] = rowsBy[t] || { name: t, missing: true, cols: [] }).cols.push(c); }); });
+    var gridRows = Object.keys(rowsBy).map(function (k) { return rowsBy[k]; }).sort(function (a, b) { return (a.missing - b.missing) || b.cols.length - a.cols.length || a.name.localeCompare(b.name); });
+    if (live.length && gridRows.length) {
+      var cell = 14, left = 170, top = 74, W = left + live.length * cell + 8, Hh = top + gridRows.length * cell + 8;
+      var grid = sv('svg', { viewBox: '0 0 ' + W + ' ' + Hh, width: W, height: Hh, class: 'grid', role: 'img', 'aria-label': T.grid });
+      live.forEach(function (q, c) {
+        var x = left + c * cell + cell / 2;
+        var label = sv('text', { x: x, y: top - 8, transform: 'rotate(-60 ' + x + ' ' + (top - 8) + ')', class: 'col ' + q.status, tabindex: 0, role: 'button' }, q.id, sv('title', null, q.id + ' · ' + (q.title || '')));
+        var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
+        label.addEventListener('click', open); label.addEventListener('keydown', function (e) { if (e.key === 'Enter') open(); });
+        grid.append(label);
+        if (c % 5 === 0) grid.append(sv('line', { x1: left + c * cell, x2: left + c * cell, y1: top, y2: Hh - 8, class: 'guide' }));
+      });
+      gridRows.forEach(function (r, i) {
+        var y = top + i * cell;
+        if (i % 5 === 0) grid.append(sv('line', { x1: left, x2: W - 8, y1: y, y2: y, class: 'guide' }));
+        grid.append(sv('text', { x: left - 8, y: y + cell - 3.5, 'text-anchor': 'end', class: 'row' + (r.missing ? ' missing' : '') }, r.name.length > 22 ? r.name.slice(0, 21) + '…' : r.name));
+        r.cols.forEach(function (c) {
+          var q = live[c];
+          grid.append(sv('rect', { x: left + c * cell + 1.5, y: y + 1.5, width: cell - 3, height: cell - 3, rx: 2.5, class: 'cell ' + (r.missing ? 'missing' : q.status) }, sv('title', null, q.id + ' × ' + r.name)));
+        });
+      });
+      out.append(h('h2', null, T.grid), h('p', { class: 'muted small' }, T.gridNote), h('div', { class: 'scroll' }, grid));
+    }
 
     // 속성 표
     var props = D.terms.filter(function (t) { return t.kind !== 'class' && t.kind !== 'annotationProperty'; });
@@ -248,12 +310,24 @@
     }));
   }
 
+  // ---------- 바뀐 것 ----------
+  function changesTab() {
+    var c = D.changes, out = h('div', null, h('p', { class: 'muted' }, fill(T.changesSince, { date: c.since || '?' }) + ': ' + T.status.answerable + ' ' + c.answerable.before + ' → ' + c.answerable.after));
+    if (!c.any) out.append(h('p', { class: 'muted' }, T.changesNone));
+    c.rows.forEach(function (row) {
+      var kind = row[0] === T.change.opened ? '' : row[0] === T.change.regressed ? 'missing' : 'soft';
+      out.append(h('h3', null, row[0] + ' · ' + row[1].length), row[1].some(function (x) { return x.indexOf(' ') >= 0; }) ? h('ul', null, row[1].map(function (x) { return h('li', null, x); })) : chips(row[1], kind));
+    });
+    return out;
+  }
+
   function save() { try { history.replaceState(null, '', '#' + encodeURIComponent(JSON.stringify(state))); } catch (e) {} }
   function render() {
     var app = document.getElementById('app');
     var urgent = D.problems.filter(function (p) { return p.level !== 'note'; }).length;
     var tabs = [['questions', T.tabs.questions + ' ' + D.summary.questions], ['map', T.tabs.map], ['scope', T.tabs.scope], ['problems', T.tabs.problems + (urgent ? ' ' + urgent : '')]];
-    var panel = state.tab === 'map' ? mapTab() : state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : questionsTab();
+    if (D.changes) tabs.push(['changes', T.changes + (D.changes.opened.length ? ' +' + D.changes.opened.length : '') + (D.changes.regressed.length ? ' −' + D.changes.regressed.length : '')]);
+    var panel = state.tab === 'map' ? mapTab() : state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : state.tab === 'changes' && D.changes ? changesTab() : questionsTab();
     app.replaceChildren(header(),
       h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1]); })),
       h('main', { role: 'tabpanel' }, panel),

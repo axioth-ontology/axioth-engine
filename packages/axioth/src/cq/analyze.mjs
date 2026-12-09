@@ -4,7 +4,7 @@
 //            제약에서만 쓰는지, 데이터에만 있는지, 아무 데도 닿지 않는지
 // 파일을 읽지 않는 순수 함수다. 읽기는 load.mjs가 한다.
 import { isStandard, localName, namespaceOf } from './ontology.mjs';
-import { termsInSparql } from './sparql-terms.mjs';
+import { relationsInSparql, termsInSparql } from './sparql-terms.mjs';
 
 export const statusOf = (q) => (q.status === 'held' ? 'held' : q.implemented === false ? 'pending' : 'answerable');
 
@@ -30,8 +30,9 @@ function closure(start, reach) {
  * @param {ReturnType<import('./ontology.mjs').loadOntology>} input.ontology
  * @param {ReturnType<import('./ontology.mjs').loadShapes>} [input.shapes]
  * @param {Set<string>} [input.data] 데이터 파일(매핑, 예시 데이터)에 나오는 IRI
+ * @param {{from: string, property: string, to: string}[]} [input.dataRelations] 데이터에서 읽은 클래스 사이의 연결
  */
-export function analyze({ questions, queries, ontology, shapes = [], data = new Set() }) {
+export function analyze({ questions, queries, ontology, shapes = [], data = new Set(), dataRelations = [] }) {
   const { terms, defined, reach, namespaces } = ontology;
   const problems = []; // { level: 'error' | 'warn' | 'note', code, id?, detail }
   const problem = (level, code, id, detail) => problems.push({ level, code, id, detail });
@@ -120,6 +121,49 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
     for (const id of b.opens) opened.add(id);
   }
 
+  // ---- 개념 지도: 클래스와, 클래스에 붙는 속성. 속성이 어느 클래스에 붙는지는 네 군데서 읽는다. ----
+  //   ontology 정의역·치역 선언 / shape 제약의 대상 클래스·경로·sh:class / query 질의에서 ?x a 클래스 로 매인 변수의 속성 / data 매핑·예시 데이터
+  // 한쪽 클래스만 알 때는 다른 쪽을 비워 둔다.
+  const links = new Map();
+  const typed = new Set(); // 질의가 ?x a 로 쓴 클래스
+  const relate = (r, source, id) => {
+    if (isStandard(r.property) || !mine(r.property) || [r.from, r.to].some((c) => c && !mine(c))) return;
+    const key = `${r.from} ${r.property} ${r.to}`;
+    if (!links.has(key)) links.set(key, { ...r, sources: new Set(), questions: [] });
+    links.get(key).sources.add(source);
+    if (id && !links.get(key).questions.includes(id)) links.get(key).questions.push(id);
+  };
+  for (const r of ontology.relations || []) relate(r, 'ontology');
+  for (const s of shapes) for (const r of s.relations || []) relate(r, 'shape');
+  for (const r of dataRelations) relate(r, 'data');
+  for (const r of active) {
+    if (!r.file || queries[r.file] === undefined) continue;
+    const found = relationsInSparql(queries[r.file]);
+    for (const rel of found.relations) relate(rel, 'query', r.id);
+    for (const c of found.classes) if (mine(c)) typed.add(c);
+  }
+  // 한쪽만 아는 연결은, 같은 속성의 양쪽을 다 아는 연결이 있으면 버린다 (같은 사실을 덜 아는 것이므로 물음표만 늘린다).
+  for (const [key, l] of links) {
+    if (l.from && l.to) continue;
+    const full = [...links.values()].find((x) => x !== l && x.property === l.property && x.from && x.to && (!l.from || x.from === l.from) && (!l.to || x.to === l.to));
+    if (full) { for (const s of l.sources) full.sources.add(s); for (const id of l.questions) if (!full.questions.includes(id)) full.questions.push(id); links.delete(key); }
+  }
+  const isClass = (iri) => terms.get(iri)?.kind === 'class';
+  // 온톨로지에 없는 클래스: 질의가 ?x a 로 쓴 것.
+  const ghost = new Set([...typed].filter((c) => !defined.has(c)));
+  const node = (iri) => (iri && (isClass(iri) || ghost.has(iri)) ? localName(iri) : null);
+  const relations = [...links.values()].map((l) => ({ from: node(l.from), to: node(l.to), property: localName(l.property), missing: !defined.has(l.property), sources: [...l.sources].sort(), questions: l.questions.sort() }))
+    .filter((l) => l.from || l.to)
+    .sort((a, b) => `${a.from} ${a.property} ${a.to}`.localeCompare(`${b.from} ${b.property} ${b.to}`));
+  const classNames = new Set(termRows.filter((t) => t.kind === 'class').map((t) => t.name));
+  const concepts = {
+    nodes: [
+      ...termRows.filter((t) => t.kind === 'class').map((t) => ({ name: t.name, coverage: t.coverage, questions: t.direct, parents: t.parents.map(localName).filter((p) => classNames.has(p)) })),
+      ...[...ghost].map((iri) => ({ name: localName(iri), coverage: 'missing', questions: [...(need.get(iri) || [])].sort(), parents: [] })).sort((a, b) => a.name.localeCompare(b.name)),
+    ],
+    relations,
+  };
+
   const count = (xs, f) => xs.filter(f).length;
   const counted = termRows.filter((t) => t.kind !== 'annotationProperty');
   const summary = {
@@ -144,6 +188,7 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
     questions: rows.map((r) => ({ ...r, uses: r.uses.map(localName).sort(), missing: r.missing.map(localName).sort(), reached: [...r.reached.keys()].filter((t) => terms.has(t)).map(localName).sort(), answers: r.answers.map(localName) })),
     terms: termRows.map((t) => ({ ...t, parents: t.parents.map(localName), reached: t.reached.map((x) => ({ ...x, from: localName(x.from) })) })),
     toBuild,
+    concepts,
     problems,
   };
 }

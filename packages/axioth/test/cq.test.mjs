@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { analyze } from '../src/cq/analyze.mjs';
 import { boardHtml } from '../src/cq/board.mjs';
+import { compare } from '../src/cq/compare.mjs';
 import { loadProject } from '../src/cq/load.mjs';
 import { markdownReport, textReport } from '../src/cq/report.mjs';
-import { termsInSparql } from '../src/cq/sparql-terms.mjs';
+import { loadData, loadOntology, loadShapes } from '../src/cq/ontology.mjs';
+import { relationsInSparql, termsInSparql } from '../src/cq/sparql-terms.mjs';
 
 const root = fileURLToPath(new URL('./fixtures/library/', import.meta.url));
 const config = { root, questions: 'questions.json', queries: 'queries', ontology: ['library.ttl'], shapes: ['sh*.ttl'], data: ['sample-data.ttl'] };
@@ -80,6 +82,57 @@ test('제약으로 답하는 질문은 그 제약이 쓰는 용어를 쓴다. �
   assert.deepEqual(question('Q7').missing, []);
 });
 
+test('질의의 트리플 패턴을 읽는다: 역경로, 순서 경로, 선택 경로, 빈 노드', () => {
+  const { relations, classes } = relationsInSparql(`PREFIX ex: <https://e.org/>
+    SELECT ?m (COUNT(?i) AS ?n) WHERE {
+      ?m a ex:Member ; ex:borrowed ?i , ?j .
+      ?i a ex:Book ; ex:title ?t .
+      ?l a ex:Loan ; ex:loanOf/ex:partOf ?s ; ^ex:hasLoan ?m .
+      OPTIONAL { ?i ex:writtenBy [ a ex:Author ; ex:name ?name ] }
+      FILTER(?t != "x" && EXISTS { ?i ex:hidden true })
+      VALUES ?z { ex:A ex:B }
+      ?r a ex:Reservation ; ex:reservedBy|ex:heldBy ?m .
+    } ORDER BY ?m`);
+  const short = (x) => (x ? x.split('/').pop() : '?');
+  const got = relations.map((r) => `${short(r.from)} ${short(r.property)} ${short(r.to)}`).sort();
+  assert.deepEqual(got, ['Author name ?', 'Book title ?', 'Book writtenBy Author', 'Loan loanOf ?', 'Member borrowed ?', 'Member borrowed Book', 'Member hasLoan Loan', 'Reservation heldBy Member', 'Reservation reservedBy Member']);
+  assert.deepEqual([...classes].map(short).sort(), ['Author', 'Book', 'Loan', 'Member', 'Reservation']);
+});
+
+test('개념 지도: 클래스의 계층과, 클래스에 붙는 속성을 네 군데서 모은다', () => {
+  const { nodes, relations } = result.concepts;
+  const node = (name) => nodes.find((n) => n.name === name);
+  assert.deepEqual(node('Book').parents, ['Item']);
+  assert.deepEqual(node('OverdueLoan').parents, ['Loan']);
+  // 온톨로지에 없는 클래스는 질의가 ?x a 로 쓴 것만 점이 된다.
+  assert.deepEqual(nodes.filter((n) => n.coverage === 'missing').map((n) => [n.name, n.questions]), [['Fine', ['Q6']], ['Reservation', ['Q4', 'Q5', 'Q6']]]);
+  const rel = (from, property) => relations.find((r) => r.from === from && r.property === property);
+  // 한 질의는 한쪽만 알고(Q5, Q6) 다른 질의가 양쪽을 알면(Q4) 하나로 합친다.
+  assert.deepEqual(rel('Reservation', 'reservedBy'), { from: 'Reservation', to: 'Member', property: 'reservedBy', missing: true, sources: ['query'], questions: ['Q4', 'Q5', 'Q6'] });
+  assert.equal(rel('Member', 'borrowed').to, null); // 질의가 목적어 쪽 클래스를 매지 않았다
+  assert.deepEqual(rel('Book', 'writtenBy').sources, ['data']); // 예시 데이터에서 읽었다
+  assert.equal(rel('Fine', 'forReservation').to, 'Reservation');
+});
+
+test('제약과 정의역·치역 선언에서도 클래스 사이의 연결을 읽는다', () => {
+  const ttl = `@prefix ex: <https://e.org/> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+    ex:A a owl:Class . ex:B a owl:Class . ex:p a owl:ObjectProperty ; rdfs:domain ex:A ; rdfs:range ex:B . ex:q a owl:ObjectProperty .`;
+  const shapesTtl = `@prefix ex: <https://e.org/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+    ex:S a sh:NodeShape ; sh:targetClass ex:B ; sh:property [ sh:path ex:q ; sh:class ex:A ] .`;
+  const ontology = loadOntology([{ name: 'o.ttl', text: ttl }]);
+  const shapes = loadShapes([{ name: 's.ttl', text: shapesTtl }], termsInSparql);
+  const got = analyze({ questions: [], queries: {}, ontology, shapes }).concepts.relations.map((r) => `${r.from} ${r.property} ${r.to} ${r.sources}`);
+  assert.deepEqual(got, ['A p B ontology', 'B q A shape']);
+});
+
+test('R2RML 매핑에서 클래스 사이의 연결을 읽는다', () => {
+  const { relations } = loadData([{ name: 'm.ttl', text: `@prefix rr: <http://www.w3.org/ns/r2rml#> . @prefix ex: <https://e.org/> .
+    ex:Loans a rr:TriplesMap ; rr:subjectMap [ rr:template "l/{id}" ; rr:class ex:Loan ] ;
+      rr:predicateObjectMap [ rr:predicate ex:loanOf ; rr:objectMap [ rr:parentTriplesMap ex:Items ] ] .
+    ex:Items a rr:TriplesMap ; rr:subjectMap [ rr:template "i/{id}" ; rr:class ex:Item ] .` }]);
+  assert.deepEqual(relations, [{ from: 'https://e.org/Loan', property: 'https://e.org/loanOf', to: 'https://e.org/Item' }]);
+});
+
 test('확인할 것을 알린다', () => {
   const codes = result.problems.map((p) => [p.level, p.code, p.id ?? p.detail]);
   assert.deepEqual(codes, [['note', 'queryNotListed', 'extra.rq']]);
@@ -123,6 +176,26 @@ test('보드에 지도가 쓸 영역과 순서가 들어간다', async () => {
   assert.deepEqual(data.areas, ['대출', '예약']);
   assert.deepEqual(data.questions.find((q) => q.id === 'Q5').area, ['예약', '소장 자료']); // 여러 영역에 걸친 질문
   assert.deepEqual(data.questions.find((q) => q.id === 'Q2').area, ['대출']); // 글자 하나로 적어도 배열로
+});
+
+test('두 시점을 견준다: 열린 질문, 깨진 질문, 생긴 용어', async () => {
+  // 지난번: 예약 개념이 없었다(지금의 도서관 예제). 이번: Reservation과 reservedBy를 정의하고 Q4를 답할 수 있게 올렸는데, Q2가 깨졌다.
+  const ttl = project.ontology;
+  const more = loadOntology([{ name: 'library.ttl', text: await readFile(root + 'library.ttl', 'utf8') }, { name: 'more.ttl', text: `@prefix ex: <https://example.org/library/> . @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    ex:Reservation a owl:Class . ex:reservedBy a owl:ObjectProperty .` }]);
+  const questions = project.questions.map((q) => (q.id === 'Q4' ? { ...q, implemented: true } : q.id === 'Q2' ? { ...q, implemented: false } : q)).filter((q) => q.id !== 'H1').concat([{ id: 'Q9', title: '새 질문', file: 'q1.rq' }]);
+  const after = analyze({ ...project, ontology: more, questions });
+  const changes = compare({ generatedAt: '2026-12-01', ...analyze({ ...project, ontology: ttl }) }, after);
+  assert.deepEqual(changes.questions, { opened: ['Q4'], regressed: ['Q2'], held: [], added: ['Q9'], removed: ['H1'] });
+  assert.deepEqual(changes.terms, { added: ['Reservation', 'reservedBy'], removed: [] });
+  assert.deepEqual(changes.toBuild, { resolved: ['Reservation', 'reservedBy'], added: [] });
+  assert.deepEqual(changes.answerable, { before: 4, after: 5 });
+  assert.equal(changes.any, true);
+  assert.equal(compare(result, result).any, false);
+  assert.match(textReport(after, 'ko', changes), /지난번\(2026-12-01\)과 견줌: 답할 수 있음 4 → 5\n  새로 답할 수 있게 된 질문: Q4\n  답할 수 없게 된 질문: Q2/);
+  assert.match(markdownReport(after, 'en', changes), /\*\*Questions that became answerable\*\* \(1\): Q4/);
+  const html = await boardHtml(after, { changes });
+  assert.deepEqual(JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)[1]).changes.regressed, ['Q2']);
 });
 
 test('명령줄: 오류가 없으면 0, 있으면 1로 끝난다', async () => {

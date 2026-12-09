@@ -47,3 +47,134 @@ export function termsInSparql(text, defaults = {}) {
   }
   return out;
 }
+
+// ---------- 트리플 패턴 ----------
+const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
+const TOKEN = /<[^<>\s]*>|[?$][A-Za-z_]\w*|(?:[A-Za-z][\w.-]*)?:[\w.-]*|""(?:\^\^(?:<[^>]*>|[\w.-]*:[\w.-]*)|@[A-Za-z-]+)?|[A-Za-z_]\w*|\d+(?:\.\d+)?|[{}()\[\].;,\/^|*+?!]/g;
+
+/**
+ * SPARQL 글에서 트리플 패턴을 읽는다: [{ s, p, o }]. s와 o는 { v: 변수 이름 } 또는 { iri } 또는 { lit: true }, p는 IRI.
+ * 개념 지도에서 "어떤 클래스가 어떤 속성으로 어떤 클래스에 이어지는가"를 알아내는 데 쓴다.
+ * 순서 경로(a/b)는 사이에 이름 없는 변수를 두어 풀고, 역경로(^a)는 방향을 뒤집고, 선택 경로(a|b)는 각각 낸다.
+ * 괄호나 부정이 든 경로, 변수 술어는 건너뛴다. 읽지 못한 문장은 버리고 다음으로 간다.
+ */
+export function patternsInSparql(text, defaults = {}) {
+  const clean = strip(text);
+  const prefixes = { ...defaults };
+  for (const m of clean.matchAll(/\bPREFIX\s+([A-Za-z][\w.-]*)?:\s*<([^>]*)>/gi)) prefixes[m[1] || ''] = m[2];
+  const body = clean.replace(/\b(PREFIX\s+([A-Za-z][\w.-]*)?:\s*<[^>]*>|BASE\s*<[^>]*>)/gi, ' ');
+  const tokens = [];
+  for (const m of body.matchAll(TOKEN)) {
+    let t = m[0];
+    // 접두어 이름 끝의 마침표는 문장의 끝이다.
+    if (/^([A-Za-z][\w.-]*)?:/.test(t) && !t.startsWith('""')) {
+      const dots = /\.+$/.exec(t);
+      if (dots) { tokens.push(t.slice(0, -dots[0].length), '.'); continue; }
+    }
+    tokens.push(t);
+  }
+
+  const out = [];
+  let i = 0, fresh = 0;
+  const isVar = (t) => /^[?$][A-Za-z_]/.test(t || '');
+  const isIri = (t) => /^<.*>$/.test(t || '');
+  const isPname = (t) => /^([A-Za-z][\w.-]*)?:/.test(t || '') && !(t || '').startsWith('""');
+  const iriOf = (t) => {
+    if (isIri(t)) return t.slice(1, -1);
+    const m = /^([A-Za-z][\w.-]*)?:(.*)$/.exec(t);
+    const ns = prefixes[m[1] || ''];
+    return ns === undefined ? null : ns + m[2];
+  };
+  const skipBalanced = (open, close) => { let depth = 0; do { if (tokens[i] === open) depth++; else if (tokens[i] === close) depth--; i++; } while (depth > 0 && i < tokens.length); };
+
+  // 주어나 목적어 하나. 읽지 못하면 undefined.
+  function node() {
+    const t = tokens[i];
+    if (isVar(t)) { i++; return { v: t.slice(1) }; }
+    if (isIri(t) || isPname(t)) { i++; const iri = iriOf(t); return iri ? { iri } : { lit: true }; }
+    if (t === '[') { i++; const b = { v: `_b${fresh++}` }; if (tokens[i] !== ']') propertyList(b); if (tokens[i] === ']') i++; return b; }
+    if (t === '(') { skipBalanced('(', ')'); return { lit: true }; }
+    if (t !== undefined && (t.startsWith('""') || /^\d/.test(t) || /^(true|false)$/i.test(t))) { i++; return { lit: true }; }
+    return undefined;
+  }
+  // 경로: [[{ iri, inverse }, …], …] (선택지마다 순서 한 줄). 읽을 수 없는 경로는 null, 경로가 아니면 undefined.
+  function path() {
+    const alternatives = [[]];
+    let complex = false, any = false;
+    for (;;) {
+      let inverse = false;
+      if (tokens[i] === '^') { inverse = true; i++; }
+      const t = tokens[i];
+      if (t === 'a') { alternatives.at(-1).push({ iri: RDF_TYPE, inverse }); i++; }
+      else if (isIri(t) || isPname(t)) { const iri = iriOf(t); if (iri) alternatives.at(-1).push({ iri, inverse }); else complex = true; i++; }
+      else if (t === '(') { skipBalanced('(', ')'); complex = true; }
+      else if (t === '!') { i++; if (tokens[i] === '(') skipBalanced('(', ')'); else i++; complex = true; }
+      else if (isVar(t) && !any) { i++; return null; }
+      else return any ? null : undefined;
+      any = true;
+      if (tokens[i] === '*' || tokens[i] === '+' || tokens[i] === '?') { i++; complex = true; }
+      if (tokens[i] === '/') { i++; continue; }
+      if (tokens[i] === '|') { i++; alternatives.push([]); continue; }
+      break;
+    }
+    return complex ? null : alternatives;
+  }
+  function propertyList(subject) {
+    for (;;) {
+      const alternatives = path();
+      if (alternatives === undefined) return;
+      for (;;) {
+        const object = node();
+        if (object === undefined) return;
+        for (const steps of alternatives || []) {
+          let from = subject;
+          steps.forEach((step, k) => {
+            const to = k === steps.length - 1 ? object : { v: `_p${fresh++}` };
+            out.push(step.inverse ? { s: to, p: step.iri, o: from } : { s: from, p: step.iri, o: to });
+            from = to;
+          });
+        }
+        if (tokens[i] === ',') { i++; continue; }
+        break;
+      }
+      if (tokens[i] !== ';') return;
+      while (tokens[i] === ';') i++;
+    }
+  }
+
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (/^(filter|bind|having)$/i.test(t)) { i++; while (/^(not|exists)$/i.test(tokens[i] || '')) i++; if (tokens[i] === '(') skipBalanced('(', ')'); continue; }
+    if (/^values$/i.test(t)) { while (i < tokens.length && tokens[i] !== '{') i++; skipBalanced('{', '}'); continue; }
+    if (/^(select|construct|ask|describe|order|group|limit|offset)$/i.test(t)) { i++; while (i < tokens.length && tokens[i] !== '{' && tokens[i] !== '}') { if (tokens[i] === '(') skipBalanced('(', ')'); else i++; } continue; }
+    if (isVar(t) || isIri(t) || isPname(t) || t === '[') {
+      const at = i;
+      const subject = node();
+      if (subject && !subject.lit) propertyList(subject);
+      if (i === at) i++;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/**
+ * 한 질의에서 클래스에 붙는 속성을 찾는다. 변수가 ?x a 클래스 로 매여 있으면 그 변수의 속성은 그 클래스에 붙는다.
+ * 한쪽만 매여 있으면 다른 쪽은 null이다 (질의는 대개 주어 쪽만 맨다).
+ * @returns {{relations: {from: string|null, property: string, to: string|null}[], classes: Set<string>}} classes: ?x a 로 쓰인 클래스
+ */
+export function relationsInSparql(text, defaults = {}) {
+  const triples = patternsInSparql(text, defaults);
+  const types = new Map();
+  const classes = new Set();
+  for (const t of triples) if (t.p === RDF_TYPE && t.o.iri) { classes.add(t.o.iri); if (t.s.v) { if (!types.has(t.s.v)) types.set(t.s.v, new Set()); types.get(t.s.v).add(t.o.iri); } }
+  const out = new Map();
+  for (const t of triples) {
+    if (t.p === RDF_TYPE) continue;
+    const froms = [...(types.get(t.s.v) || [])], tos = [...(types.get(t.o.v) || [])];
+    if (!froms.length && !tos.length) continue;
+    for (const from of froms.length ? froms : [null]) for (const to of tos.length ? tos : [null]) out.set(`${from} ${t.p} ${to}`, { from, property: t.p, to });
+  }
+  return { relations: [...out.values()], classes };
+}

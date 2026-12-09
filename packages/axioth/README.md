@@ -37,11 +37,23 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
 
 - **질문**: 묻는 사람·영역·층으로 묶은 카드. 상태로 거르고 글로 찾는다.
 - **지도**: 영역마다 부채꼴 하나, 질문마다 점 하나. 안쪽 고리는 답할 수 있음, 가운데는 준비 중, 바깥 점선은 범위 밖. 아래에 묻는 사람 × 영역 표가 붙는다.
-- **범위**: 만들 개념, 클래스 나무, 속성 표, 질문 없는 데이터, 어디에도 닿지 않는 용어.
+- **범위**: 만들 개념, 개념 지도(계층을 겹친 타일. 누르면 그 클래스에 붙는 속성과 질문), 질문 × 개념 격자, 속성 표, 질문 없는 데이터, 어디에도 닿지 않는 용어.
+- **바뀐 것**: `--compare`를 줬을 때만. 새로 답할 수 있게 된 질문, 답할 수 없게 된 질문, 생기고 사라진 용어.
 - **확인할 것**: 오류와 주의.
 
 출력: 기본은 터미널 요약, `--md`는 문서에 붙일 마크다운, `--json`은 전체 결과, `--out`은 파일 하나짜리 HTML 보드.
 오류(없는 질의 파일, 없는 제약, 겹치는 ID)가 있으면 종료 코드 1로 끝난다. `--strict`는 주의도 실패로 본다.
+
+## 고친 뒤에 견주기
+
+```bash
+# 기준을 저장해 둔다
+node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --json > cq-baseline.json
+# 온톨로지나 질문을 고친 뒤
+node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-baseline.json --md
+```
+
+새로 답할 수 있게 된 질문, 답할 수 없게 된 질문, 새 질문과 사라진 질문, 생기고 사라진 용어를 알려 준다. `--md` 출력은 PR 설명에 그대로 붙일 수 있다. 답할 수 있던 질문이 답할 수 없게 되면 종료 코드 1로 끝나므로 CI에서 막을 수 있다.
 
 ## 질문 파일
 
@@ -66,6 +78,7 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
 - 질의를 실행하지 않는다. 글에서 `접두어:이름`과 `<IRI>`를 뽑는다. 변수로만 가리키는 용어(`?x a ?type`)는 찾지 못한다.
 - "답할 수 있음"은 질문 파일의 `implemented`를 따른다. 실제로 통과하는지는 프로젝트의 테스트가 정한다.
 - 추론은 `rdfs:subClassOf`, `rdfs:subPropertyOf`, `owl:inverseOf`, `owl:propertyChainAxiom`, `owl:equivalentClass`(제한 포함), `rdfs:domain`·`rdfs:range`를 따라간다. 프로젝트가 따로 둔 규칙 파일은 읽지 않는다.
+- 개념 지도에서 속성이 어느 클래스에 붙는지는 정의역·치역 선언, 제약(대상 클래스·경로·`sh:class`), 질의에서 `?x a 클래스`로 매인 변수의 속성, R2RML 매핑과 예시 데이터에서 읽는다. 질의가 변수를 클래스로 매지 않으면 알 수 없다. 질의의 패턴은 간단한 해석기로 읽으며, 괄호나 부정이 든 경로는 건너뛴다.
 - "만들 개념"의 "여기까지 만들면 답할 수 있는 질문"은 필요한 용어가 모두 생긴다는 뜻이다. 데이터와 질의가 맞는지는 보지 않는다.
 
 ## 테스트

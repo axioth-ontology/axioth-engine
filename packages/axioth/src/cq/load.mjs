@@ -1,7 +1,7 @@
 // 설정과 파일을 읽어 analyze()에 넘길 입력을 만든다. 읽기만 하고, 읽은 내용을 어디로도 보내지 않는다.
 import { glob, readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { irisInData, loadOntology, loadShapes } from './ontology.mjs';
+import { loadData, loadOntology, loadShapes } from './ontology.mjs';
 import { termsInSparql } from './sparql-terms.mjs';
 
 /**
@@ -44,6 +44,6 @@ export async function loadProject(config) {
   };
   const ontology = loadOntology(await read(config.ontology));
   const shapes = loadShapes(await read(config.shapes), termsInSparql);
-  const data = irisInData(await read(config.data));
-  return { questions, queries, ontology, shapes, data };
+  const { iris: data, relations: dataRelations } = loadData(await read(config.data));
+  return { questions, queries, ontology, shapes, data, dataRelations };
 }
