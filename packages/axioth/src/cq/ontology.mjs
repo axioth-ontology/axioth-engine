@@ -198,7 +198,7 @@ export function loadShapes(files, termsInSparql) {
       const value = (subject, p) => (bySubject.get(subject) || []).filter((q) => q.predicate.value === p && q.object.termType === 'NamedNode').map((q) => q.object.value);
       const relations = [];
       const propertyShapes = [s, ...(bySubject.get(s) || []).filter((q) => q.predicate.value === SH + 'property').map((q) => q.object.value)];
-      for (const from of value(s, SH + 'targetClass')) for (const ps of propertyShapes) for (const property of value(ps, SH + 'path')) for (const to of value(ps, SH + 'class')) relations.push({ from, property, to });
+      for (const from of value(s, SH + 'targetClass')) for (const ps of propertyShapes) for (const property of value(ps, SH + 'path')) { const tos = value(ps, SH + 'class'); for (const to of tos.length ? tos : [null]) relations.push({ from, property, to }); } // sh:class가 없으면(값 속성 등) 대상 클래스만 적는다
       shapes.push({ iri: s, keys, iris, relations, file: f.name });
     }
   }

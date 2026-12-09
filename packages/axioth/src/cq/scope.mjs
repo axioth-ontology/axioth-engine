@@ -34,8 +34,9 @@ export function judge(asks, { defined, links, parentsOf }) {
     let link = null;
     if (a.via && defined.has(a.via) && (a.from || a.to) && !missing.length) {
       const about = links.filter((l) => l.property === a.via);
-      const froms = a.from && withAncestors(a.from, parentsOf), tos = a.to && withAncestors(a.to, parentsOf);
-      const fits = (l) => (!a.from || !l.from || froms.has(l.from)) && (!a.to || !l.to || tos.has(l.to));
+      // 같은 계열이면 맞는 것으로 본다: 선언이 상위 클래스에 있거나(물려받는다), 하위 클래스에 있다(상위를 물으면 하위의 것이 답에 들어온다).
+      const kin = (asked, declared) => withAncestors(asked, parentsOf).has(declared) || withAncestors(declared, parentsOf).has(asked);
+      const fits = (l) => (!a.from || !l.from || kin(a.from, l.from)) && (!a.to || !l.to || kin(a.to, l.to));
       link = !about.length ? 'unknown' : about.some(fits) ? 'linked' : 'unlinked';
     }
     return { ...a, missing, link };

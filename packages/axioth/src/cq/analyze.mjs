@@ -182,11 +182,21 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
       const found = relationsInSparql(queries[r.file]);
       for (const rel of found.relations) if (mine(rel.property) && !isStandard(rel.property)) fromQuery.push({ from: rel.from && mine(rel.from) ? rel.from : null, via: rel.property, to: rel.to && mine(rel.to) ? rel.to : null });
       for (const c of found.classes) if (mine(c)) fromQuery.push({ from: c, via: null, to: null });
+      // 변수의 클래스를 적지 않은 질의에서는 길을 읽을 수 없다. 그때도 쓰는 속성은 전제로 남긴다 (양쪽은 모름).
+      const seen = new Set(fromQuery.flatMap((a) => [a.from, a.via, a.to]));
+      for (const t of termsInSparql(queries[r.file])) if (mine(t) && !isStandard(t) && !seen.has(t)) fromQuery.push(terms.get(t)?.kind === 'class' ? { from: t, via: null, to: null } : { from: null, via: t, to: null });
+    }
+    // 제약으로 답하는 질문은 그 제약이 보는 길이 전제다.
+    const shape = r.shape && shapeByKey.get(r.shape);
+    if (shape) {
+      for (const rel of shape.relations || []) if (mine(rel.property) && !isStandard(rel.property)) fromQuery.push({ from: rel.from && mine(rel.from) ? rel.from : null, via: rel.property, to: rel.to && mine(rel.to) ? rel.to : null });
+      const seen = new Set(fromQuery.flatMap((a) => [a.from, a.via, a.to]));
+      for (const t of shape.iris) if (mine(t) && !isStandard(t) && !seen.has(t)) fromQuery.push(terms.get(t)?.kind === 'class' ? { from: t, via: null, to: null } : { from: null, via: t, to: null });
     }
     r.asks = judge(mergeAsks([...r.declared, ...fromQuery]), { defined, links: knownLinks, parentsOf: childParents });
     for (const a of r.asks) if (a.link === 'unlinked' && r.status !== 'held') problem('note', 'askUnlinked', r.id, [a.from, a.via, a.to].filter(Boolean).map(localName).join(' → '));
     // 적어 둔 전제와 질의가 서로 다르면 알린다: 질의가 쓰지 않는 용어를 전제에 적었다.
-    if (r.declared.length && fromQuery.length) {
+    if (r.declared.length && r.file && queries[r.file] !== undefined) {
       const inQuery = termsInSparql(queries[r.file]);
       const extra = [...new Set(r.declared.flatMap((a) => [a.from, a.via, a.to]).filter((t) => t && !inQuery.has(t)))];
       if (extra.length) problem('note', 'asksDiffer', r.id, extra.map(localName).sort().join(', '));

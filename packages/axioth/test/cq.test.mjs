@@ -270,6 +270,23 @@ test('전제: 질의 없이 적은 길에서 무엇이 있고 없는지, 속성�
   assert.equal(r.problems.some((p) => p.code === 'noQuery'), false);
 });
 
+test('전제: 속성의 선언이 하위 클래스에 있어도, 상위 클래스로 물으면 이어진 것으로 본다', () => {
+  // storedOn의 정의역은 Item이다. Book(하위)으로 물어도, borrowed(치역 Item)를 Book으로 물어도 맞는다.
+  const r = scoped([{ id: 'A', asks: [{ from: 'Book', via: 'storedOn', to: 'Shelf' }, { from: 'Member', via: 'borrowed', to: 'Book' }] }]);
+  assert.deepEqual(r.questions[0].asks.map((a) => a.link), ['linked', 'linked']);
+  const up = judge([{ from: 'p:Item', via: 'p:isbn', to: null }], { defined: new Set(['p:Item', 'p:Book', 'p:isbn']), links: [{ from: 'p:Book', property: 'p:isbn', to: null }], parentsOf: new Map([['p:Book', ['p:Item']]]) });
+  assert.equal(up[0].link, 'linked');
+});
+
+test('전제: 제약으로 답하는 질문은 그 제약이 보는 클래스와 속성을 전제한다', () => {
+  assert.deepEqual(question('Q7').asks.map((a) => [a.from, a.via, a.link]), [['Book', 'title', 'linked']]);
+});
+
+test('전제: 변수의 클래스를 적지 않은 질의에서도 쓰는 속성은 전제로 남는다', () => {
+  const r = analyze({ questions: [{ id: 'A', file: 'a.rq' }], queries: { 'a.rq': `PREFIX ex: <${EX}> SELECT ?x WHERE { ?m ex:borrowed ?x . ?x ex:storedOn ?s }` }, ontology: small });
+  assert.deepEqual(r.questions[0].asks.map((a) => [a.from, a.via, a.to, a.link]), [[null, 'borrowed', null, null], [null, 'storedOn', null, null]]);
+});
+
 test('전제: 질의가 있으면 질의에서 읽고, 적어 둔 전제가 질의와 다르면 알린다', () => {
   assert.deepEqual(question('Q2').asks.map((a) => [a.from, a.via, a.to, a.link]), [['Member', 'borrowed', null, 'unknown']]);
   assert.deepEqual(question('Q4').asks.find((a) => a.via === 'reservedBy').missing, ['Reservation', 'reservedBy']);
