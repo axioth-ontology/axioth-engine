@@ -2,7 +2,7 @@
    사이트 안에 그릴 때는 이 파일을 쓰지 않고 사이트의 값을 물려받는다. */
 :root {
   --bg: #ffffff; --bg-2: #fafafa; --bg-3: #f2f2f2;
-  --fg: #171717; --fg-2: #666666; --fg-3: #8f8f8f;
+  --fg: #171717; --fg-2: #666666; --fg-3: #737373;
   --border: #eaeaea; --border-2: #d4d4d4;
   --accent: #0070f3; --accent-soft: #e8f2ff;
   --ok: #0a7f4f; --ok-soft: #e6f6ee;
@@ -15,7 +15,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0a0a0a; --bg-2: #111111; --bg-3: #1a1a1a;
-    --fg: #ededed; --fg-2: #a1a1a1; --fg-3: #707070;
+    --fg: #ededed; --fg-2: #a1a1a1; --fg-3: #8a8a8a;
     --border: #262626; --border-2: #3a3a3a;
     --accent: #3291ff; --accent-soft: #0d2440;
     --ok: #3ecf8e; --ok-soft: #0c2a1d;
