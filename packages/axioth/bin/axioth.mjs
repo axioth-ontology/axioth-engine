@@ -26,18 +26,23 @@ const HELP = `axioth cq [options]
   --lang <ko|en>       출력 언어. 기본 ko
   --title <text>       보드 제목
   --compare <file>     지난번에 --json으로 저장한 결과와 견준다
+  --suggest <file>     어떤 질문도 닿지 않는 용어마다 질문을 하나씩 제안해 이 파일(JSON)에 쓴다.
+                       질문 파일과 같은 꼴이다. 쓸 것은 질문 파일로 옮기고, 버릴 용어는 설정의 ignore에 적는다
   --public             내 용어와 같은 이름의 공개 온톨로지 용어를 Axioth에 묻는다.
                        용어의 이름, 영어 라벨, 종류만 보낸다. 이 옵션이 없으면 네트워크를 쓰지 않는다
   --strict             주의(warn)가 있어도 실패로 끝낸다
 
 오류가 있거나, --compare에서 답할 수 있던 질문이 답할 수 없게 되면 종료 코드 1로 끝난다.`;
 
+// 설정에 적어 둔 범위 문서의 글: 목적, 범위, 쓰는 사람.
+const scopeOf = (config) => ({ purpose: config.purpose, scope: config.scope, users: config.users });
+
 async function cq(argv) {
   const { values } = parseArgs({ args: argv, options: {
     config: { type: 'string' }, questions: { type: 'string' }, queries: { type: 'string' },
     ontology: { type: 'string', multiple: true }, shapes: { type: 'string', multiple: true }, data: { type: 'string', multiple: true },
     out: { type: 'string' }, md: { type: 'boolean' }, doc: { type: 'boolean' }, json: { type: 'boolean' }, lang: { type: 'string' }, title: { type: 'string' },
-    compare: { type: 'string' }, public: { type: 'boolean' }, strict: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    compare: { type: 'string' }, suggest: { type: 'string' }, public: { type: 'boolean' }, strict: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const config = values.config ? await readConfig(resolve(values.config)) : { root: process.cwd() };
@@ -45,7 +50,7 @@ async function cq(argv) {
   const lang = config.lang === 'en' ? 'en' : 'ko';
 
   const project = await loadProject(config);
-  const result = { generatedAt: new Date().toISOString().slice(0, 10), ...analyze(project) };
+  const result = { generatedAt: new Date().toISOString().slice(0, 10), ...analyze({ ...project, ignore: config.ignore || [], lang }) };
   const changes = values.compare ? compare(JSON.parse(await readFile(resolve(values.compare), 'utf8')), result) : undefined;
   let found;
   if (values.public || config.public) {
@@ -53,11 +58,15 @@ async function cq(argv) {
     console.error(`용어 이름 ${namesToMatch(result).length}개를 ${new URL(endpoint).host}에 보냅니다 (이름, 영어 라벨, 종류).`);
     found = await publicMatches(result, { endpoint });
   }
+  if (values.suggest) {
+    await writeFile(resolve(values.suggest), JSON.stringify(result.suggestions, null, 2) + '\n');
+    console.error(`제안 질문 ${result.suggestions.length}개 → ${resolve(values.suggest)}`);
+  }
   if (values.out) {
-    await writeFile(resolve(values.out), await boardHtml(result, { title: config.title, lang, queries: project.queries, areas: config.areas, changes, publicMatches: found }));
+    await writeFile(resolve(values.out), await boardHtml(result, { title: config.title, lang, scope: scopeOf(config), queries: project.queries, areas: config.areas, changes, publicMatches: found }));
     console.error(`→ ${resolve(values.out)}`);
   }
-  console.log(values.json ? JSON.stringify({ ...result, ...(changes && { changes }), ...(found && { publicMatches: found }) }, null, 2) : values.doc ? documentReport(result, lang, { title: config.title, changes, found }) : values.md ? markdownReport(result, lang, changes, found) : textReport(result, lang, changes, found));
+  console.log(values.json ? JSON.stringify({ ...result, ...(changes && { changes }), ...(found && { publicMatches: found }) }, null, 2) : values.doc ? documentReport(result, lang, { title: config.title, changes, found, scope: scopeOf(config) }) : values.md ? markdownReport(result, lang, changes, found) : textReport(result, lang, changes, found));
   return result.summary.errors || (values.strict && result.summary.warnings) || changes?.questions.regressed.length ? 1 : 0;
 }
 

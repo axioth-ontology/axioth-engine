@@ -4,6 +4,7 @@
 //            제약에서만 쓰는지, 데이터에만 있는지, 아무 데도 닿지 않는지
 // 파일을 읽지 않는 순수 함수다. 읽기는 load.mjs가 한다.
 import { isStandard, localName, namespaceOf } from './ontology.mjs';
+import { glossary, judge, lint, mergeAsks, priorityOf, suggest } from './scope.mjs';
 import { relationsInSparql, termsInSparql } from './sparql-terms.mjs';
 
 export const statusOf = (q) => (q.status === 'held' ? 'held' : q.implemented === false ? 'pending' : 'answerable');
@@ -31,13 +32,17 @@ function closure(start, reach) {
  * @param {ReturnType<import('./ontology.mjs').loadShapes>} [input.shapes]
  * @param {Set<string>} [input.data] 데이터 파일(매핑, 예시 데이터)에 나오는 IRI
  * @param {{from: string, property: string, to: string}[]} [input.dataRelations] 데이터에서 읽은 클래스 사이의 연결
+ * @param {string[]} [input.ignore] 질문을 붙이지 않기로 한 용어 이름 (범위의 가장자리와 제안에서 뺀다)
+ * @param {'ko'|'en'} [input.lang] 제안 질문을 쓸 언어
  */
-export function analyze({ questions, queries, ontology, shapes = [], data = new Set(), dataRelations = [] }) {
+export function analyze({ questions, queries, ontology, shapes = [], data = new Set(), dataRelations = [], ignore = [], lang = 'ko' }) {
   const { terms, defined, reach, namespaces } = ontology;
   const problems = []; // { level: 'error' | 'warn' | 'note', code, id?, detail }
   const problem = (level, code, id, detail) => problems.push({ level, code, id, detail });
   const mine = (iri) => !isStandard(iri) && namespaces.has(namespaceOf(iri));
   const byLocal = new Map([...terms.keys()].map((iri) => [localName(iri), iri]));
+  // 이름만 적은 용어는 내 용어 이름으로 푼다.
+  const resolveName = (n) => byLocal.get(n) || (/^[a-z][a-z0-9+.-]*:\/\//i.test(n) ? n : [...namespaces][0] + n);
   const shapeByKey = new Map();
   for (const s of shapes) for (const k of s.keys) if (!shapeByKey.has(k)) shapeByKey.set(k, s);
 
@@ -60,8 +65,11 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
       else { for (const t of s.iris) direct.add(t); usedShapes.add(s.iri); source = source ? 'query+shape' : 'shape'; }
     }
     // 질의 없이 적어 둔 필요 개념 (보류 질문 등). 접두어 없이 이름만 적으면 내 용어 이름으로 푼다.
-    for (const n of q.needs || []) direct.add(byLocal.get(n) || (/^[a-z][a-z0-9+.-]*:\/\//i.test(n) ? n : [...namespaces][0] + n));
-    if (!q.file && !q.shape && status !== 'held' && !(q.needs || []).length) problem('warn', 'noQuery', q.id);
+    for (const n of q.needs || []) direct.add(resolveName(n));
+    // 적어 둔 전제: 질문이 따라가는 길. { from: 클래스, via: 속성, to: 클래스 } (ADR 0013)
+    const declared = (q.asks || []).map((a) => ({ from: a.from ? resolveName(a.from) : null, via: a.via ? resolveName(a.via) : null, to: a.to ? resolveName(a.to) : null })).filter((a) => a.from || a.via || a.to);
+    for (const a of declared) for (const t of [a.from, a.via, a.to]) if (t) direct.add(t);
+    if (!q.file && !q.shape && status !== 'held' && !(q.needs || []).length && !declared.length) problem('warn', 'noQuery', q.id);
 
     const own = [...direct].filter(mine);
     const missing = own.filter((t) => !defined.has(t));
@@ -71,7 +79,7 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
 
     if (status === 'answerable' && missing.length) problem('warn', 'answerableButMissing', q.id, missing.map(localName).join(', '));
     if (status === 'pending' && source && !missing.length) problem('note', 'pendingButComplete', q.id);
-    return { ...q, status, source, uses, missing, reached, answers };
+    return { ...q, status, priority: priorityOf(q), source, uses, missing, reached, answers, declared };
   });
   for (const r of rows) for (const b of r.buildsOn || []) if (!ids.has(b)) problem('error', 'buildsOnUnknown', r.id, b);
   const listed = new Set(questions.map((q) => q.file).filter(Boolean));
@@ -98,7 +106,7 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
     const u = usage.get(t.iri);
     const coverage = u.direct.length ? 'direct' : u.reached.length ? 'reached' : u.answers.length ? 'answer' : above.has(t.iri) ? 'above' : u.shapes.length ? 'guard' : data.has(t.iri) ? 'data' : 'none';
     const parents = [...reach].filter(([, tos]) => tos.get(t.iri) === 'sub').map(([from]) => from).filter((p) => terms.has(p));
-    return { ...t, name: localName(t.iri), coverage, ...u, parents };
+    return { ...t, name: localName(t.iri), coverage, ...u, parents, ...(ignore.includes(localName(t.iri)) && { ignored: true }) };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
   // ---- 만들 개념: 질의는 쓰는데 온톨로지에 없는 용어. 같은 질문들이 쓰는 용어는 한 묶음으로 본다. ----
@@ -164,6 +172,37 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
     relations,
   };
 
+  // ---- 전제: 질문마다 있어야 하는 것과 그 상태 ----
+  // 속성이 무엇을 잇는지는 온톨로지·제약·데이터에서만 본다 (질의는 전제를 내는 쪽이지 근거가 아니다).
+  const knownLinks = [...(ontology.relations || []), ...shapes.flatMap((s) => s.relations || []), ...dataRelations];
+  const childParents = new Map([...parentsOf].map(([child, ps]) => [child, ps]));
+  for (const r of rows) {
+    const fromQuery = [];
+    if (r.file && queries[r.file] !== undefined) {
+      const found = relationsInSparql(queries[r.file]);
+      for (const rel of found.relations) if (mine(rel.property) && !isStandard(rel.property)) fromQuery.push({ from: rel.from && mine(rel.from) ? rel.from : null, via: rel.property, to: rel.to && mine(rel.to) ? rel.to : null });
+      for (const c of found.classes) if (mine(c)) fromQuery.push({ from: c, via: null, to: null });
+    }
+    r.asks = judge(mergeAsks([...r.declared, ...fromQuery]), { defined, links: knownLinks, parentsOf: childParents });
+    for (const a of r.asks) if (a.link === 'unlinked' && r.status !== 'held') problem('note', 'askUnlinked', r.id, [a.from, a.via, a.to].filter(Boolean).map(localName).join(' → '));
+    // 적어 둔 전제와 질의가 서로 다르면 알린다: 질의가 쓰지 않는 용어를 전제에 적었다.
+    if (r.declared.length && fromQuery.length) {
+      const inQuery = termsInSparql(queries[r.file]);
+      const extra = [...new Set(r.declared.flatMap((a) => [a.from, a.via, a.to]).filter((t) => t && !inQuery.has(t)))];
+      if (extra.length) problem('note', 'asksDiffer', r.id, extra.map(localName).sort().join(', '));
+    }
+  }
+
+  // ---- 범위: 사전 용어집과 가장자리, 품질, 제안 ----
+  const ignored = new Set(ignore);
+  const gloss = glossary(rows.map((r) => ({ id: r.id, status: r.status, priority: r.priority, terms: [...r.uses, ...r.missing] })))
+    .map((g) => ({ ...g, defined: defined.has(g.iri), kind: terms.get(g.iri)?.kind || null, edge: ignored.has(g.name) ? null : g.edge }));
+  const names = new Set([...terms.values()].flatMap((t) => [localName(t.iri), ...Object.values(t.labels || {})]).map((n) => String(n).toLowerCase()));
+  const quality = lint(questions, names);
+  // 범위 밖 질문만 전제하는 용어는 이미 정한 것이므로 질문을 제안하지 않는다.
+  const settled = new Set([...ignored, ...gloss.filter((g) => !g.questions.length && g.held.length).map((g) => g.name)]);
+  const suggestions = suggest(termRows, knownLinks, { lang, ignore: settled, byIri: new Map(termRows.map((t) => [t.iri, t])) });
+
   const count = (xs, f) => xs.filter(f).length;
   const counted = termRows.filter((t) => t.kind !== 'annotationProperty');
   const summary = {
@@ -180,15 +219,22 @@ export function analyze({ questions, queries, ontology, shapes = [], data = new 
     data: count(counted, (t) => t.coverage === 'data'),
     none: count(counted, (t) => t.coverage === 'none'),
     toBuild: need.size,
+    edge: count(gloss, (g) => g.edge),
+    quality: quality.length,
+    suggestions: suggestions.length,
     errors: count(problems, (p) => p.level === 'error'),
     warnings: count(problems, (p) => p.level === 'warn'),
   };
   return {
     summary,
-    questions: rows.map((r) => ({ ...r, uses: r.uses.map(localName).sort(), missing: r.missing.map(localName).sort(), reached: [...r.reached.keys()].filter((t) => terms.has(t)).map(localName).sort(), answers: r.answers.map(localName) })),
+    questions: rows.map((r) => ({ ...r, uses: r.uses.map(localName).sort(), missing: r.missing.map(localName).sort(), reached: [...r.reached.keys()].filter((t) => terms.has(t)).map(localName).sort(), asks: r.asks.map((a) => ({ from: a.from && localName(a.from), via: a.via && localName(a.via), to: a.to && localName(a.to), missing: a.missing.map(localName), link: a.link })), declared: undefined, answers: r.answers.map(localName) })),
     terms: termRows.map((t) => ({ ...t, parents: t.parents.map(localName), reached: t.reached.map((x) => ({ ...x, from: localName(x.from) })) })),
     toBuild,
     concepts,
+    glossary: gloss.map(({ iri, ...g }) => g),
+    quality,
+    suggestions,
+    ignored: [...ignored].sort(),
     problems,
   };
 }

@@ -1,10 +1,10 @@
 [
   {"id": "Q1", "title": "자료의 종류", "question": "도서관이 가진 자료에는 어떤 것이 있는가?", "file": "q1.rq", "layer": "model", "askedBy": ["사서"], "expected": {"description": "책과 잡지가 모두 자료로 나오면 맞습니다.", "values": ["Book", "Magazine"]}, "area": "소장 자료"},
-  {"id": "Q2", "title": "회원이 빌린 자료", "question": "이 회원은 어떤 자료를 빌렸는가?", "file": "q2.rq", "layer": "domain", "askedBy": ["사서", "회원"], "area": "대출"},
+  {"id": "Q2", "title": "회원이 빌린 자료", "question": "이 회원은 어떤 자료를 빌렸는가?", "file": "q2.rq", "layer": "domain", "priority": "must", "asks": [{"from": "Member", "via": "borrowed"}], "askedBy": ["사서", "회원"], "area": "대출"},
   {"id": "Q3", "title": "연체된 대출", "question": "반납 예정일이 지난 대출은 무엇인가?", "file": "q3.rq", "layer": "task", "buildsOn": ["Q2"], "askedBy": ["사서"], "area": "대출"},
   {"id": "Q4", "title": "예약한 회원", "question": "이 자료를 예약한 회원은 누구인가?", "file": "q4.rq", "layer": "domain", "implemented": false, "askedBy": ["회원"], "area": "예약"},
   {"id": "Q5", "title": "예약이 걸린 자료", "question": "예약이 걸려 있는 자료는 무엇인가?", "file": "q5.rq", "layer": "domain", "implemented": false, "askedBy": ["사서"], "area": ["예약", "소장 자료"]},
-  {"id": "Q6", "title": "예약 취소 연체료", "question": "예약을 지키지 않은 회원에게 매긴 연체료는 얼마인가?", "file": "q6.rq", "layer": "task", "implemented": false, "buildsOn": ["Q4"], "askedBy": ["관리자"], "area": "예약"},
+  {"id": "Q6", "title": "예약 취소 연체료", "question": "예약을 지키지 않은 회원에게 매긴 연체료는 얼마인가?", "file": "q6.rq", "layer": "task", "implemented": false, "priority": "could", "buildsOn": ["Q4"], "askedBy": ["관리자"], "area": "예약"},
   {"id": "Q7", "title": "제목 없는 책", "question": "제목이 없는 책이 있는가?", "shape": "S-01", "layer": "constraint", "askedBy": ["사서"], "area": "소장 자료"},
-  {"id": "H1", "title": "직원 근무 시간", "question": "이 직원은 이번 주에 몇 시간 일했는가?", "status": "held", "reason": "인사 관리는 이 온톨로지의 범위 밖이다.", "askedBy": ["관리자"], "area": "운영"}
+  {"id": "H1", "title": "직원 근무 시간", "question": "이 직원은 이번 주에 몇 시간 일했는가?", "status": "held", "needs": ["Staff"], "reason": "인사 관리는 이 온톨로지의 범위 밖이다.", "askedBy": ["관리자"], "area": "운영"}
 ]

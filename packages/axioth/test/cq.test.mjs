@@ -13,6 +13,7 @@ import { namesToMatch, publicMatches } from '../src/cq/public-terms.mjs';
 import { documentReport, markdownReport, textReport } from '../src/cq/report.mjs';
 import { loadData, loadOntology, loadShapes } from '../src/cq/ontology.mjs';
 import { relationsInSparql, termsInSparql } from '../src/cq/sparql-terms.mjs';
+import { glossary, judge, lint, suggest } from '../src/cq/scope.mjs';
 
 const root = fileURLToPath(new URL('./fixtures/library/', import.meta.url));
 const config = { root, questions: 'questions.json', queries: 'queries', ontology: ['library.ttl'], shapes: ['sh*.ttl'], data: ['sample-data.ttl'] };
@@ -244,4 +245,92 @@ test('명령줄: 오류가 없으면 0, 있으면 1로 끝난다', async () => {
   assert.equal(JSON.parse(ok.stdout).summary.answerable, 4);
   await assert.rejects(run(process.execPath, [bin, 'cq', '--questions', root + 'questions.json', '--ontology', root + 'missing.ttl']), (e) => e.code === 1 && /axioth:/.test(e.stderr));
   assert.ok((await readFile(root + 'questions.json', 'utf8')).length > 0);
+});
+
+// ---- ADR 0013: 전제, 범위, 품질, 제안 ----
+const EX = 'https://example.org/t/';
+const small = loadOntology([{ name: 't.ttl', text: `@prefix ex: <${EX}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex: a owl:Ontology .
+ex:Item a owl:Class ; rdfs:label "자료"@ko . ex:Book a owl:Class ; rdfs:subClassOf ex:Item . ex:Member a owl:Class ; rdfs:label "회원"@ko . ex:Shelf a owl:Class ; rdfs:label "서가"@ko .
+ex:borrowed a owl:ObjectProperty ; rdfs:label "빌린 자료"@ko ; rdfs:domain ex:Member ; rdfs:range ex:Item .
+ex:storedOn a owl:ObjectProperty ; rdfs:label "놓인 서가"@ko ; rdfs:domain ex:Item ; rdfs:range ex:Shelf .
+ex:nickname a owl:DatatypeProperty ; rdfs:label "별명"@ko ; rdfs:domain ex:Member .
+ex:loose a owl:ObjectProperty .` }]);
+const scoped = (questions, extra = {}) => analyze({ questions, queries: {}, ontology: small, ...extra });
+
+test('전제: 질의 없이 적은 길에서 무엇이 있고 없는지, 속성이 두 클래스를 잇는지 판정한다', () => {
+  const r = scoped([{ id: 'A', implemented: false, asks: [
+    { from: 'Member', via: 'borrowed', to: 'Book' }, { from: 'Shelf', via: 'borrowed', to: 'Item' }, { from: 'Member', via: 'reserved', to: 'Item' }, { from: 'Member', via: 'loose', to: 'Item' }, { from: 'Author' },
+  ] }]);
+  const asks = r.questions[0].asks.map((a) => [a.via, a.link, a.missing.join()]);
+  // Book은 Item의 하위이므로 borrowed의 치역에 맞는다. Shelf는 정의역이 아니다. reserved와 Author는 없다. loose는 무엇을 잇는지 모른다.
+  assert.deepEqual(asks, [['borrowed', 'linked', ''], ['borrowed', 'unlinked', ''], ['reserved', null, 'reserved'], ['loose', 'unknown', ''], [null, null, 'Author']]);
+  assert.deepEqual(r.questions[0].missing, ['Author', 'reserved']);
+  assert.deepEqual(r.problems.map((p) => `${p.level} ${p.code} ${p.detail}`), ['note askUnlinked Shelf → borrowed → Item']);
+  assert.equal(r.problems.some((p) => p.code === 'noQuery'), false);
+});
+
+test('전제: 질의가 있으면 질의에서 읽고, 적어 둔 전제가 질의와 다르면 알린다', () => {
+  assert.deepEqual(question('Q2').asks.map((a) => [a.from, a.via, a.to, a.link]), [['Member', 'borrowed', null, 'unknown']]);
+  assert.deepEqual(question('Q4').asks.find((a) => a.via === 'reservedBy').missing, ['Reservation', 'reservedBy']);
+  const drift = analyze({ ...project, questions: [{ id: 'Q2', file: 'q2.rq', asks: [{ from: 'Member', via: 'borrowed', to: 'Magazine' }] }] });
+  assert.deepEqual(drift.problems.filter((p) => p.code === 'asksDiffer').map((p) => p.detail), ['Magazine']);
+});
+
+test('범위: 용어마다 전제하는 질문과 가장 높은 우선순위를 세고, 가장자리를 가른다', () => {
+  const g = (name) => result.glossary.find((x) => x.name === name);
+  assert.equal(g('Member').top, 'must');
+  assert.deepEqual([g('Staff').edge, g('Staff').held], ['held-only', ['H1']]);
+  const r = scoped([
+    { id: 'A', priority: 'must', asks: [{ from: 'Member', via: 'borrowed', to: 'Item' }] },
+    { id: 'B', priority: 'could', asks: [{ from: 'Item', via: 'storedOn', to: 'Shelf' }] },
+    { id: 'C', priority: 'could', asks: [{ from: 'Member', via: 'nickname' }] },
+  ]);
+  assert.deepEqual(r.glossary.filter((x) => x.edge).map((x) => `${x.name} ${x.edge}`).sort(), ['Shelf single-could', 'nickname single-could', 'storedOn single-could']);
+  assert.deepEqual(r.glossary.slice(0, 2).map((x) => `${x.name} ${x.questions.length}`), ['Item 2', 'Member 2']); // 많이 전제된 것이 앞에 온다
+  const kept = scoped([{ id: 'B', priority: 'could', asks: [{ from: 'Item', via: 'storedOn', to: 'Shelf' }] }], { ignore: ['Shelf'] });
+  assert.equal(kept.glossary.find((x) => x.name === 'Shelf').edge, null);
+});
+
+test('품질: 긴 질문, 둘을 묻는 질문, 넓은 말, 확인할 수 없는 꼴, 겹치는 질문을 표시한다', () => {
+  const codes = (qs, names) => lint(qs, names).map((x) => `${x.id} ${x.code}${x.detail ? ' ' + x.detail : ''}`);
+  assert.deepEqual(codes([{ id: 'A', question: '이 회원은 어떤 자료를 빌렸는가?' }]), []);
+  assert.deepEqual(codes([{ id: 'A', question: '이 회원이 빌린 자료는 무엇인가, 그리고 그 자료는 어느 서가에 있는가?' }]), ['A twoQuestions']);
+  assert.deepEqual(codes([{ id: 'A', question: '회원과 관련된 정보는 무엇인가?' }]), ['A vagueTerm 정보, 관련']);
+  assert.deepEqual(codes([{ id: 'A', question: '회원과 관련된 정보는 무엇인가?' }], new Set(['정보'])), ['A vagueTerm 관련']);
+  assert.deepEqual(codes([{ id: 'A', question: '왜 연체가 늘어나는가?' }]), ['A notCheckable']);
+  assert.deepEqual(codes([{ id: 'A', question: 'Which items did this member borrow and which shelf holds them?' }]), ['A twoQuestions']);
+  assert.deepEqual(codes([{ id: 'A', question: 'Which books did this member borrow last month?' }, { id: 'B', question: 'Which books did this member borrow last month' }]), ['B nearDuplicate A']);
+  assert.deepEqual(codes([{ id: 'A', question: '도서관이 가진 자료에는 어떤 것이 있는가?', file: 'q1.rq' }]), ['A noExpected']);
+  assert.equal(codes([{ id: 'A', question: '가'.repeat(61) + '?' }])[0], 'A longQuestion 62');
+  // 예시 도서관: 기대 답을 적지 않은 답할 수 있는 질문만 걸린다.
+  assert.deepEqual(result.quality.map((x) => `${x.id} ${x.code}`), ['Q2 noExpected', 'Q3 noExpected', 'Q7 noExpected']);
+});
+
+test('제안: 어떤 질문도 닿지 않는 용어에 질문을 하나씩 만든다. 빼기로 한 용어는 건너뛴다', () => {
+  // 책만 묻는 질문 하나. 책의 상위인 자료는 닿은 것으로 보고, 나머지는 어떤 질문도 닿지 않는다.
+  const r = scoped([{ id: 'A', asks: [{ from: 'Book' }] }], { ignore: ['loose'] });
+  assert.deepEqual(r.suggestions.map((s) => `${s.suggestedFor}: ${s.question}`), [
+    'borrowed: 이 회원의 빌린 자료는 어떤 자료인가?', 'Member: 어떤 회원이 있는가?', 'nickname: 이 회원의 별명은 무엇인가?',
+    'Shelf: 어떤 서가가 있는가?', 'storedOn: 이 자료의 놓인 서가는 어떤 서가인가?',
+  ]);
+  assert.deepEqual(r.suggestions[4].asks, [{ from: 'Item', via: 'storedOn', to: 'Shelf' }]);
+  assert.ok(r.suggestions.every((s) => s.implemented === false && s.priority === 'could'));
+  // 제안을 그대로 질문으로 받으면 그 용어들이 닿는다.
+  const taken = scoped([{ id: 'A', asks: [{ from: 'Book' }] }, ...r.suggestions], { ignore: ['loose'] });
+  assert.deepEqual(taken.suggestions, []);
+  const en = scoped([], { lang: 'en' });
+  assert.ok(en.suggestions.find((s) => s.suggestedFor === 'Shelf').question.startsWith('Which '));
+});
+
+test('명령줄: --suggest가 제안 질문을 질문 파일과 같은 꼴로 쓴다', async () => {
+  const { mkdtemp } = await import('node:fs/promises'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const out = join(await mkdtemp(join(tmpdir(), 'axioth-')), 's.json');
+  const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+  const run = promisify(execFile);
+  await run(process.execPath, [bin, 'cq', '--questions', root + 'questions.json', '--ontology', root + 'library.ttl', '--queries', root + 'queries', '--shapes', root + 'shapes.ttl', '--data', root + 'sample-data.ttl', '--suggest', out]);
+  const written = JSON.parse(await readFile(out, 'utf8'));
+  assert.ok(written.length > 0 && written.every((q) => q.id && q.question && Array.isArray(q.asks)));
+  // 직원(Staff)은 범위 밖 질문(H1)이 이미 다루므로 제안하지 않는다.
+  assert.deepEqual(written.map((q) => q.suggestedFor), ['Author', 'writtenBy']);
 });

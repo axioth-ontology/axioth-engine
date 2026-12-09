@@ -9,6 +9,7 @@ import { termsInSparql } from './sparql-terms.mjs';
  *   { "root": ".", "title": "…", "questions": "queries/manifest.json", "queries": "queries",
  *     "ontology": ["ontology/my.ttl"], "shapes": ["ontology/shapes.ttl"], "data": ["mappings/*.ttl"] }
  * ontology, shapes, data의 경로에는 *를 쓸 수 있다. "areas": ["…"]로 지도에서 영역을 놓을 순서를 정한다.
+ * 범위 문서에 실을 글: "purpose", "scope", "users". 질문을 붙이지 않기로 한 용어: "ignore": ["이름", …] (ADR 0013).
  */
 export async function readConfig(path) {
   const config = JSON.parse(await readFile(path, 'utf8'));

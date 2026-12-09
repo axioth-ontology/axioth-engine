@@ -114,9 +114,13 @@ export function loadOntology(files) {
     }
   }
   const namespaces = new Set([...terms.keys()].map(namespaceOf));
-  // 정의역과 치역이 모두 선언된 속성은 클래스와 클래스를 잇는다.
+  // 정의역과 치역이 모두 선언된 속성은 클래스와 클래스를 잇는다. 한쪽만 선언했으면 그쪽만 적는다 (값 속성은 보통 정의역만 있다).
   const relations = [];
-  for (const [property, froms] of domains) for (const from of froms) for (const to of ranges.get(property) || []) relations.push({ from, property, to });
+  for (const [property, froms] of domains) for (const from of froms) {
+    const tos = [...(ranges.get(property) || [])].filter((to) => terms.has(to));
+    for (const to of tos.length ? tos : [null]) relations.push({ from, property, to });
+  }
+  for (const [property, tos] of ranges) if (!domains.has(property)) for (const to of tos) if (terms.has(to)) relations.push({ from: null, property, to });
   return { terms, defined, reach, namespaces, prefixes, relations };
 }
 
