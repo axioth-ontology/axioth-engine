@@ -1,0 +1,2 @@
+PREFIX ex: <https://example.org/library/>
+SELECT ?loan ?due WHERE { ?loan a ex:OverdueLoan ; ex:dueDate ?due . FILTER(?due < "ex:notATerm") }

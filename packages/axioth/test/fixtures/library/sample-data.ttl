@@ -1,0 +1,5 @@
+# 예시 데이터. 저자 정보는 들어오지만 저자를 묻는 질문은 없다.
+@prefix ex: <https://example.org/library/> .
+
+ex:b1 a ex:Book, ex:Item ; ex:title "소년이 온다" ; ex:writtenBy ex:a1 .
+ex:a1 a ex:Author .

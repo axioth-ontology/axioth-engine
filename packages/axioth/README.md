@@ -1,0 +1,64 @@
+# axioth cq: 질문 보드
+
+역량 질문(CQ)으로 온톨로지의 범위와 진척을 보여 준다. 질문 파일, 질의, 온톨로지를 읽어 다음을 계산한다.
+
+- 질문마다: 답할 수 있는지, 준비 중이면 어떤 용어가 아직 없는지, 범위 밖이면 왜 뺐는지
+- 만들 개념: 질의는 쓰는데 온톨로지에 없는 용어와, 그것이 필요한 질문 수
+- 용어마다: 질문이 직접 쓰는지, 추론으로 닿는지, 제약에서만 쓰는지, 데이터만 있는지, 어디에도 닿지 않는지
+
+읽은 파일은 이 컴퓨터 밖으로 나가지 않는다. 네트워크를 쓰지 않는다.
+
+## 쓰기
+
+아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
+
+```bash
+node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out board.html
+```
+
+설정 파일(경로는 `root` 기준, `root`는 설정 파일이 있는 폴더 기준):
+
+```json
+{
+  "root": ".",
+  "title": "도서관 질문 보드",
+  "questions": "queries/questions.json",
+  "queries": "queries",
+  "ontology": ["ontology/library.ttl"],
+  "shapes": ["ontology/shapes.ttl"],
+  "data": ["mappings/*.ttl"]
+}
+```
+
+출력: 기본은 터미널 요약, `--md`는 문서에 붙일 마크다운, `--json`은 전체 결과, `--out`은 파일 하나짜리 HTML 보드.
+오류(없는 질의 파일, 없는 제약, 겹치는 ID)가 있으면 종료 코드 1로 끝난다. `--strict`는 주의도 실패로 본다.
+
+## 질문 파일
+
+질문의 배열이다. `test/fixtures/library/questions.json`이 예제다.
+
+| 항목 | 뜻 |
+| --- | --- |
+| `id`, `title`, `question` | 번호, 짧은 제목, 질문 문장 |
+| `file` | 이 질문에 답하는 SPARQL 파일 이름 |
+| `shape` | 질의 대신 SHACL 제약으로 답할 때, 그 제약의 IRI·이름·코드 |
+| `implemented` | `false`면 준비 중. 적지 않으면 답할 수 있음 |
+| `status: "held"`, `reason` | 범위 밖으로 뺀 질문과 그 이유 |
+| `needs` | 질의가 아직 없을 때 필요한 용어 이름을 직접 적는다 |
+| `layer` | `model`, `domain`, `task`, `constraint` 또는 자유로운 이름 |
+| `askedBy` | 묻는 사람. 보드에서 이것으로 묶는다 |
+| `buildsOn` | 먼저 답해야 하는 질문의 ID |
+| `expected.description`, `expected.values` | 어떤 답이 나오면 맞는지 |
+
+## 계산 방식과 한계
+
+- 질의를 실행하지 않는다. 글에서 `접두어:이름`과 `<IRI>`를 뽑는다. 변수로만 가리키는 용어(`?x a ?type`)는 찾지 못한다.
+- "답할 수 있음"은 질문 파일의 `implemented`를 따른다. 실제로 통과하는지는 프로젝트의 테스트가 정한다.
+- 추론은 `rdfs:subClassOf`, `rdfs:subPropertyOf`, `owl:inverseOf`, `owl:propertyChainAxiom`, `owl:equivalentClass`(제한 포함), `rdfs:domain`·`rdfs:range`를 따라간다. 프로젝트가 따로 둔 규칙 파일은 읽지 않는다.
+- "만들 개념"의 "여기까지 만들면 답할 수 있는 질문"은 필요한 용어가 모두 생긴다는 뜻이다. 데이터와 질의가 맞는지는 보지 않는다.
+
+## 테스트
+
+```bash
+npm run test:cli
+```

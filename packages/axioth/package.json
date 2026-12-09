@@ -1,0 +1,13 @@
+{
+  "name": "axioth",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Question board for ontologies: which competency questions can be answered, what is missing, and what no question needs.",
+  "type": "module",
+  "bin": { "axioth": "bin/axioth.mjs" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test \"test/*.test.mjs\"" },
+  "dependencies": { "n3": "^1.26.0" },
+  "license": "MIT"
+}

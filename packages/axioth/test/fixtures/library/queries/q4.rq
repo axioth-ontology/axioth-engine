@@ -1,0 +1,2 @@
+PREFIX ex: <https://example.org/library/>
+SELECT ?member WHERE { ?r a ex:Reservation ; ex:reservedBy ?member . ?member a ex:Member }

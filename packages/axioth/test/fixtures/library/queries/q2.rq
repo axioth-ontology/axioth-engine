@@ -1,0 +1,3 @@
+PREFIX ex: <https://example.org/library/>
+# 회원이 빌린 자료
+SELECT ?item WHERE { ?member a ex:Member ; ex:borrowed ?item }

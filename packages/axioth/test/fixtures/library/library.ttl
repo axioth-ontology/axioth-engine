@@ -1,0 +1,31 @@
+# 테스트용 작은 도서관 온톨로지. 추론으로 닿는 용어, 안 닿는 용어, 제약에서만 쓰는 용어가 하나씩은 있게 만들었다.
+@prefix ex: <https://example.org/library/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex: a owl:Ontology .
+
+ex:Item a owl:Class ; rdfs:label "자료"@ko, "Item"@en .
+ex:Book a owl:Class ; rdfs:subClassOf ex:Item ; rdfs:label "책"@ko, "Book"@en .
+ex:Magazine a owl:Class ; rdfs:subClassOf ex:Item ; rdfs:label "잡지"@ko, "Magazine"@en .
+ex:Member a owl:Class ; rdfs:label "회원"@ko, "Member"@en .
+ex:Loan a owl:Class ; rdfs:label "대출"@ko, "Loan"@en .
+# 연체 대출은 overdue 값으로 정의된다.
+ex:OverdueLoan a owl:Class ; rdfs:subClassOf ex:Loan ; rdfs:label "연체 대출"@ko, "Overdue loan"@en ;
+    owl:equivalentClass [ a owl:Restriction ; owl:onProperty ex:overdue ; owl:hasValue true ] .
+ex:Author a owl:Class ; rdfs:label "저자"@ko, "Author"@en .
+ex:Staff a owl:Class ; rdfs:label "직원"@ko, "Staff"@en .
+
+ex:hasLoan a owl:ObjectProperty ; rdfs:label "대출 기록"@ko, "has loan"@en .
+ex:loanOf a owl:ObjectProperty ; rdfs:label "대출한 자료"@ko, "loan of"@en .
+# 빌렸다 = 대출 기록이 있고 그 대출이 그 자료의 것이다.
+ex:borrowed a owl:ObjectProperty ; rdfs:label "빌렸다"@ko, "borrowed"@en ;
+    owl:propertyChainAxiom ( ex:hasLoan ex:loanOf ) .
+ex:borrowedBy a owl:ObjectProperty ; owl:inverseOf ex:borrowed ; rdfs:label "빌린 회원"@ko, "borrowed by"@en .
+ex:writtenBy a owl:ObjectProperty ; rdfs:label "저자"@ko, "written by"@en .
+
+ex:dueDate a owl:DatatypeProperty ; rdfs:label "반납 예정일"@ko, "due date"@en .
+ex:overdue a owl:DatatypeProperty ; rdfs:label "연체 여부"@ko, "overdue"@en .
+ex:title a owl:DatatypeProperty ; rdfs:label "제목"@ko, "title"@en .
+ex:shelfCode a owl:DatatypeProperty ; rdfs:label "서가 번호"@ko, "shelf code"@en .
