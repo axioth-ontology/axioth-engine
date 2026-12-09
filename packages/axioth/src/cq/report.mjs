@@ -79,7 +79,7 @@ export function textReport(result, lang = 'ko', changes, found) {
  * 질문 목록까지 담은 문서. 손으로 쓰던 질문 표(채택·준비 중·범위 밖, 필요한 개념)를 대신한다.
  * 질문을 상태로 나누고, 답할 수 있는 질문은 층으로 묶는다. 그 뒤에 markdownReport의 내용(만들 개념, 닿지 않는 용어 등)이 온다.
  */
-export function documentReport(result, lang = 'ko', { title, changes, found } = {}) {
+export function documentReport(result, lang = 'ko', { title, changes, found, scope } = {}) {
   const t = TEXT[lang] || TEXT.en;
   const cell = (x) => String(x ?? '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
   const list = (xs) => [].concat(xs ?? []).join(', ');
@@ -101,6 +101,15 @@ export function documentReport(result, lang = 'ko', { title, changes, found } = 
   if (pending.length) out.push(`## ${t.status.pending} (${pending.length})`, '', ...table(['ID', t.tabs.questions, who, where, t.missing], pending.map((q) => [q.id, sentence(q), list(q.askedBy), list(q.area), list(q.missing)])));
   const held = of('held');
   if (held.length) out.push(`## ${t.status.held} (${held.length})`, '', ...table(['ID', t.tabs.questions, who, t.reason], held.map((q) => [q.id, sentence(q), list(q.askedBy), q.reason])));
+  // 범위: 설정에 적은 글, 가장자리, 사전 용어집 (ADR 0013). 답하지 않는 질문은 바로 위의 "범위 밖" 표다.
+  const texts = scope ? [['purpose', t.purpose], ['scope', t.scopeText], ['users', t.users]].filter(([k]) => scope[k]) : [];
+  if (texts.length) out.splice(4, 0, `## ${t.scopeDoc}`, '', ...texts.map(([k, name]) => `- **${name}**: ${list(scope[k])}`), '');
+  const edge = (result.glossary || []).filter((g) => g.edge);
+  if (edge.length) out.push(`## ${t.edge} (${edge.length})`, '', t.edgeNote, '', ...table(t.edgeHead, edge.map((g) => [g.name, t.edgeWhy[g.edge], list(g.questions.length ? g.questions : g.held)])));
+  const gloss = (result.glossary || []).filter((g) => g.questions.length);
+  if (gloss.length) out.push(`## ${t.glossary}`, '', t.glossaryNote, '', ...table(t.glossaryHead, gloss.map((g) => [g.defined ? g.name : `${g.name} (${t.askMissing})`, g.questions.length, g.top ? t.priority[g.top] : '', g.questions.join(' ')])));
+  if (result.suggestions?.length) out.push(`## ${t.suggestions} (${result.suggestions.length})`, '', t.suggestionsNote, '', ...table([t.glossaryHead[0], t.tabs.questions], result.suggestions.map((s) => [s.suggestedFor, s.question])));
+  if (result.quality?.length) out.push(`## ${t.quality} (${result.quality.length})`, '', t.qualityNote, '', ...result.quality.map((x) => `- ${x.id}: ${fill(t.qualityCode[x.code] || x.code, { detail: x.detail })}`), '');
   // 요약 두 줄은 문서 머리 아래로 옮기고, 나머지 절은 그대로 잇는다.
   const [summary, ...rest] = markdownReport(result, lang, changes, found).split('\n\n');
   out.splice(4, 0, summary, '');

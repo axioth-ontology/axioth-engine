@@ -67,6 +67,15 @@ export function renderBoard(root, D, options) {
     var body = h('div', { class: 'body' });
     if (q.status === 'held' && q.reason) body.append(h('div', { class: 'label' }, T.reason), h('p', null, q.reason));
     if (q.expected && q.expected.description) body.append(h('div', { class: 'label' }, T.expected), h('p', null, q.expected.description));
+    // 전제: 질문이 따라가는 길과, 그 길이 온톨로지에 있는지.
+    if (q.asks && q.asks.length) body.append(h('div', { class: 'label' }, T.asks), h('ul', { class: 'asks' }, q.asks.map(function (a) {
+      var gone = function (n) { return a.missing.indexOf(n) >= 0; };
+      var part = function (n) { return n ? h('span', { class: 'term' + (gone(n) ? ' missing' : '') }, n) : h('span', { class: 'muted' }, '?'); };
+      var note = a.missing.length ? T.askMissing + ': ' + a.missing.join(', ') : a.link ? T.askLink[a.link] : '';
+      return h('li', { class: a.missing.length || a.link === 'unlinked' ? 'bad' : a.link === 'unknown' ? 'weak' : 'ok' },
+        a.via ? [part(a.from), h('span', { class: 'arrow' }, '—'), part(a.via), h('span', { class: 'arrow' }, '→'), part(a.to)] : part(a.from),
+        note ? h('span', { class: 'small muted' }, note) : null);
+    })));
     if (q.missing.length) body.append(h('div', { class: 'label' }, T.missing), chips(q.missing, 'missing'));
     if (q.uses.length) body.append(h('div', { class: 'label' }, T.uses), chips(q.uses));
     if (q.reached.length) body.append(h('div', { class: 'label' }, T.reached), chips(q.reached, 'soft'));
@@ -203,6 +212,15 @@ export function renderBoard(root, D, options) {
   // ---------- 범위 ----------
   function scopeTab() {
     var out = h('div', null);
+    // 범위 문서의 글 (설정에 적었을 때)
+    if (D.scope) out.append(h('h2', null, T.scopeDoc), h('dl', { class: 'scope-doc' }, [['purpose', T.purpose], ['scope', T.scopeText], ['users', T.users]].filter(function (x) { return D.scope[x[0]]; }).map(function (x) { return [h('dt', null, x[1]), h('dd', null, [].concat(D.scope[x[0]]).join(', '))]; })));
+    // 가장자리: 빼도 잃는 것이 적은 용어
+    var edge = (D.glossary || []).filter(function (g) { return g.edge; });
+    out.append(h('h2', null, T.edge + ' · ' + edge.length), h('p', { class: 'muted small' }, edge.length ? T.edgeNote : T.edgeNone));
+    edge.forEach(function (g) {
+      out.append(h('div', { class: 'problem' }, h('span', { class: 'term' + (g.defined ? '' : ' missing') }, g.name),
+        h('div', null, T.edgeWhy[g.edge] + ' ', h('span', { class: 'mono small' }, (g.questions.length ? g.questions : g.held).join(' ')))));
+    });
     out.append(h('h2', null, T.toBuild), h('p', { class: 'muted small' }, D.toBuild.length ? T.toBuildNote : T.toBuildNone));
     var max = Math.max.apply(null, D.toBuild.map(function (b) { return b.questions.length; }).concat([1]));
     D.toBuild.forEach(function (b) {
@@ -331,17 +349,33 @@ export function renderBoard(root, D, options) {
     var none = D.terms.filter(function (t) { return t.coverage === 'none' && t.kind !== 'annotationProperty'; });
     out.append(h('h2', null, T.untouched + ' · ' + none.length), h('p', { class: 'muted small' }, none.length ? T.untouchedNote : T.untouchedNone));
     if (none.length) out.append(chips(none.map(function (t) { return t.name; }), 'soft'));
+    // 질문 없는 용어에 붙일 질문 (틀로 만든 초안)
+    if (D.suggestions && D.suggestions.length) {
+      out.append(h('h2', null, T.suggestions + ' · ' + D.suggestions.length), h('p', { class: 'muted small' }, T.suggestionsNote));
+      D.suggestions.forEach(function (s) { out.append(h('div', { class: 'problem' }, h('span', { class: 'term soft' }, s.suggestedFor), h('div', null, s.question))); });
+    }
+    // 사전 용어집: 많이 전제되는 용어부터
+    var gloss = (D.glossary || []).filter(function (g) { return g.questions.length; });
+    if (gloss.length) out.append(h('h2', null, T.glossary), h('p', { class: 'muted small' }, T.glossaryNote), h('div', { class: 'scroll' }, h('table', null,
+      h('thead', null, h('tr', null, T.glossaryHead.map(function (x) { return h('th', null, x); }))),
+      h('tbody', null, gloss.map(function (g) { return h('tr', null, h('td', null, h('span', { class: 'term' + (g.defined ? '' : ' missing') }, g.name), PUB[g.name] ? h('span', { class: 'small muted' }, ' ' + PUB[g.name].map(function (c) { return c.prefix + ':' + c.label; }).join(', ')) : null),
+        h('td', null, String(g.questions.length)), h('td', null, g.top ? T.priority[g.top] : ''), h('td', { class: 'mono small' }, g.questions.join(' '))); })))));
     return out;
   }
 
   // ---------- 확인할 것 ----------
   function problemsTab() {
-    if (!D.problems.length) return h('p', { class: 'muted' }, T.noProblems);
+    var quality = D.quality || [];
+    if (!D.problems.length && !quality.length) return h('p', { class: 'muted' }, T.noProblems);
     var order = { error: 0, warn: 1, note: 2 };
-    return h('div', null, D.problems.slice().sort(function (a, b) { return order[a.level] - order[b.level]; }).map(function (p) {
+    var wording = quality.length ? [h('h2', null, T.quality + ' · ' + quality.length), h('p', { class: 'muted small' }, T.qualityNote)].concat(quality.map(function (x) {
+      return h('div', { class: 'problem' }, h('span', { class: 'lv note' }, T.level.note), h('div', null, h('span', { class: 'mono' }, x.id + ' '), fill(T.qualityCode[x.code] || x.code, { detail: x.detail })));
+    })) : null;
+    return h('div', null, wording ? [].concat(problemRows(), wording) : problemRows());
+    function problemRows() { return D.problems.slice().sort(function (a, b) { return order[a.level] - order[b.level]; }).map(function (p) {
       return h('div', { class: 'problem' }, h('span', { class: 'lv ' + p.level }, T.level[p.level]),
         h('div', null, p.id ? h('span', { class: 'mono' }, p.id + ' ') : null, fill(T.problem[p.code] || p.code, { detail: p.detail })));
-    }));
+    }); }
   }
 
   // ---------- 바뀐 것 ----------

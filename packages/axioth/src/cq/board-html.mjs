@@ -8,19 +8,22 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 /**
  * 보드가 그릴 데이터. 분석 결과에서 화면에 필요한 것만 추리고 문구를 붙인다.
  * @param {ReturnType<import('./analyze.mjs').analyze>} result
+ * scope: 설정에 적은 범위 문서의 글 { purpose, scope, users }.
  * @param {{title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, generatedAt?: string}} options
  *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과. publicMatches: publicMatches()의 결과
  */
-export function boardData(result, { title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, generatedAt = new Date().toISOString().slice(0, 10) }) {
+export function boardData(result, { title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, scope, generatedAt = new Date().toISOString().slice(0, 10) }) {
   const t = TEXT[lang] || TEXT.en;
   return {
     title: title || t.board, lang, generatedAt, text: t, areas, publicMatches,
     changes: changes && { since: changes.since, answerable: changes.answerable, any: changes.any, rows: changeRows(changes, t), opened: changes.questions.opened, regressed: changes.questions.regressed },
     summary: result.summary, toBuild: result.toBuild, problems: result.problems, concepts: result.concepts,
+    scope: scope && (scope.purpose || scope.scope || scope.users) ? scope : undefined,
+    glossary: result.glossary || [], quality: result.quality || [], suggestions: (result.suggestions || []).map((s) => ({ question: s.question, suggestedFor: s.suggestedFor })),
     questions: result.questions.map((q) => ({
       id: q.id, title: q.title, question: q.question, status: q.status, layer: q.layer, askedBy: q.askedBy, area: q.area === undefined ? [] : [].concat(q.area), reason: q.reason,
       buildsOn: q.buildsOn, shape: q.shape, expected: q.expected && { description: q.expected.description, values: q.expected.values },
-      uses: q.uses, missing: q.missing, reached: q.reached, query: q.file ? queries[q.file] : undefined,
+      uses: q.uses, missing: q.missing, reached: q.reached, asks: q.asks || [], priority: q.priority, query: q.file ? queries[q.file] : undefined,
     })),
     terms: result.terms.map((x) => ({ name: x.name, kind: x.kind, label: x.labels[lang] || x.labels[''] || x.labels.en, coverage: x.coverage, direct: x.direct, reached: x.reached, answers: x.answers, shapes: x.shapes, parents: x.parents })),
   };
