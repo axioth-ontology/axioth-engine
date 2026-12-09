@@ -100,6 +100,15 @@
     return h('div', null, h('div', { class: 'tools' }, statusChips, search, group), list);
   }
 
+  // ---------- 공개 용어 ----------
+  var PUB = (D.publicMatches && D.publicMatches.matches) || {};
+  function publicList(cs) {
+    return h('ul', { class: 'pub' }, cs.map(function (c) {
+      return h('li', null, h('a', { href: 'https://www.axioth.com/' + (D.lang === 'ko' ? 'ko' : 'en') + '/ontologies/' + encodeURIComponent(c.slug), target: '_blank', rel: 'noopener' }, c.prefix + ':' + c.label),
+        h('span', { class: 'muted small' }, ' ' + c.ontology), c.comment ? h('div', { class: 'small muted' }, c.comment) : null, h('div', { class: 'mono small faded' }, c.iri));
+    }));
+  }
+
   // ---------- 지도 ----------
   var SVG = 'http://www.w3.org/2000/svg';
   function sv(tag, attrs) {
@@ -190,8 +199,9 @@
     out.append(h('h2', null, T.toBuild), h('p', { class: 'muted small' }, D.toBuild.length ? T.toBuildNote : T.toBuildNone));
     var max = Math.max.apply(null, D.toBuild.map(function (b) { return b.questions.length; }).concat([1]));
     D.toBuild.forEach(function (b) {
+      var known = b.terms.filter(function (t) { return PUB[t]; });
       out.append(h('div', { class: 'build' },
-        h('div', null, chips(b.terms, 'missing')),
+        h('div', null, chips(b.terms, 'missing'), known.length ? h('div', { class: 'small muted', style: 'margin-top:6px' }, T.publicSame + ': ' + known.map(function (t) { return t + ' → ' + PUB[t].map(function (c) { return c.prefix + ':' + c.label; }).join(', '); }).join(' · ')) : null),
         h('div', null,
           h('div', { class: 'bar', style: 'width:' + (100 * b.questions.length / max) + '%' }),
           h('div', { class: 'small' }, T.needs + ' ' + b.questions.length + ': ', h('span', { class: 'mono' }, b.questions.join(' '))),
@@ -245,6 +255,8 @@
         if (outs.length) detail.append(h('div', { class: 'label' }, T.outProps), relTable(outs, T.target, function (r) { return r.to; }));
         if (ins.length) detail.append(h('div', { class: 'label' }, T.inProps), relTable(ins, T.origin, function (r) { return r.from; }));
         if (!outs.length && !ins.length) detail.append(h('p', { class: 'muted small' }, T.noProps));
+        var same = PUB[sel.name];
+        if (same) detail.append(h('div', { class: 'label' }, T.publicSame), publicList(same));
       }
       out.append(detail);
     }
@@ -295,6 +307,17 @@
         return h('tr', { class: t.coverage === 'none' ? 'faded' : '' }, h('td', null, shown(t)), h('td', null, T.kindName[t.kind] || t.kind),
           h('td', null, h('span', { class: 'dot ' + t.coverage }), T.coverage[t.coverage]), h('td', { class: 'mono' }, how(t)));
       })))));
+
+    // 공개 온톨로지와 견주기
+    if (D.publicMatches) {
+      var building = {}; D.toBuild.forEach(function (b) { b.terms.forEach(function (t) { building[t] = 1; }); });
+      var names = Object.keys(PUB).sort(function (x, y) { return (building[y] || 0) - (building[x] || 0) || x.localeCompare(y); });
+      out.append(h('h2', null, T.publicTerms), h('p', { class: 'muted small' }, fill(T.publicNote, { sent: D.publicMatches.sent, found: names.length })));
+      if (!names.length) out.append(h('p', { class: 'muted' }, T.publicNone));
+      else out.append(h('div', { class: 'scroll' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, T.myTerm), h('th', null, T.candidates))),
+        h('tbody', null, names.map(function (n) { return h('tr', null, h('td', null, h('span', { class: 'term' + (building[n] ? ' missing' : '') }, n)), h('td', null, publicList(PUB[n]))); })))));
+    }
 
     var dataOnly = D.terms.filter(function (t) { return t.coverage === 'data' && t.kind !== 'annotationProperty'; });
     if (dataOnly.length) out.append(h('h2', null, T.dataOnly + ' · ' + dataOnly.length), h('p', { class: 'muted small' }, T.dataOnlyNote), chips(dataOnly.map(function (t) { return t.name; }), 'soft'));

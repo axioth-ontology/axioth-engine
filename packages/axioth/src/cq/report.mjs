@@ -23,7 +23,15 @@ export function changeRows(changes, t) {
 }
 const changeTitle = (changes, t) => `${fill(t.changesSince, { date: changes.since || '?' })}: ${t.status.answerable} ${changes.answerable.before} → ${changes.answerable.after}`;
 
-export function textReport(result, lang = 'ko', changes) {
+/** 공개 용어가 있는 이름을 [이름, 후보들] 줄로 편다. 만들 개념을 먼저, 그다음 내 용어. */
+export function publicRows(result, found) {
+  const building = new Set(result.toBuild.flatMap((b) => b.terms));
+  const names = Object.keys(found.matches).sort((a, b) => a.localeCompare(b));
+  return { toBuild: names.filter((n) => building.has(n)).map((n) => [n, found.matches[n]]), mine: names.filter((n) => !building.has(n)).map((n) => [n, found.matches[n]]) };
+}
+const candidateText = (cs) => cs.map((c) => `${c.prefix}:${c.label}`).join(', ');
+
+export function textReport(result, lang = 'ko', changes, found) {
   const t = TEXT[lang] || TEXT.en;
   const out = [...summaryLines(result, t), ''];
   if (changes) {
@@ -50,6 +58,16 @@ export function textReport(result, lang = 'ko', changes) {
   const none = untouched(result);
   names(t.untouched, none);
   if (!none.length) out.push(`  ${t.untouchedNone}`);
+  if (found) {
+    const rows = publicRows(result, found);
+    out.push('', `${t.publicTerms}: ${fill(t.publicNote, { sent: found.sent, found: rows.toBuild.length + rows.mine.length })}`);
+    for (const [title, xs] of [[t.publicToBuild, rows.toBuild], [t.publicMine, rows.mine]]) {
+      if (!xs.length) continue;
+      out.push(`  ${title} ${xs.length}`);
+      const w = Math.min(28, Math.max(...xs.map(([n]) => n.length)));
+      for (const [n, cs] of xs) out.push(`    ${n.padEnd(w)}  ${candidateText(cs)}`);
+    }
+  }
   out.push('', t.tabs.problems);
   if (!result.problems.length) out.push(`  ${t.noProblems}`);
   const mark = { error: '✗', warn: '!', note: '·' };
@@ -57,7 +75,39 @@ export function textReport(result, lang = 'ko', changes) {
   return out.join('\n');
 }
 
-export function markdownReport(result, lang = 'ko', changes) {
+/**
+ * 질문 목록까지 담은 문서. 손으로 쓰던 질문 표(채택·준비 중·범위 밖, 필요한 개념)를 대신한다.
+ * 질문을 상태로 나누고, 답할 수 있는 질문은 층으로 묶는다. 그 뒤에 markdownReport의 내용(만들 개념, 닿지 않는 용어 등)이 온다.
+ */
+export function documentReport(result, lang = 'ko', { title, changes, found } = {}) {
+  const t = TEXT[lang] || TEXT.en;
+  const cell = (x) => String(x ?? '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
+  const list = (xs) => [].concat(xs ?? []).join(', ');
+  const sentence = (q) => q.question || q.title || '';
+  const table = (head, rows) => [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`), ''];
+  const of = (status) => result.questions.filter((q) => q.status === status);
+  const who = t.byAsker[0].toUpperCase() + t.byAsker.slice(1), where = t.byArea[0].toUpperCase() + t.byArea.slice(1);
+  const out = [`# ${title || t.board}`, '', `${t.made} ${result.generatedAt || new Date().toISOString().slice(0, 10)}. ${t.generatedNote}`, ''];
+
+  const answerable = of('answerable');
+  out.push(`## ${t.status.answerable} (${answerable.length})`, '');
+  const layers = [...new Set(answerable.map((q) => q.layer))];
+  for (const layer of layers) {
+    const qs = answerable.filter((q) => q.layer === layer);
+    if (layers.length > 1 || layer) out.push(`### ${layer ? t.layer[layer] || layer : t.noLayer} (${qs.length})`, '');
+    out.push(...table(['ID', t.tabs.questions, who, where], qs.map((q) => [q.id, sentence(q), list(q.askedBy), list(q.area)])));
+  }
+  const pending = of('pending');
+  if (pending.length) out.push(`## ${t.status.pending} (${pending.length})`, '', ...table(['ID', t.tabs.questions, who, where, t.missing], pending.map((q) => [q.id, sentence(q), list(q.askedBy), list(q.area), list(q.missing)])));
+  const held = of('held');
+  if (held.length) out.push(`## ${t.status.held} (${held.length})`, '', ...table(['ID', t.tabs.questions, who, t.reason], held.map((q) => [q.id, sentence(q), list(q.askedBy), q.reason])));
+  // 요약 두 줄은 문서 머리 아래로 옮기고, 나머지 절은 그대로 잇는다.
+  const [summary, ...rest] = markdownReport(result, lang, changes, found).split('\n\n');
+  out.splice(4, 0, summary, '');
+  return [...out, rest.join('\n\n')].join('\n');
+}
+
+export function markdownReport(result, lang = 'ko', changes, found) {
   const t = TEXT[lang] || TEXT.en;
   const out = [...summaryLines(result, t).map((l) => `- ${l}`), ''];
   if (changes) {
@@ -80,6 +130,15 @@ export function markdownReport(result, lang = 'ko', changes) {
   else {
     out.push(`| ${t.term} | ${t.kind} |`, '| --- | --- |');
     for (const x of none) out.push(`| ${x.name} | ${t.kindName[x.kind]} |`);
+  }
+  if (found) {
+    const rows = publicRows(result, found);
+    out.push('', `## ${t.publicTerms}`, '', fill(t.publicNote, { sent: found.sent, found: rows.toBuild.length + rows.mine.length }));
+    for (const [title, xs] of [[t.publicToBuild, rows.toBuild], [t.publicMine, rows.mine]]) {
+      if (!xs.length) continue;
+      out.push('', `### ${title} (${xs.length})`, '', `| ${t.myTerm} | ${t.candidates} |`, '| --- | --- |');
+      for (const [n, cs] of xs) out.push(`| ${n} | ${cs.map((c) => `${c.prefix}:${c.label} (${c.ontology})`).join('<br>')} |`);
+    }
   }
   if (result.problems.length) {
     out.push('', `## ${t.tabs.problems}`, '');

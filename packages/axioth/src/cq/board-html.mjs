@@ -7,13 +7,13 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 /**
  * @param {ReturnType<import('./analyze.mjs').analyze>} result
- * @param {{css: string, client: string, title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, generatedAt?: string}} options
- *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과
+ * @param {{css: string, client: string, title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, generatedAt?: string}} options
+ *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과. publicMatches: publicMatches()의 결과
  */
-export function boardDocument(result, { css, client, title, lang = 'ko', queries = {}, areas = [], changes, generatedAt = new Date().toISOString().slice(0, 10) }) {
+export function boardDocument(result, { css, client, title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, generatedAt = new Date().toISOString().slice(0, 10) }) {
   const t = TEXT[lang] || TEXT.en;
   const data = {
-    title: title || t.board, lang, generatedAt, text: t, areas,
+    title: title || t.board, lang, generatedAt, text: t, areas, publicMatches,
     changes: changes && { since: changes.since, answerable: changes.answerable, any: changes.any, rows: changeRows(changes, t), opened: changes.questions.opened, regressed: changes.questions.regressed },
     summary: result.summary, toBuild: result.toBuild, problems: result.problems, concepts: result.concepts,
     questions: result.questions.map((q) => ({

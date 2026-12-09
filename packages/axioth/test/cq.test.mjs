@@ -9,7 +9,8 @@ import { analyze } from '../src/cq/analyze.mjs';
 import { boardHtml } from '../src/cq/board.mjs';
 import { compare } from '../src/cq/compare.mjs';
 import { loadProject } from '../src/cq/load.mjs';
-import { markdownReport, textReport } from '../src/cq/report.mjs';
+import { namesToMatch, publicMatches } from '../src/cq/public-terms.mjs';
+import { documentReport, markdownReport, textReport } from '../src/cq/report.mjs';
 import { loadData, loadOntology, loadShapes } from '../src/cq/ontology.mjs';
 import { relationsInSparql, termsInSparql } from '../src/cq/sparql-terms.mjs';
 
@@ -159,6 +160,19 @@ test('글과 마크다운 보고서에 요약과 만들 개념이 들어간다',
   assert.match(markdownReport(result, 'en'), /\| Fine, forReservation \| Q6 \| 1 \| Q6 \|/);
 });
 
+test('문서: 질문을 상태와 층으로 나눈 표를 만든다', () => {
+  const doc = documentReport({ generatedAt: '2026-12-09', ...result }, 'ko', { title: '도서관 질문' });
+  assert.match(doc, /^# 도서관 질문\n\n만든 때 2026-12-09\. 이 문서는 .*생성했습니다/);
+  assert.match(doc, /## 답할 수 있음 \(4\)\n\n### 모델: .* \(1\)\n\n\| ID \| 질문 \| 묻는 사람 \| 영역 \|\n\| --- \| --- \| --- \| --- \|\n\| Q1 \| 도서관이 가진 자료에는 어떤 것이 있는가\? \| 사서 \| 소장 자료 \|/);
+  assert.match(doc, /## 준비 중 \(3\)\n\n\| ID \| 질문 \| 묻는 사람 \| 영역 \| 아직 없는 용어 \|\n.*\n\| Q4 \| 이 자료를 예약한 회원은 누구인가\? \| 회원 \| 예약 \| Reservation, reservedBy \|/);
+  assert.match(doc, /\| Q5 \| .* \| 사서 \| 예약, 소장 자료 \| Reservation, reservedBy \|/); // 여러 영역
+  assert.match(doc, /## 범위 밖 \(1\)\n\n\| ID \| 질문 \| 묻는 사람 \| 뺀 이유 \|\n.*\n\| H1 \| .* \| 관리자 \| 인사 관리는 이 온톨로지의 범위 밖이다\. \|/);
+  assert.match(doc, /## 만들 개념\n\n\| 용어 \|/); // 뒤에 계산한 절이 이어진다
+  // 칸 안의 세로줄은 표를 깨지 않게 막는다.
+  const odd = documentReport(analyze({ ...project, questions: [{ id: 'X', question: 'a | b', file: 'q1.rq' }] }), 'en');
+  assert.match(odd, /\| X \| a \\\| b \|/);
+});
+
 test('보드는 바깥 자원 없이 열리는 파일 하나다. 글 안의 태그가 문서를 깨지 않는다', async () => {
   const nasty = analyze({ ...project, questions: [{ id: 'X', title: '</script><script>alert(1)</script>', file: 'q1.rq' }] });
   const html = await boardHtml(nasty, { title: 'A <b> & "c"', lang: 'en', queries: project.queries });
@@ -196,6 +210,30 @@ test('두 시점을 견준다: 열린 질문, 깨진 질문, 생긴 용어', asy
   assert.match(markdownReport(after, 'en', changes), /\*\*Questions that became answerable\*\* \(1\): Q4/);
   const html = await boardHtml(after, { changes });
   assert.deepEqual(JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)[1]).changes.regressed, ['Q2']);
+});
+
+test('공개 온톨로지와 견주기: 이름, 영어 라벨, 종류만 보낸다', async () => {
+  const names = namesToMatch(result);
+  assert.deepEqual(names.find((n) => n.iri === 'Book'), { iri: 'Book', label: 'Book', kind: 'class' });
+  assert.deepEqual(names.find((n) => n.iri === 'borrowed'), { iri: 'borrowed', label: 'borrowed', kind: 'property' });
+  // 아직 없는 용어도 견준다. 질의가 클래스로 쓴 것은 클래스, 나머지는 속성.
+  assert.deepEqual(names.filter((n) => ['Reservation', 'reservedBy'].includes(n.iri)), [{ iri: 'Reservation', label: 'Reservation', kind: 'class' }, { iri: 'reservedBy', label: 'reservedBy', kind: 'property' }]);
+  let sent;
+  const fake = async (url, init) => {
+    sent = { url, body: JSON.parse(init.body) };
+    return { ok: true, json: async () => ({ matches: [{ iri: 'Reservation', candidates: [{ prefix: 'ex', name: 'Example', slug: 'ex', iri: 'https://e.org/Reservation', label: '<a href="x">Reservation</a>', comment: 'A booking.' }] }] }) };
+  };
+  const found = await publicMatches(result, { endpoint: 'https://example.test/align', fetch: fake });
+  assert.equal(sent.url, 'https://example.test/align');
+  assert.deepEqual(Object.keys(sent.body), ['terms']); // 네임스페이스도, 다른 어떤 것도 보내지 않는다
+  assert.ok(sent.body.terms.every((t) => Object.keys(t).join() === 'iri,label,kind' && !/[/#:]/.test(t.iri)));
+  assert.equal(found.sent, names.length);
+  assert.deepEqual(found.matches.Reservation, [{ prefix: 'ex', ontology: 'Example', slug: 'ex', iri: 'https://e.org/Reservation', label: 'Reservation', comment: 'A booking.' }]);
+  assert.match(textReport(result, 'ko', undefined, found), /만들 개념 가운데 공개 용어가 있는 것 1\n    Reservation  ex:Reservation/);
+  assert.match(markdownReport(result, 'en', undefined, found), /\| Reservation \| ex:Reservation \(Example\) \|/);
+  const html = await boardHtml(result, { publicMatches: found });
+  assert.equal(JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)[1]).publicMatches.matches.Reservation[0].slug, 'ex');
+  await assert.rejects(publicMatches(result, { fetch: async () => ({ ok: false, status: 429 }) }), /429/);
 });
 
 test('명령줄: 오류가 없으면 0, 있으면 1로 끝난다', async () => {

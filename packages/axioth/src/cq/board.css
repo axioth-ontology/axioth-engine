@@ -110,6 +110,9 @@ svg.grid .row { fill: var(--fg); } svg.grid .row.missing { fill: var(--bad); }
 svg.grid .guide { stroke: var(--border); }
 svg.grid .cell.answerable { fill: var(--ok); } svg.grid .cell.pending { fill: var(--wait); }
 svg.grid .cell.missing { fill: var(--bad-bg); stroke: var(--bad); stroke-dasharray: 2 1.5; }
+ul.pub { list-style: none; margin: 0; padding: 0; }
+ul.pub li { padding: 3px 0; }
+ul.pub a { color: var(--accent); font-family: var(--mono); font-size: 0.85rem; }
 footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--fg-3); }
 footer a { color: inherit; }
 [hidden] { display: none !important; }
