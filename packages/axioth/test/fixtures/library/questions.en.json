@@ -1,0 +1,10 @@
+[
+  {"id": "Q1", "title": "Kinds of item", "question": "What kinds of item does the library hold?", "file": "q1.rq", "layer": "model", "askedBy": ["Librarian"], "expected": {"description": "Right when both books and magazines come back as items.", "values": ["Book", "Magazine"]}, "area": "Collection"},
+  {"id": "Q2", "title": "Items a member borrowed", "question": "Which items has this member borrowed?", "file": "q2.rq", "layer": "domain", "askedBy": ["Librarian", "Member"], "area": "Loans"},
+  {"id": "Q3", "title": "Overdue loans", "question": "Which loans are past their due date?", "file": "q3.rq", "layer": "task", "buildsOn": ["Q2"], "askedBy": ["Librarian"], "area": "Loans"},
+  {"id": "Q4", "title": "Members who reserved", "question": "Which members have reserved this item?", "file": "q4.rq", "layer": "domain", "implemented": false, "askedBy": ["Member"], "area": "Reservations"},
+  {"id": "Q5", "title": "Items with a reservation", "question": "Which items have a reservation on them?", "file": "q5.rq", "layer": "domain", "implemented": false, "askedBy": ["Librarian"], "area": ["Reservations", "Collection"]},
+  {"id": "Q6", "title": "Fines for missed reservations", "question": "What fine was charged to members who did not keep a reservation?", "file": "q6.rq", "layer": "task", "implemented": false, "buildsOn": ["Q4"], "askedBy": ["Manager"], "area": "Reservations"},
+  {"id": "Q7", "title": "Books without a title", "question": "Is there a book with no title?", "shape": "S-01", "layer": "constraint", "askedBy": ["Librarian"], "area": "Collection"},
+  {"id": "H1", "title": "Staff working hours", "question": "How many hours did this member of staff work this week?", "status": "held", "reason": "Staff management is outside the scope of this ontology.", "askedBy": ["Manager"], "area": "Operations"}
+]

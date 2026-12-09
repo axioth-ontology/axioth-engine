@@ -1,0 +1,43 @@
+// 질문 보드의 HTML 문서를 만든다. 파일을 읽지 않는 순수 함수라서 브라우저에서도 돈다.
+// 스타일(board.css)과 그리는 스크립트(board-client.js)의 글은 부르는 쪽이 넘긴다: 명령줄은 파일에서 읽고(board.mjs), 사이트는 빌드할 때 읽어 넘긴다.
+import { changeRows } from './report.mjs';
+import { TEXT } from './text.mjs';
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+/**
+ * @param {ReturnType<import('./analyze.mjs').analyze>} result
+ * @param {{css: string, client: string, title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, generatedAt?: string}} options
+ *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과
+ */
+export function boardDocument(result, { css, client, title, lang = 'ko', queries = {}, areas = [], changes, generatedAt = new Date().toISOString().slice(0, 10) }) {
+  const t = TEXT[lang] || TEXT.en;
+  const data = {
+    title: title || t.board, lang, generatedAt, text: t, areas,
+    changes: changes && { since: changes.since, answerable: changes.answerable, any: changes.any, rows: changeRows(changes, t), opened: changes.questions.opened, regressed: changes.questions.regressed },
+    summary: result.summary, toBuild: result.toBuild, problems: result.problems, concepts: result.concepts,
+    questions: result.questions.map((q) => ({
+      id: q.id, title: q.title, question: q.question, status: q.status, layer: q.layer, askedBy: q.askedBy, area: q.area === undefined ? [] : [].concat(q.area), reason: q.reason,
+      buildsOn: q.buildsOn, shape: q.shape, expected: q.expected && { description: q.expected.description, values: q.expected.values },
+      uses: q.uses, missing: q.missing, reached: q.reached, query: q.file ? queries[q.file] : undefined,
+    })),
+    terms: result.terms.map((x) => ({ name: x.name, kind: x.kind, label: x.labels[lang] || x.labels[''] || x.labels.en, coverage: x.coverage, direct: x.direct, reached: x.reached, answers: x.answers, shapes: x.shapes, parents: x.parents })),
+  };
+  // </script>와 <!-- 가 글 안에 있어도 문서가 깨지지 않게 한다.
+  const json = JSON.stringify(data).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="${esc(lang)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(data.title)}</title>
+<style>${css}</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="application/json" id="data">${json}</script>
+<script>${client}</script>
+</body>
+</html>
+`;
+}
