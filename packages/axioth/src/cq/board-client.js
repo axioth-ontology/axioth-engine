@@ -1,7 +1,13 @@
-// 질문 보드를 그린다. board.mjs가 이 파일을 HTML 안에 그대로 넣는다. 데이터의 글은 모두 textContent로 넣는다.
-(function () {
-  var D = JSON.parse(document.getElementById('data').textContent);
+// 질문 보드를 그린다. 데이터의 글은 모두 textContent로 넣는다.
+// 두 곳에서 쓴다: 파일 하나짜리 보드(board-html.mjs가 이 파일의 글을 HTML 안에 넣는다)와 사이트 화면(이 함수를 불러 페이지 안에 그린다).
+// 그래서 바깥 문서를 건드리지 않고 넘겨받은 root 안에서만 찾고 그린다. root는 보통의 요소나 그림자 뿌리(shadow root) 안의 요소다.
+//   options.remember  고른 탭과 거르기를 주소의 # 뒤에 남긴다 (파일 하나짜리 보드에서만)
+//   options.embed     다른 페이지 안에 넣는다: 바깥 여백과 꼬리말을 뺀다
+export function renderBoard(root, D, options) {
+  options = options || {};
   var T = D.text;
+  root.classList.add('axb');
+  if (options.embed) root.classList.add('embed');
   var fill = function (s, vars) { return s.replace(/\{(\w+)\}/g, function (_, k) { return vars[k] == null ? '' : vars[k]; }); };
 
   function h(tag, attrs) {
@@ -42,17 +48,18 @@
       h('option', { value: 'asker', selected: value === 'asker' }, T.groupBy + ': ' + T.byAsker),
       h('option', { value: 'layer', selected: value === 'layer' }, T.groupBy + ': ' + T.byLayer));
   };
-  try { var saved = JSON.parse(location.hash.slice(1) ? decodeURIComponent(location.hash.slice(1)) : '{}'); for (var k in saved) if (k in state) state[k] = saved[k]; } catch (e) {}
+  if (options.remember) try { var saved = JSON.parse(location.hash.slice(1) ? decodeURIComponent(location.hash.slice(1)) : '{}'); for (var k in saved) if (k in state) state[k] = saved[k]; } catch (e) {}
 
   // ---------- 머리 ----------
   function header() {
-    var s = D.summary, total = s.questions || 1;
+    var s = D.summary, total = s.questions || 1, kinds = ['answerable', 'pending', 'held'];
     return h('header', null,
-      h('h1', null, D.title),
-      h('p', { class: 'muted small' }, T.made + ' ' + D.generatedAt),
-      h('div', { class: 'meter', role: 'img', 'aria-label': ['answerable', 'pending', 'held'].map(function (k) { return T.status[k] + ' ' + s[k]; }).join(', ') },
-        ['answerable', 'pending', 'held'].map(function (k) { return h('span', { class: k, style: 'width:' + (100 * s[k] / total) + '%' }); })),
-      h('div', { class: 'legend' }, ['answerable', 'pending', 'held'].map(function (k) { return h('span', null, h('span', { class: 'dot ' + k }), T.status[k] + ' ', h('b', null, s[k])); })));
+      h('div', { class: 'head' }, h('h1', null, D.title), h('span', { class: 'meta' }, T.made + ' ' + D.generatedAt)),
+      h('div', { class: 'stats' },
+        kinds.map(function (k) { return h('div', { class: 'stat' }, h('div', { class: 'stat-l' }, h('span', { class: 'dot ' + k }), T.status[k]), h('div', { class: 'stat-n' }, s[k])); }),
+        h('div', { class: 'stat' }, h('div', { class: 'stat-l' }, T.termsLabel), h('div', { class: 'stat-n' }, s.terms))),
+      h('div', { class: 'meter', role: 'img', 'aria-label': kinds.map(function (k) { return T.status[k] + ' ' + s[k]; }).join(', ') },
+        kinds.map(function (k) { return h('span', { class: k, style: 'width:' + (100 * s[k] / total) + '%' }); })));
   }
 
   // ---------- 질문 ----------
@@ -90,7 +97,7 @@
       if (!needle) return true;
       return [q.id, q.title, q.question, q.uses.join(' '), q.missing.join(' ')].join(' ').toLowerCase().indexOf(needle) >= 0;
     });
-    var list = h('div', null, groupsOf(qs).map(function (g) { return h('section', null, h('h3', null, g.label + ' · ' + g.items.length), g.items.map(card)); }));
+    var list = h('div', null, groupsOf(qs).map(function (g) { return h('section', null, h('h3', { class: 'group' }, g.label, h('span', { class: 'count' }, g.items.length)), h('div', { class: 'list' }, g.items.map(card))); }));
     var statusChips = h('div', { class: 'chips', role: 'group' }, ['all', 'answerable', 'pending', 'held'].map(function (k) {
       return h('button', { type: 'button', 'aria-pressed': String(state.status === k), onclick: function () { state.status = k; render(); } }, k === 'all' ? T.all : T.status[k]);
     }));
@@ -159,7 +166,7 @@
         dots.forEach(function (d, j) {
           var q = qs[j];
           var dot = sv('circle', { cx: d.x, cy: d.y, r: d.size, class: 'q ' + q.status, tabindex: 0, role: 'button', 'aria-label': q.id + ' ' + sentence(q) + ', ' + T.status[q.status] }, sv('title', null, q.id + ' · ' + sentence(q)));
-          var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
+          var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = root.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
           dot.addEventListener('click', open);
           dot.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
           g.append(dot);
@@ -219,7 +226,7 @@
     var weightOf = function (n, seen) { seen = seen || {}; if (seen[n.name]) return 0; seen[n.name] = 1; return n.questions.length + (kids[n.name] || []).reduce(function (a, k) { return a + weightOf(k, seen); }, 0); };
     var byWeight = function (a, b) { return weightOf(b) - weightOf(a) || a.name.localeCompare(b.name); };
     var nameOf = function (name) { var t = termBy[name]; return t ? shown(t) : name; };
-    var pick = function (name) { state.concept = name; render(); var el = document.getElementById('concept-detail'); if (el) el.scrollIntoView({ block: 'nearest' }); };
+    var pick = function (name) { state.concept = name; render(); var el = root.querySelector('#concept-detail'); if (el) el.scrollIntoView({ block: 'nearest' }); };
     var tile = function (n, path) {
       var children = path.indexOf(n.name) >= 0 ? [] : (kids[n.name] || []).slice().sort(byWeight);
       return h('div', { class: 'tile cov-' + n.coverage + (state.concept === n.name ? ' on' : '') },
@@ -237,7 +244,7 @@
       if (!sel) detail.append(h('p', { class: 'muted small' }, T.pickConcept));
       else {
         var outs = D.concepts.relations.filter(function (r) { return r.from === sel.name; }), ins = D.concepts.relations.filter(function (r) { return r.to === sel.name; });
-        var openQ = function (id) { return h('button', { type: 'button', class: 'term link', onclick: function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = id; render(); var el = document.querySelector('details[data-id="' + id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); } }, id); };
+        var openQ = function (id) { return h('button', { type: 'button', class: 'term link', onclick: function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = id; render(); var el = root.querySelector('details[data-id="' + id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); } }, id); };
         var relTable = function (rows, otherTitle, other) {
           return h('div', { class: 'scroll' }, h('table', null,
             h('thead', null, h('tr', null, h('th', null, T.property), h('th', null, otherTitle), h('th', null, T.learnedFrom), h('th', null, T.by))),
@@ -274,7 +281,7 @@
       live.forEach(function (q, c) {
         var x = left + c * cell + cell / 2;
         var label = sv('text', { x: x, y: top - 8, transform: 'rotate(-60 ' + x + ' ' + (top - 8) + ')', class: 'col ' + q.status, tabindex: 0, role: 'button' }, q.id, sv('title', null, q.id + ' · ' + sentence(q)));
-        var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = document.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
+        var open = function () { state.tab = 'questions'; state.status = 'all'; state.search = ''; state.open = q.id; render(); var el = root.querySelector('details[data-id="' + q.id + '"]'); if (el) el.scrollIntoView({ block: 'center' }); };
         label.addEventListener('click', open); label.addEventListener('keydown', function (e) { if (e.key === 'Enter') open(); });
         grid.append(label);
         if (c % 5 === 0) grid.append(sv('line', { x1: left + c * cell, x2: left + c * cell, y1: top, y2: Hh - 8, class: 'guide' }));
@@ -288,7 +295,7 @@
           grid.append(sv('rect', { x: left + c * cell + 1.5, y: y + 1.5, width: cell - 3, height: cell - 3, rx: 2.5, class: 'cell ' + (r.missing ? 'missing' : q.status) }, sv('title', null, q.id + ' × ' + r.name)));
         });
       });
-      out.append(h('h2', null, T.grid), h('p', { class: 'muted small' }, T.gridNote), h('div', { class: 'scroll' }, grid));
+      out.append(h('h2', null, T.grid), h('p', { class: 'muted small' }, T.gridNote), h('div', { class: 'scroll plain' }, grid));
     }
 
     // 속성 표
@@ -348,18 +355,18 @@
     return out;
   }
 
-  function save() { try { history.replaceState(null, '', '#' + encodeURIComponent(JSON.stringify(state))); } catch (e) {} }
+  function save() { if (options.remember) try { history.replaceState(null, '', '#' + encodeURIComponent(JSON.stringify(state))); } catch (e) {} }
   function render() {
-    var app = document.getElementById('app');
+    var app = root;
     var urgent = D.problems.filter(function (p) { return p.level !== 'note'; }).length;
-    var tabs = [['questions', T.tabs.questions + ' ' + D.summary.questions], ['map', T.tabs.map], ['scope', T.tabs.scope], ['problems', T.tabs.problems + (urgent ? ' ' + urgent : '')]];
-    if (D.changes) tabs.push(['changes', T.changes + (D.changes.opened.length ? ' +' + D.changes.opened.length : '') + (D.changes.regressed.length ? ' −' + D.changes.regressed.length : '')]);
+    var tabs = [['questions', T.tabs.questions, D.summary.questions], ['map', T.tabs.map], ['scope', T.tabs.scope], ['problems', T.tabs.problems, urgent || null]];
+    if (D.changes) tabs.push(['changes', T.changes, [D.changes.opened.length ? '+' + D.changes.opened.length : '', D.changes.regressed.length ? '−' + D.changes.regressed.length : ''].join(' ').trim() || null]);
     var panel = state.tab === 'map' ? mapTab() : state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : state.tab === 'changes' && D.changes ? changesTab() : questionsTab();
     app.replaceChildren(header(),
-      h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1]); })),
+      h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1], t[2] != null ? h('span', { class: 'count' }, t[2]) : null); })),
       h('main', { role: 'tabpanel' }, panel),
-      h('footer', null, h('a', { href: 'https://www.axioth.com' }, T.madeWith)));
+      options.embed ? null : h('footer', null, h('a', { href: 'https://www.axioth.com' }, T.madeWith)));
     save();
   }
   render();
-})();
+}

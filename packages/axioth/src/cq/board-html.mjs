@@ -6,13 +6,14 @@ import { TEXT } from './text.mjs';
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /**
+ * 보드가 그릴 데이터. 분석 결과에서 화면에 필요한 것만 추리고 문구를 붙인다.
  * @param {ReturnType<import('./analyze.mjs').analyze>} result
- * @param {{css: string, client: string, title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, generatedAt?: string}} options
+ * @param {{title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, generatedAt?: string}} options
  *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과. publicMatches: publicMatches()의 결과
  */
-export function boardDocument(result, { css, client, title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, generatedAt = new Date().toISOString().slice(0, 10) }) {
+export function boardData(result, { title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, generatedAt = new Date().toISOString().slice(0, 10) }) {
   const t = TEXT[lang] || TEXT.en;
-  const data = {
+  return {
     title: title || t.board, lang, generatedAt, text: t, areas, publicMatches,
     changes: changes && { since: changes.since, answerable: changes.answerable, any: changes.any, rows: changeRows(changes, t), opened: changes.questions.opened, regressed: changes.questions.regressed },
     summary: result.summary, toBuild: result.toBuild, problems: result.problems, concepts: result.concepts,
@@ -23,6 +24,17 @@ export function boardDocument(result, { css, client, title, lang = 'ko', queries
     })),
     terms: result.terms.map((x) => ({ name: x.name, kind: x.kind, label: x.labels[lang] || x.labels[''] || x.labels.en, coverage: x.coverage, direct: x.direct, reached: x.reached, answers: x.answers, shapes: x.shapes, parents: x.parents })),
   };
+}
+
+/**
+ * 파일 하나짜리 HTML 문서. css는 board-tokens.css와 board.css를 이은 글, client는 board-client.js의 글이다.
+ * @param {ReturnType<typeof boardData>} data
+ * @param {{css: string, client: string}} parts
+ */
+export function documentFromData(data, { css, client }) {
+  const lang = data.lang;
+  // 스크립트는 모듈로도 쓰이므로 export가 붙어 있다. 문서 안에 넣을 때는 뗀다.
+  const script = `${client.replace(/^export function /m, 'function ')}\nrenderBoard(document.getElementById('app'), JSON.parse(document.getElementById('data').textContent), { remember: true });`;
   // </script>와 <!-- 가 글 안에 있어도 문서가 깨지지 않게 한다.
   const json = JSON.stringify(data).replace(/</g, '\\u003c');
   return `<!doctype html>
@@ -36,8 +48,16 @@ export function boardDocument(result, { css, client, title, lang = 'ko', queries
 <body>
 <div id="app"></div>
 <script type="application/json" id="data">${json}</script>
-<script>${client}</script>
+<script>${script}</script>
 </body>
 </html>
 `;
+}
+
+/**
+ * @param {ReturnType<import('./analyze.mjs').analyze>} result
+ * @param {Parameters<typeof boardData>[1] & {css: string, client: string}} options
+ */
+export function boardDocument(result, { css, client, ...options }) {
+  return documentFromData(boardData(result, options), { css, client });
 }

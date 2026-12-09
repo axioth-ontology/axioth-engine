@@ -7,6 +7,6 @@ const here = (name) => new URL(name, import.meta.url);
 
 /** @param {Parameters<typeof boardDocument>[0]} result @param {Omit<Parameters<typeof boardDocument>[1], 'css' | 'client'>} [options] */
 export async function boardHtml(result, options = {}) {
-  const [css, client] = await Promise.all([readFile(here('./board.css'), 'utf8'), readFile(here('./board-client.js'), 'utf8')]);
-  return boardDocument(result, { ...options, css, client });
+  const [tokens, css, client] = await Promise.all(['./board-tokens.css', './board.css', './board-client.js'].map((f) => readFile(here(f), 'utf8')));
+  return boardDocument(result, { ...options, css: tokens + css, client });
 }

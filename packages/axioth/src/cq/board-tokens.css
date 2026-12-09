@@ -1,0 +1,26 @@
+/* 파일 하나짜리 보드의 색과 글꼴. Axioth 사이트(src/app/globals.css)와 같은 값이다.
+   사이트 안에 그릴 때는 이 파일을 쓰지 않고 사이트의 값을 물려받는다. */
+:root {
+  --bg: #ffffff; --bg-2: #fafafa; --bg-3: #f2f2f2;
+  --fg: #171717; --fg-2: #666666; --fg-3: #8f8f8f;
+  --border: #eaeaea; --border-2: #d4d4d4;
+  --accent: #0070f3; --accent-soft: #e8f2ff;
+  --ok: #0a7f4f; --ok-soft: #e6f6ee;
+  --warn: #a35200; --warn-soft: #fff4e0;
+  --danger: #c4202b; --danger-soft: #fdecec;
+  --sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Hiragino Sans", "PingFang SC", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0a0a; --bg-2: #111111; --bg-3: #1a1a1a;
+    --fg: #ededed; --fg-2: #a1a1a1; --fg-3: #707070;
+    --border: #262626; --border-2: #3a3a3a;
+    --accent: #3291ff; --accent-soft: #0d2440;
+    --ok: #3ecf8e; --ok-soft: #0c2a1d;
+    --warn: #f5a623; --warn-soft: #2e2005;
+    --danger: #ff6b6b; --danger-soft: #3a1214;
+  }
+}
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
