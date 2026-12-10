@@ -417,3 +417,20 @@ test('질문 파일이 없으면 질의의 첫 주석에서, 글 파일이면 �
   assert.equal(p.questions.length, Object.keys(p.queries).length);
   assert.equal(p.questions.find((q) => q.id === 'q2').question, '회원이 빌린 자료');
 });
+
+test('질의의 클래스 식을 푼다: 틀의 자리 표시, 반복 경로, 교집합 목록, 겹친 제한, 서로소', () => {
+  const rel = (body) => relationsInSparql(`PREFIX : <${EX}> SELECT * WHERE { ${body} }`).relations.map((r) => [r.from, r.property, r.to].map((x) => (x ? x.replace(EX, '') : '?')).join(' ')).sort();
+  // 틀로 적은 질의: $PPx1$ 은 변수다. 반복 표시는 떼고 읽는다.
+  assert.deepEqual(rel('$PPx1$ rdfs:subClassOf* :Software . $PPx1$ rdfs:subClassOf [ owl:onProperty :hasLicence ; owl:someValuesFrom ?l ] . ?l rdfs:subClassOf+ :Licence .'), ['Software hasLicence Licence']);
+  // 값 자리가 교집합이면 그 안의 이름 있는 클래스가 값이고, 그 안의 제한은 그 클래스의 것이다.
+  assert.deepEqual(rel('?sw rdfs:subClassOf :Software , [ owl:onProperty :hasInput ; owl:someValuesFrom [ owl:intersectionOf ( :Data [ owl:onProperty :hasFormat ; owl:someValuesFrom ?f ] ) ] ] . ?f rdfs:subClassOf :Format .'),
+    ['Data hasFormat Format', 'Software hasInput Data']);
+  // 값 자리가 합집합이면 구성원마다 길이 하나다.
+  assert.deepEqual(rel(':Lion rdfs:subClassOf [ owl:onProperty :eats ; owl:someValuesFrom [ owl:unionOf ( :Plant :PlantPart ) ] ] .'), ['Lion eats Plant', 'Lion eats PlantPart']);
+  // 제한 안의 제한: 안쪽 제한의 주인은 이름이 없으므로 비워 둔다.
+  assert.deepEqual(rel(':Colloid rdfs:subClassOf [ owl:onProperty :hasPart ; owl:someValuesFrom [ owl:onProperty :hasState ; owl:someValuesFrom :Solid ] ] .'), ['? hasState Solid', 'Colloid hasPart ?']);
+  // 서로소로 묻는 것도 그 클래스의 길이다.
+  assert.deepEqual(rel(':Carnivore owl:disjointWith [ owl:onProperty :eats ; owl:someValuesFrom :Plant ] .'), ['Carnivore eats Plant']);
+  // 양쪽을 모두 알 수 없는 것은 길로 내지 않는다 (속성만 전제로 남는다).
+  assert.deepEqual(rel('$PPx1$ rdfs:subClassOf [ owl:onProperty :hasHomepage ; owl:hasValue ?url ] .'), []);
+});
