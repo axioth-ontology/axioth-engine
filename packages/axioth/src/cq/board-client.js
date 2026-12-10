@@ -405,10 +405,11 @@ export function renderBoard(root, D, options) {
     var tabs = [['questions', T.tabs.questions, D.summary.questions], ['map', T.tabs.map], ['scope', T.tabs.scope], ['problems', T.tabs.problems, urgent || null]];
     if (D.changes) tabs.push(['changes', T.changes, [D.changes.opened.length ? '+' + D.changes.opened.length : '', D.changes.regressed.length ? '−' + D.changes.regressed.length : ''].join(' ').trim() || null]);
     var panel = state.tab === 'map' ? mapTab() : state.tab === 'scope' ? scopeTab() : state.tab === 'problems' ? problemsTab() : state.tab === 'changes' && D.changes ? changesTab() : questionsTab();
-    app.replaceChildren(header(),
+    // replaceChildren은 null을 "null"이라는 글자로 넣는다. 없는 것은 걸러서 넘긴다.
+    app.replaceChildren.apply(app, [header(),
       h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1], t[2] != null ? h('span', { class: 'count' }, t[2]) : null); })),
       h('main', { role: 'tabpanel' }, panel),
-      options.embed ? null : h('footer', null, h('a', { href: 'https://www.axioth.com' }, T.madeWith)));
+      options.embed ? null : h('footer', null, h('a', { href: 'https://www.axioth.com' }, T.madeWith))].filter(Boolean));
     save();
   }
   render();
