@@ -19,7 +19,7 @@ export function boardData(result, { title, lang = 'ko', queries = {}, areas = []
     changes: changes && { since: changes.since, answerable: changes.answerable, any: changes.any, rows: changeRows(changes, t), opened: changes.questions.opened, regressed: changes.questions.regressed },
     summary: result.summary, toBuild: result.toBuild, problems: result.problems, concepts: result.concepts,
     scope: scope && (scope.purpose || scope.scope || scope.users) ? scope : undefined,
-    glossary: result.glossary || [], quality: result.quality || [], suggestions: (result.suggestions || []).map((s) => ({ question: s.question, suggestedFor: s.suggestedFor })),
+    glossary: result.glossary || [], quality: result.quality || [], suggestions: (result.suggestions || []).slice(0, 30).map((s) => ({ question: s.question, suggestedFor: s.suggestedFor, near: s.near })), suggestionsTotal: (result.suggestions || []).length,
     questions: result.questions.map((q) => ({
       id: q.id, title: q.title, question: q.question, status: q.status, layer: q.layer, askedBy: q.askedBy, area: q.area === undefined ? [] : [].concat(q.area), reason: q.reason,
       buildsOn: q.buildsOn, shape: q.shape, expected: q.expected && { description: q.expected.description, values: q.expected.values },

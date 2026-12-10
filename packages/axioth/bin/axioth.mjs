@@ -14,9 +14,10 @@ import { documentReport, markdownReport, textReport } from '../src/cq/report.mjs
 const HELP = `axioth cq [options]
 
   --config <file>      설정 파일(JSON). 아래 옵션을 파일에 적어 둘 수 있다.
-  --questions <file>   질문 파일(JSON 배열)
+  --questions <file>   질문 파일. JSON 배열, 또는 한 줄에 질문 하나인 글(.txt, .md).
+                       없으면 질의 파일마다 첫 주석 줄을 질문으로 읽는다
   --queries <dir>      질의(.rq) 폴더. 기본: 질문 파일이 있는 폴더
-  --ontology <file>    온톨로지(Turtle). 여러 번 쓸 수 있다
+  --ontology <file>    온톨로지(Turtle 또는 RDF/XML). 여러 번 쓸 수 있다
   --shapes <file>      제약(SHACL, Turtle). 여러 번 쓸 수 있다
   --data <file>        데이터(R2RML 매핑, 예시 데이터. Turtle). 여러 번 쓸 수 있다
   --out <file>         질문 보드(HTML)를 이 파일로 쓴다

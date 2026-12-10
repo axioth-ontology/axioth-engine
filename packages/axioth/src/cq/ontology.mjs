@@ -12,6 +12,10 @@ const SH = 'http://www.w3.org/ns/shacl#';
 // 표준 어휘. 내 용어로 세지 않는다.
 export const STANDARD = [RDF, RDFS, OWL, SKOS, SH, 'http://www.w3.org/2001/XMLSchema#', 'http://purl.org/dc/terms/', 'http://purl.org/dc/elements/1.1/', 'http://www.w3.org/ns/prov#'];
 export const isStandard = (iri) => STANDARD.some((ns) => iri.startsWith(ns));
+// 언어 자체의 어휘(RDF, RDFS, OWL, XSD, SHACL, SKOS). 질문이 전제하는 용어로 세지 않는다.
+// PROV나 Dublin Core는 표준이지만 프로젝트가 가져다 쓰는 어휘이므로 여기에 넣지 않는다.
+const LANGUAGE = [RDF, RDFS, OWL, SKOS, SH, 'http://www.w3.org/2001/XMLSchema#'];
+export const isLanguage = (iri) => LANGUAGE.some((ns) => iri.startsWith(ns));
 export const namespaceOf = (iri) => iri.slice(0, Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1);
 export const localName = (iri) => iri.slice(namespaceOf(iri).length);
 
@@ -44,6 +48,32 @@ function index(quads) {
   return bySubject;
 }
 
+const SCHEMA_DOMAIN = 'https://schema.org/domainIncludes', SCHEMA_RANGE = 'https://schema.org/rangeIncludes';
+
+/**
+ * 한 노드 뒤에 있는 제한들: [{ properties, fillers }]. 교집합·합집합의 목록은 건너가되, 제한의 값 안에 또 든 제한은 보지 않는다
+ * (그것은 이름 없는 클래스의 것이지 이 클래스의 것이 아니다).
+ */
+function restrictionsBehind(node, bySubject) {
+  const out = [], seen = new Set();
+  const FILL = [OWL + 'someValuesFrom', OWL + 'allValuesFrom', OWL + 'onClass'];
+  const walk = (n) => {
+    if (n.termType !== 'BlankNode' || seen.has(n.value)) return;
+    seen.add(n.value);
+    const quads = bySubject.get(n.value) || [];
+    const properties = quads.filter((q) => q.predicate.value === OWL + 'onProperty' && q.object.termType === 'NamedNode').map((q) => q.object.value);
+    if (properties.length) {
+      const fillers = quads.filter((q) => FILL.includes(q.predicate.value)).flatMap((q) => [...irisBehind(q.object, bySubject, new Set())].filter((i) => !isStandard(i)));
+      out.push({ properties, fillers: q0(fillers) });
+      return;
+    }
+    for (const q of quads) if ([OWL + 'intersectionOf', OWL + 'unionOf', RDF + 'first', RDF + 'rest'].includes(q.predicate.value)) walk(q.object);
+  };
+  const q0 = (xs) => [...new Set(xs)];
+  walk(node);
+  return out;
+}
+
 /** 한 노드에서 빈 노드만 건너가며 닿는 IRI들 (rdf:List, owl:Restriction 등을 풀어 본다). */
 function irisBehind(node, bySubject, seen = new Set()) {
   const out = new Set();
@@ -66,6 +96,7 @@ export function loadOntology(files) {
   const defined = new Set();
   const reach = new Map(); // from → (to → 이유)
   const domains = new Map(), ranges = new Map(); // 속성 → 클래스들
+  const restricted = []; // 제한으로 적은 연결 { from, property, to }
   const prefixes = {};
   const link = (from, to, why) => {
     if (from === to || isStandard(from) || isStandard(to)) return;
@@ -100,6 +131,16 @@ export function loadOntology(files) {
           side.get(s.value).add(o.value);
         }
       }
+      // 제한으로 적은 연결: C rdfs:subClassOf [ owl:onProperty P ; owl:someValuesFrom F ] 는 "C가 P로 F에 이어진다"는 선언이다.
+      // 정의역·치역을 적지 않고 이렇게만 적는 온톨로지가 많다 (OBO 계열 등).
+      if ((p === RDFS + 'subClassOf' || p === OWL + 'equivalentClass') && o.termType === 'BlankNode' && s.termType === 'NamedNode')
+        for (const r of restrictionsBehind(o, bySubject)) for (const property of r.properties) for (const to of r.fillers.length ? r.fillers : [null]) restricted.push({ from: s.value, property, to });
+      // schema.org 방식의 느슨한 정의역·치역
+      if ((p === SCHEMA_DOMAIN || p === SCHEMA_RANGE) && o.termType === 'NamedNode') {
+        const side = p === SCHEMA_DOMAIN ? domains : ranges;
+        if (!side.has(s.value)) side.set(s.value, new Set());
+        side.get(s.value).add(o.value);
+      }
       // 속성 체인: 체인으로 만들어지는 속성을 물으면 체인을 이루는 속성들의 데이터에 기댄다.
       if (p === OWL + 'propertyChainAxiom') for (const m of irisBehind(o, bySubject)) link(s.value, m, 'chain');
       // 정의(동치)가 제한·교집합이면, 그 클래스의 소속은 안에 쓰인 속성과 클래스에서 추론된다.
@@ -115,7 +156,7 @@ export function loadOntology(files) {
   }
   const namespaces = new Set([...terms.keys()].map(namespaceOf));
   // 정의역과 치역이 모두 선언된 속성은 클래스와 클래스를 잇는다. 한쪽만 선언했으면 그쪽만 적는다 (값 속성은 보통 정의역만 있다).
-  const relations = [];
+  const relations = restricted.filter((r) => terms.has(r.property) && (!r.to || terms.has(r.to)));
   for (const [property, froms] of domains) for (const from of froms) {
     const tos = [...(ranges.get(property) || [])].filter((to) => terms.has(to));
     for (const to of tos.length ? tos : [null]) relations.push({ from, property, to });

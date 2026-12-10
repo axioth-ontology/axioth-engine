@@ -2,6 +2,12 @@
 // 완전한 문법 해석기는 아니다: 주석과 문자열을 지운 뒤 <IRI>와 접두어:이름 꼴을 찾는다.
 // 변수로만 가리키는 용어(?p), 문자열을 이어 만든 IRI(IRI(CONCAT(...)))는 찾지 못한다.
 
+// 선언 없이 쓰는 일이 흔한 접두어. 질의 끝점이 미리 정해 두는 것들이라 글에 PREFIX가 없는 질의가 많다.
+export const WELL_KNOWN = {
+  rdf: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#', rdfs: 'http://www.w3.org/2000/01/rdf-schema#', owl: 'http://www.w3.org/2002/07/owl#',
+  xsd: 'http://www.w3.org/2001/XMLSchema#', skos: 'http://www.w3.org/2004/02/skos/core#', sh: 'http://www.w3.org/ns/shacl#',
+};
+
 /** 주석(#…)과 문자열을 지운다. <…> 안의 #은 IRI의 일부이므로 남긴다. */
 function strip(text) {
   let out = '';
@@ -34,7 +40,7 @@ function strip(text) {
  */
 export function termsInSparql(text, defaults = {}) {
   const clean = strip(text);
-  const prefixes = { ...defaults };
+  const prefixes = { ...WELL_KNOWN, ...defaults };
   for (const m of clean.matchAll(/\bPREFIX\s+([A-Za-z][\w.-]*)?:\s*<([^>]*)>/gi)) prefixes[m[1] || ''] = m[2];
   const body = clean.replace(/\b(PREFIX\s+([A-Za-z][\w.-]*)?:\s*<[^>]*>|BASE\s*<[^>]*>)/gi, ' ');
   const out = new Set();
@@ -60,7 +66,7 @@ const TOKEN = /<[^<>\s]*>|[?$][A-Za-z_]\w*|(?:[A-Za-z][\w.-]*)?:[\w.-]*|""(?:\^\
  */
 export function patternsInSparql(text, defaults = {}) {
   const clean = strip(text);
-  const prefixes = { ...defaults };
+  const prefixes = { ...WELL_KNOWN, ...defaults };
   for (const m of clean.matchAll(/\bPREFIX\s+([A-Za-z][\w.-]*)?:\s*<([^>]*)>/gi)) prefixes[m[1] || ''] = m[2];
   const body = clean.replace(/\b(PREFIX\s+([A-Za-z][\w.-]*)?:\s*<[^>]*>|BASE\s*<[^>]*>)/gi, ' ');
   const tokens = [];
@@ -166,15 +172,38 @@ export function patternsInSparql(text, defaults = {}) {
  */
 export function relationsInSparql(text, defaults = {}) {
   const triples = patternsInSparql(text, defaults);
+  const OWL = WELL_KNOWN.owl, SUB = WELL_KNOWN.rdfs + 'subClassOf';
+  const FILLER = new Set(['someValuesFrom', 'allValuesFrom', 'onClass', 'hasValue'].map((x) => OWL + x));
+  const STRUCTURE = new Set([RDF_TYPE, SUB, OWL + 'equivalentClass', OWL + 'onProperty', OWL + 'intersectionOf', OWL + 'unionOf', OWL + 'disjointWith', WELL_KNOWN.rdf + 'first', WELL_KNOWN.rdf + 'rest', ...FILLER]);
+  const isMeta = (iri) => iri.startsWith(OWL) || iri.startsWith(WELL_KNOWN.rdfs) || iri.startsWith(WELL_KNOWN.rdf);
+  // 변수가 어떤 클래스의 것인지: 개체로 묻는 질의(?x a C)와 온톨로지로 묻는 질의(?x rdfs:subClassOf C) 둘 다 읽는다.
   const types = new Map();
   const classes = new Set();
-  for (const t of triples) if (t.p === RDF_TYPE && t.o.iri) { classes.add(t.o.iri); if (t.s.v) { if (!types.has(t.s.v)) types.set(t.s.v, new Set()); types.get(t.s.v).add(t.o.iri); } }
-  const out = new Map();
+  const typed = (v, c) => { if (!types.has(v)) types.set(v, new Set()); types.get(v).add(c); };
   for (const t of triples) {
-    if (t.p === RDF_TYPE) continue;
-    const froms = [...(types.get(t.s.v) || [])], tos = [...(types.get(t.o.v) || [])];
-    if (!froms.length && !tos.length) continue;
-    for (const from of froms.length ? froms : [null]) for (const to of tos.length ? tos : [null]) out.set(`${from} ${t.p} ${to}`, { from, property: t.p, to });
+    if ((t.p === RDF_TYPE || t.p === SUB) && t.o.iri && !isMeta(t.o.iri)) { classes.add(t.o.iri); if (t.s.v) typed(t.s.v, t.o.iri); }
+    if (t.p === SUB && t.s.iri && !isMeta(t.s.iri)) classes.add(t.s.iri);
+  }
+  const classesOf = (node) => (node.iri ? (isMeta(node.iri) ? [] : [node.iri]) : [...(types.get(node.v) || [])]);
+  const out = new Map();
+  const add = (froms, property, tos) => {
+    if (!froms.length && !tos.length) return;
+    for (const from of froms.length ? froms : [null]) for (const to of tos.length ? tos : [null]) out.set(`${from} ${property} ${to}`, { from, property, to });
+  };
+  // 개체 수준의 길: ?x 속성 ?y
+  for (const t of triples) if (!STRUCTURE.has(t.p)) add(classesOf(t.s), t.p, classesOf(t.o));
+  // 온톨로지 수준의 길: X rdfs:subClassOf [ owl:onProperty P ; owl:someValuesFrom F ] 는 "X가 P로 F에 이어진다"를 묻는다.
+  const restrictions = new Map(); // 제한 노드 → { properties, fillers }
+  const at = (v) => { if (!restrictions.has(v)) restrictions.set(v, { properties: [], fillers: [] }); return restrictions.get(v); };
+  for (const t of triples) {
+    if (t.p === OWL + 'onProperty' && t.s.v && t.o.iri) at(t.s.v).properties.push(t.o.iri);
+    if (FILLER.has(t.p) && t.s.v) at(t.s.v).fillers.push(t.o);
+  }
+  for (const t of triples) {
+    if ((t.p !== SUB && t.p !== OWL + 'equivalentClass') || !t.o.v || !restrictions.has(t.o.v)) continue;
+    const r = restrictions.get(t.o.v);
+    const tos = r.fillers.flatMap((f) => (f.lit ? [] : classesOf(f)));
+    for (const p of r.properties) { add(classesOf(t.s), p, tos); for (const c of tos) classes.add(c); }
   }
   return { relations: [...out.values()], classes };
 }

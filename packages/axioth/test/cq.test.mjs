@@ -13,6 +13,7 @@ import { namesToMatch, publicMatches } from '../src/cq/public-terms.mjs';
 import { documentReport, markdownReport, textReport } from '../src/cq/report.mjs';
 import { loadData, loadOntology, loadShapes } from '../src/cq/ontology.mjs';
 import { relationsInSparql, termsInSparql } from '../src/cq/sparql-terms.mjs';
+import { asTurtle, questionsFromQueries, questionsFromText } from '../src/cq/formats.mjs';
 import { glossary, judge, lint, suggest } from '../src/cq/scope.mjs';
 
 const root = fileURLToPath(new URL('./fixtures/library/', import.meta.url));
@@ -318,7 +319,9 @@ test('품질: 긴 질문, 둘을 묻는 질문, 넓은 말, 확인할 수 없는
   assert.deepEqual(codes([{ id: 'A', question: '왜 연체가 늘어나는가?' }]), ['A notCheckable']);
   assert.deepEqual(codes([{ id: 'A', question: 'Which items did this member borrow and which shelf holds them?' }]), ['A twoQuestions']);
   assert.deepEqual(codes([{ id: 'A', question: 'Which books did this member borrow last month?' }, { id: 'B', question: 'Which books did this member borrow last month' }]), ['B nearDuplicate A']);
-  assert.deepEqual(codes([{ id: 'A', question: '도서관이 가진 자료에는 어떤 것이 있는가?', file: 'q1.rq' }]), ['A noExpected']);
+  // 기대 답은 그것을 적는 프로젝트에서만 본다.
+  assert.deepEqual(codes([{ id: 'A', question: '도서관이 가진 자료에는 어떤 것이 있는가?', file: 'q1.rq' }]), []);
+  assert.deepEqual(codes([{ id: 'A', question: '도서관이 가진 자료에는 어떤 것이 있는가?', file: 'q1.rq' }, { id: 'B', question: '어떤 책이 있는가?', file: 'q2.rq', expected: {} }]), ['A noExpected']);
   assert.equal(codes([{ id: 'A', question: '가'.repeat(61) + '?' }])[0], 'A longQuestion 62');
   // 예시 도서관: 기대 답을 적지 않은 답할 수 있는 질문만 걸린다.
   assert.deepEqual(result.quality.map((x) => `${x.id} ${x.code}`), ['Q2 noExpected', 'Q3 noExpected', 'Q7 noExpected']);
@@ -328,10 +331,12 @@ test('제안: 어떤 질문도 닿지 않는 용어에 질문을 하나씩 만�
   // 책만 묻는 질문 하나. 책의 상위인 자료는 닿은 것으로 보고, 나머지는 어떤 질문도 닿지 않는다.
   const r = scoped([{ id: 'A', asks: [{ from: 'Book' }] }], { ignore: ['loose'] });
   assert.deepEqual(r.suggestions.map((s) => `${s.suggestedFor}: ${s.question}`), [
-    'borrowed: 이 회원의 빌린 자료는 어떤 자료인가?', 'Member: 어떤 회원이 있는가?', 'nickname: 이 회원의 별명은 무엇인가?',
-    'Shelf: 어떤 서가가 있는가?', 'storedOn: 이 자료의 놓인 서가는 어떤 서가인가?',
+    'borrowed: 이 회원의 빌린 자료는 어떤 자료인가?', 'Member: 어떤 회원이 있는가?',
+    'Shelf: 어떤 서가가 있는가?', 'storedOn: 이 자료의 놓인 서가는 어떤 서가인가?', 'nickname: 이 회원의 별명은 무엇인가?',
   ]);
-  assert.deepEqual(r.suggestions[4].asks, [{ from: 'Item', via: 'storedOn', to: 'Shelf' }]);
+  // 질문이 닿은 자료(Item)와 바로 이어진 것이 앞에 온다. 별명은 회원에만 붙어 있어 한 걸음 더 멀다.
+  assert.deepEqual(r.suggestions.map((s) => !!s.near), [true, true, true, true, false]);
+  assert.deepEqual(r.suggestions[3].asks, [{ from: 'Item', via: 'storedOn', to: 'Shelf' }]);
   assert.ok(r.suggestions.every((s) => s.implemented === false && s.priority === 'could'));
   // 제안을 그대로 질문으로 받으면 그 용어들이 닿는다.
   const taken = scoped([{ id: 'A', asks: [{ from: 'Book' }] }, ...r.suggestions], { ignore: ['loose'] });
@@ -350,4 +355,65 @@ test('명령줄: --suggest가 제안 질문을 질문 파일과 같은 꼴로 �
   assert.ok(written.length > 0 && written.every((q) => q.id && q.question && Array.isArray(q.asks)));
   // 직원(Staff)은 범위 밖 질문(H1)이 이미 다루므로 제안하지 않는다.
   assert.deepEqual(written.map((q) => q.suggestedFor), ['Author', 'writtenBy']);
+});
+
+// ---- 일반화: 다른 방식으로 쓴 프로젝트 ----
+test('온톨로지 수준으로 묻는 질의(SPARQL-OWL)에서도 길을 읽는다. 선언하지 않은 rdfs:, owl: 접두어는 기본값으로 푼다', () => {
+  const q = `PREFIX : <${EX}> SELECT * WHERE { ?eater rdfs:subClassOf :Animal , [ a owl:Restriction ; owl:onProperty :eats ; owl:someValuesFrom ?eaten ] . ?eaten rdfs:subClassOf :Plant . }`;
+  const rel = relationsInSparql(q).relations.map((r) => [r.from, r.property, r.to].map((x) => x && x.replace(EX, '')));
+  assert.deepEqual(rel, [['Animal', 'eats', 'Plant']]);
+  const fixed = relationsInSparql(`PREFIX : <${EX}> SELECT * WHERE { :Lion rdfs:subClassOf [ owl:onProperty :eats ; owl:someValuesFrom :Impala ] }`).relations;
+  assert.deepEqual(fixed.map((r) => [r.from, r.to].map((x) => x.replace(EX, ''))), [['Lion', 'Impala']]);
+});
+
+test('제한으로만 적은 연결(정의역·치역 없음)과 schema.org 방식의 정의역도 연결로 읽는다', () => {
+  const o = loadOntology([{ name: 'r.ttl', text: `@prefix ex: <${EX}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix schema: <https://schema.org/> .
+ex: a owl:Ontology . ex:Animal a owl:Class . ex:Plant a owl:Class . ex:Rock a owl:Class . ex:eats a owl:ObjectProperty . ex:near a owl:ObjectProperty ; schema:domainIncludes ex:Rock ; schema:rangeIncludes ex:Plant .
+ex:Herbivore a owl:Class ; rdfs:subClassOf ex:Animal , [ a owl:Restriction ; owl:onProperty ex:eats ; owl:someValuesFrom ex:Plant ] .
+ex:Omnivore a owl:Class ; owl:equivalentClass [ owl:intersectionOf ( ex:Animal [ a owl:Restriction ; owl:onProperty ex:eats ; owl:someValuesFrom [ owl:unionOf ( ex:Plant ex:Animal ) ] ] ) ] .` }]);
+  const links = o.relations.map((r) => [r.from, r.property, r.to].map((x) => x && x.replace(EX, '')).join(' ')).sort();
+  assert.deepEqual(links, ['Herbivore eats Plant', 'Omnivore eats Animal', 'Omnivore eats Plant', 'Rock near Plant']);
+  const r = analyze({ questions: [{ id: 'A', asks: [{ from: 'Herbivore', via: 'eats', to: 'Plant' }, { from: 'Rock', via: 'eats', to: 'Plant' }] }], queries: {}, ontology: o });
+  assert.deepEqual(r.questions[0].asks.map((a) => a.link), ['linked', 'unlinked']);
+});
+
+test('밖에서 가져다 쓰는 어휘의 용어는 없다고 하지 않고 따로 적는다', () => {
+  const q = `PREFIX ex: <${EX}> PREFIX prov: <http://www.w3.org/ns/prov#> SELECT ?a WHERE { ?b a ex:Book ; prov:wasAttributedTo ?a . ?a a prov:Agent }`;
+  const r = analyze({ questions: [{ id: 'A', file: 'a.rq' }], queries: { 'a.rq': q }, ontology: small });
+  assert.deepEqual(r.questions[0].external, ['Agent', 'wasAttributedTo']);
+  assert.deepEqual(r.questions[0].missing, []);
+  assert.deepEqual(r.questions[0].asks.map((a) => [a.from, a.via, a.to, a.missing.length, a.external]), [['Book', 'wasAttributedTo', 'Agent', 0, ['wasAttributedTo', 'Agent']]]);
+  assert.equal(r.problems.some((p) => p.code === 'answerableButMissing'), false);
+});
+
+test('품질: 온톨로지가 쓰는 낱말은 넓은 말로 짚지 않는다', () => {
+  const o = loadOntology([{ name: 'd.ttl', text: `@prefix ex: <${EX}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . ex: a owl:Ontology . ex:SensorData a owl:Class . ex:Report a owl:Class .` }]);
+  const r = analyze({ questions: [{ id: 'A', question: 'Which data does a report refer to?' }, { id: 'B', question: 'What information is related to the report?' }], queries: {}, ontology: o });
+  assert.deepEqual(r.quality.map((x) => `${x.id} ${x.code} ${x.detail}`), ['B vagueTerm information, related']);
+});
+
+test('RDF/XML 온톨로지를 읽고, 이름이 번호뿐이면 라벨로 말한다', async () => {
+  const xml = `<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#" xmlns:owl="http://www.w3.org/2002/07/owl#" xml:base="${EX}">
+  <owl:Ontology rdf:about="${EX}"/>
+  <owl:Class rdf:about="${EX}X_0000001"><rdfs:label>software</rdfs:label></owl:Class>
+  <owl:Class rdf:about="${EX}X_0000002"><rdfs:label>licence</rdfs:label></owl:Class>
+  <owl:ObjectProperty rdf:about="${EX}X_0000010"><rdfs:label>has licence</rdfs:label><rdfs:domain rdf:resource="${EX}X_0000002"/><rdfs:range rdf:resource="${EX}X_0000002"/></owl:ObjectProperty>
+</rdf:RDF>`;
+  const text = await asTurtle(xml, 'x.owl');
+  assert.equal(await asTurtle('@prefix ex: <x> .'), '@prefix ex: <x> .'); // Turtle은 그대로
+  const o = loadOntology([{ name: 'x.owl', text }]);
+  assert.equal(o.terms.size, 3);
+  const r = analyze({ questions: [{ id: 'A', asks: [{ from: 'X_0000001', via: 'X_0000010', to: 'X_0000002' }] }, { id: 'B', asks: [{ from: 'X_0000002' }] }], queries: {}, ontology: o, lang: 'en' });
+  assert.deepEqual(r.problems.map((p) => p.detail), ['software (X_0000001) → has licence (X_0000010) → licence (X_0000002)']);
+  await assert.rejects(asTurtle('<?xml version="1.0"?><rdf:RDF', 'bad.owl'), /bad\.owl/);
+});
+
+test('질문 파일이 없으면 질의의 첫 주석에서, 글 파일이면 한 줄에 하나씩 질문을 읽는다', async () => {
+  const qs = questionsFromQueries({ 'cq_10.rq': '# Which animals eat plants?\n\nprefix : <x>\nselect * where { ?a :eats ?p } # not this', 'cq_2.rq': 'SELECT * WHERE { ?s ?p ?o } # trailing' });
+  assert.deepEqual(qs, [{ id: 'cq_2', question: '', file: 'cq_2.rq' }, { id: 'cq_10', question: 'Which animals eat plants?', file: 'cq_10.rq' }]);
+  assert.deepEqual(questionsFromText('# 질문\n1. 어떤 책이 있는가?\n- 누가 빌렸는가?\n\n[ ] 언제 반납하는가?').map((q) => `${q.id} ${q.question}`), ['Q1 어떤 책이 있는가?', 'Q2 누가 빌렸는가?', 'Q3 언제 반납하는가?']);
+  const p = await loadProject({ root, queries: 'queries', ontology: ['library.ttl'] });
+  assert.equal(p.questions.length, Object.keys(p.queries).length);
+  assert.equal(p.questions.find((q) => q.id === 'q2').question, '회원이 빌린 자료');
 });

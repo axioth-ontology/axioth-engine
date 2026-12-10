@@ -8,6 +8,6 @@
   "files": ["bin", "src"],
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test \"test/*.test.mjs\"" },
-  "dependencies": { "n3": "^1.26.0" },
+  "dependencies": { "n3": "^1.26.0", "rdfxml-streaming-parser": "^3.3.0" },
   "license": "MIT"
 }

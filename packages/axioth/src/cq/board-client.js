@@ -25,7 +25,15 @@ export function renderBoard(root, D, options) {
     }
     return el;
   }
-  var chips = function (names, cls) { return h('div', { class: 'terms' }, names.map(function (n) { return h('span', { class: 'term ' + (cls || '') }, n); })); };
+  // 용어 꼬리표의 줄. 이름이 번호뿐이면(OBO 계열 등) 라벨로 보여 주고, 같은 것은 한 번만, 많으면 앞의 것만 보인다.
+  var readable = function (n) { var t = termBy[n]; return t && t.label && /\d{4,}$/.test(n) ? t.label : n; };
+  var CHIP_LIMIT = 24;
+  var chips = function (names, cls) {
+    var seen = {}, uniq = names.filter(function (n) { if (seen[n]) return false; seen[n] = 1; return true; });
+    var shownNames = uniq.slice(0, CHIP_LIMIT);
+    return h('div', { class: 'terms' }, shownNames.map(function (n) { return h('span', { class: 'term ' + (cls || ''), title: n }, readable(n)); }),
+      uniq.length > CHIP_LIMIT ? h('span', { class: 'small muted' }, ' +' + (uniq.length - CHIP_LIMIT)) : null);
+  };
   var termBy = {};
   D.terms.forEach(function (t) { termBy[t.name] = t; });
   // 질문을 가리킬 때 쓰는 글: 질문 문장이 있으면 그것을, 없으면 짧은 제목을 쓴다.
@@ -70,9 +78,9 @@ export function renderBoard(root, D, options) {
     // 전제: 질문이 따라가는 길과, 그 길이 온톨로지에 있는지.
     if (q.asks && q.asks.length) body.append(h('div', { class: 'label' }, T.asks), h('ul', { class: 'asks' }, q.asks.map(function (a) {
       var gone = function (n) { return a.missing.indexOf(n) >= 0; };
-      var part = function (n) { return n ? h('span', { class: 'term' + (gone(n) ? ' missing' : '') }, n) : h('span', { class: 'muted' }, '?'); };
-      var note = a.missing.length ? T.askMissing + ': ' + a.missing.join(', ') : a.link ? T.askLink[a.link] : '';
-      return h('li', { class: a.missing.length || a.link === 'unlinked' ? 'bad' : a.link === 'unknown' ? 'weak' : 'ok' },
+      var part = function (n) { return n ? h('span', { class: 'term' + (gone(n) ? ' missing' : ''), title: n }, readable(n)) : h('span', { class: 'muted' }, '?'); };
+      var note = a.missing.length ? T.askMissing + ': ' + a.missing.join(', ') : a.external && a.external.length ? T.askExternal + ': ' + a.external.join(', ') : a.link ? T.askLink[a.link] : '';
+      return h('li', { class: a.missing.length || a.link === 'unlinked' ? 'bad' : a.link === 'linked' ? 'ok' : 'weak' },
         a.via ? [part(a.from), h('span', { class: 'arrow' }, '—'), part(a.via), h('span', { class: 'arrow' }, '→'), part(a.to)] : part(a.from),
         note ? h('span', { class: 'small muted' }, note) : null);
     })));
@@ -351,8 +359,9 @@ export function renderBoard(root, D, options) {
     if (none.length) out.append(chips(none.map(function (t) { return t.name; }), 'soft'));
     // 질문 없는 용어에 붙일 질문 (틀로 만든 초안)
     if (D.suggestions && D.suggestions.length) {
-      out.append(h('h2', null, T.suggestions + ' · ' + D.suggestions.length), h('p', { class: 'muted small' }, T.suggestionsNote));
+      out.append(h('h2', null, T.suggestions + ' · ' + (D.suggestionsTotal || D.suggestions.length)), h('p', { class: 'muted small' }, T.suggestionsNote));
       D.suggestions.forEach(function (s) { out.append(h('div', { class: 'problem' }, h('span', { class: 'term soft' }, s.suggestedFor), h('div', null, s.question))); });
+      if (D.suggestionsTotal > D.suggestions.length) out.append(h('p', { class: 'muted small' }, fill(T.suggestionsMore, { shown: D.suggestions.length, rest: D.suggestionsTotal - D.suggestions.length })));
     }
     // 사전 용어집: 많이 전제되는 용어부터
     var gloss = (D.glossary || []).filter(function (g) { return g.questions.length; });

@@ -28,18 +28,20 @@ function withAncestors(iri, parentsOf) {
  *   link: 속성이 두 클래스를 잇는가. linked 잇는다 / unlinked 그 속성의 연결은 아는데 이 두 클래스는 아니다 /
  *         unknown 그 속성이 무엇을 잇는지 어디에도 없다 / null 볼 수 없다(속성이나 클래스가 없거나, 한쪽만 적었다).
  */
-export function judge(asks, { defined, links, parentsOf }) {
+export function judge(asks, { defined, links, parentsOf, mine = () => true }) {
   return asks.map((a) => {
-    const missing = [a.from, a.via, a.to].filter((t) => t && !defined.has(t));
+    // 내 온톨로지의 것이 아닌 용어는 없다고 하지 않는다: 밖에서 가져다 쓰는 것으로 따로 적는다.
+    const external = [a.from, a.via, a.to].filter((t) => t && !defined.has(t) && !mine(t));
+    const missing = [a.from, a.via, a.to].filter((t) => t && !defined.has(t) && mine(t));
     let link = null;
-    if (a.via && defined.has(a.via) && (a.from || a.to) && !missing.length) {
+    if (a.via && defined.has(a.via) && (a.from || a.to) && !missing.length && !external.length) {
       const about = links.filter((l) => l.property === a.via);
       // 같은 계열이면 맞는 것으로 본다: 선언이 상위 클래스에 있거나(물려받는다), 하위 클래스에 있다(상위를 물으면 하위의 것이 답에 들어온다).
       const kin = (asked, declared) => withAncestors(asked, parentsOf).has(declared) || withAncestors(declared, parentsOf).has(asked);
       const fits = (l) => (!a.from || !l.from || kin(a.from, l.from)) && (!a.to || !l.to || kin(a.to, l.to));
       link = !about.length ? 'unknown' : about.some(fits) ? 'linked' : 'unlinked';
     }
-    return { ...a, missing, link };
+    return { ...a, missing, external, link };
   });
 }
 
@@ -93,6 +95,7 @@ const words = (text) => new Set(text.toLowerCase().replace(/[?？.,!"'()\[\]]/g,
  */
 export function lint(questions, names = new Set()) {
   const out = [];
+  const writesExpected = questions.some((q) => q.expected);
   const texts = questions.filter((q) => typeof q.question === 'string' && q.question.trim()).map((q) => ({ q, text: q.question.trim(), lang: langOf(q.question) }));
   for (const { q, text, lang } of texts) {
     if ([...text].length > LIMIT[lang]) out.push({ id: q.id, code: 'longQuestion', detail: String([...text].length) });
@@ -100,12 +103,13 @@ export function lint(questions, names = new Set()) {
     const vague = VAGUE[lang].filter((w) => !names.has(w) && (lang === 'ko' ? text.includes(w) : new RegExp(`\\b${w}\\b`, 'i').test(text)));
     if (vague.length) out.push({ id: q.id, code: 'vagueTerm', detail: vague.join(', ') });
     if (NOT_CHECKABLE[lang].test(text)) out.push({ id: q.id, code: 'notCheckable' });
-    if (q.status !== 'held' && q.implemented !== false && (q.file || q.shape) && !q.expected) out.push({ id: q.id, code: 'noExpected' });
+    // 기대 답은 그것을 적는 프로젝트에서만 본다 (하나도 적지 않았으면 그 프로젝트의 방식이 아니다).
+    if (writesExpected && q.status !== 'held' && q.implemented !== false && (q.file || q.shape) && !q.expected) out.push({ id: q.id, code: 'noExpected' });
   }
   // 낱말이 거의 겹치는 두 질문. 뒤에 나온 쪽에 표시한다.
   for (let i = 0; i < texts.length; i++) for (let j = 0; j < i; j++) {
     const a = words(texts[i].text), b = words(texts[j].text);
-    if (a.size < 3 || b.size < 3) continue;
+    if (a.size < 4 || b.size < 4) continue;
     const both = [...a].filter((w) => b.has(w)).length;
     if (both / (a.size + b.size - both) >= 0.8) { out.push({ id: texts[i].q.id, code: 'nearDuplicate', detail: texts[j].q.id }); break; }
   }
@@ -136,21 +140,25 @@ const ASK = {
  * @param {Set<string>} [opts.ignore] 질문을 붙이지 않기로 한 용어 이름
  * @param {Map<string, {name: string, labels: Record<string,string>}>} [opts.byIri]
  */
-export function suggest(terms, links, { lang = 'ko', ignore = new Set(), byIri = new Map() } = {}) {
-  const say = (iri) => { const t = byIri.get(iri); return t ? t.labels?.[lang] || t.labels?.[''] || t.name : localName(iri); };
+export function suggest(terms, links, { lang = 'ko', ignore = new Set(), byIri = new Map(), near = new Set() } = {}) {
+  // 라벨은 그 언어 것, 없으면 언어 표시가 없는 것, 영어, 아무 것, 이름 순으로 고른다 (이름이 번호뿐인 온톨로지가 있다).
+  const labelOf = (t) => t.labels?.[lang] || t.labels?.[''] || t.labels?.en || Object.values(t.labels || {})[0] || t.name;
+  const say = (iri) => { const t = byIri.get(iri); return t ? labelOf(t) : localName(iri); };
   const A = ASK[lang];
   const out = [];
   for (const t of terms) {
     if (!['none', 'data'].includes(t.coverage) || ignore.has(t.name) || t.kind === 'annotationProperty') continue;
-    const label = t.labels?.[lang] || t.labels?.[''] || t.name;
+    const label = labelOf(t);
     const id = `S-${t.name}`;
-    if (t.kind === 'class') { out.push({ id, question: A.class(label), asks: [{ from: t.name }], implemented: false, priority: 'could', suggestedFor: t.name }); continue; }
+    const isNear = near.has(t.iri);
+    if (t.kind === 'class') { out.push({ id, question: A.class(label), asks: [{ from: t.name }], implemented: false, priority: 'could', suggestedFor: t.name, ...(isNear && { near: true }) }); continue; }
     const l = links.find((x) => x.property === t.iri && x.from) || links.find((x) => x.property === t.iri);
     const from = l?.from ? localName(l.from) : undefined, to = l?.to ? localName(l.to) : undefined;
     const question = t.kind === 'datatypeProperty'
       ? (l?.from ? A.data(say(l.from), label) : A.dataLoose(label))
       : (l?.from && l?.to ? A.object(say(l.from), label, say(l.to)) : A.objectLoose(label));
-    out.push({ id, question, asks: [{ ...(from && { from }), via: t.name, ...(to && { to }) }], implemented: false, priority: 'could', suggestedFor: t.name });
+    out.push({ id, question, asks: [{ ...(from && { from }), via: t.name, ...(to && { to }) }], implemented: false, priority: 'could', suggestedFor: t.name, ...(isNear && { near: true }) });
   }
-  return out;
+  // 질문이 닿은 용어와 바로 이어진 것을 앞에 둔다.
+  return out.sort((a, b) => (b.near ? 1 : 0) - (a.near ? 1 : 0));
 }
