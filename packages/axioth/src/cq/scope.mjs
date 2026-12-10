@@ -84,6 +84,9 @@ const VAGUE = {
 };
 const NOT_CHECKABLE = { ko: /(왜\s|어떻게\s*해야|해야\s*하는가|좋은가|바람직)/, en: /\b(why|should|how\s+(should|can\s+we|do\s+we))\b/i };
 const TWO = { ko: /(는가|인가|는지|인지|나요|습니까)[^?？]*(그리고|또한|및)\s[^?？]*(는가|인가|는지|인지|나요|습니까)/, en: /\?.*\?|\b(and|or)\s+(what|which|who|how|when|where|does|do|is|are)\b/i };
+// 한국어: 서로 다른 물음말 둘이 이음말(…이고, …이며, 그리고)로 이어지면 둘을 묻는 것으로 본다. "누가 언제 빌렸는가"처럼 이음말이 없으면 하나다.
+const ASKING_KO = ['누구', '누가', '무엇', '뭐', '언제', '어디', '어느', '어떤', '몇', '얼마', '어떻게'];
+const twoAskedKo = (text) => { const m = /(이고|이며|하고|하며|그리고|또한)[,\s]/.exec(text); if (!m) return false; const has = (part) => ASKING_KO.filter((w) => part.includes(w)); const before = has(text.slice(0, m.index)), after = has(text.slice(m.index)); return before.length > 0 && after.some((w) => !before.includes(w)); };
 const langOf = (text) => (/[가-힣]/.test(text) ? 'ko' : 'en');
 const words = (text) => new Set(text.toLowerCase().replace(/[?？.,!"'()\[\]]/g, ' ').split(/\s+/).filter((w) => w.length > 1));
 
@@ -99,7 +102,7 @@ export function lint(questions, names = new Set()) {
   const texts = questions.filter((q) => typeof q.question === 'string' && q.question.trim()).map((q) => ({ q, text: q.question.trim(), lang: langOf(q.question) }));
   for (const { q, text, lang } of texts) {
     if ([...text].length > LIMIT[lang]) out.push({ id: q.id, code: 'longQuestion', detail: String([...text].length) });
-    if ((text.match(/[?？]/g) || []).length > 1 || TWO[lang].test(text)) out.push({ id: q.id, code: 'twoQuestions' });
+    if ((text.match(/[?？]/g) || []).length > 1 || TWO[lang].test(text) || (lang === 'ko' && twoAskedKo(text))) out.push({ id: q.id, code: 'twoQuestions' });
     const vague = VAGUE[lang].filter((w) => !names.has(w) && (lang === 'ko' ? text.includes(w) : new RegExp(`\\b${w}\\b`, 'i').test(text)));
     if (vague.length) out.push({ id: q.id, code: 'vagueTerm', detail: vague.join(', ') });
     if (NOT_CHECKABLE[lang].test(text)) out.push({ id: q.id, code: 'notCheckable' });

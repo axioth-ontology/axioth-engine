@@ -314,6 +314,8 @@ test('품질: 긴 질문, 둘을 묻는 질문, 넓은 말, 확인할 수 없는
   const codes = (qs, names) => lint(qs, names).map((x) => `${x.id} ${x.code}${x.detail ? ' ' + x.detail : ''}`);
   assert.deepEqual(codes([{ id: 'A', question: '이 회원은 어떤 자료를 빌렸는가?' }]), []);
   assert.deepEqual(codes([{ id: 'A', question: '이 회원이 빌린 자료는 무엇인가, 그리고 그 자료는 어느 서가에 있는가?' }]), ['A twoQuestions']);
+  assert.deepEqual(codes([{ id: 'A', question: '이 자료를 예약한 회원은 누구이고, 그리고 예약은 언제 만료되는가?' }]), ['A twoQuestions']);
+  assert.deepEqual(codes([{ id: 'A', question: '누가 언제 이 자료를 빌렸는가?' }, { id: 'B', question: '어떤 회원이 어떤 자료를 빌리고 반납했는가?' }]), []);
   assert.deepEqual(codes([{ id: 'A', question: '회원과 관련된 정보는 무엇인가?' }]), ['A vagueTerm 정보, 관련']);
   assert.deepEqual(codes([{ id: 'A', question: '회원과 관련된 정보는 무엇인가?' }], new Set(['정보'])), ['A vagueTerm 관련']);
   assert.deepEqual(codes([{ id: 'A', question: '왜 연체가 늘어나는가?' }]), ['A notCheckable']);

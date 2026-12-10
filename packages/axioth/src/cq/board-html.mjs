@@ -9,7 +9,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
  * 보드가 그릴 데이터. 분석 결과에서 화면에 필요한 것만 추리고 문구를 붙인다.
  * @param {ReturnType<import('./analyze.mjs').analyze>} result
  * scope: 설정에 적은 범위 문서의 글 { purpose, scope, users }.
- * @param {{title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, generatedAt?: string}} options
+ * @param {{title?: string, lang?: string, queries?: Record<string,string>, areas?: string[], changes?: object, publicMatches?: object, scope?: {purpose?: string, scope?: string, users?: string | string[]}, generatedAt?: string}} options
  *   areas: 지도에서 영역을 놓을 순서. changes: compare()의 결과. publicMatches: publicMatches()의 결과
  */
 export function boardData(result, { title, lang = 'ko', queries = {}, areas = [], changes, publicMatches, scope, generatedAt = new Date().toISOString().slice(0, 10) }) {
