@@ -408,6 +408,7 @@ export function renderBoard(root, D, options) {
     // replaceChildren은 null을 "null"이라는 글자로 넣는다. 없는 것은 걸러서 넘긴다.
     app.replaceChildren.apply(app, [header(),
       h('nav', { role: 'tablist' }, tabs.map(function (t) { return h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === t[0]), onclick: function () { state.tab = t[0]; render(); } }, t[1], t[2] != null ? h('span', { class: 'count' }, t[2]) : null); })),
+      T.tabHint && T.tabHint[state.tab] ? h('p', { class: 'tab-hint' }, T.tabHint[state.tab]) : null,
       h('main', { role: 'tabpanel' }, panel),
       options.embed ? null : h('footer', null, h('a', { href: 'https://www.axioth.com' }, T.madeWith))].filter(Boolean));
     save();

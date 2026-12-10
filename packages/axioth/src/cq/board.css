@@ -180,3 +180,6 @@
 .axb .scope-doc { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margin: 0 0 8px; }
 .axb .scope-doc dt { color: var(--fg-2); font-size: 13px; }
 .axb .scope-doc dd { margin: 0; }
+
+/* 지금 탭이 답하는 물음 한 줄 */
+.axb .tab-hint { margin: 14px 0 0; color: var(--fg-2); font-size: 13px; }
