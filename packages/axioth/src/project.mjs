@@ -6,8 +6,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
 import { readJson } from './config.mjs';
 
-/** 로컬 프로그램의 설정 항목: 기준 IRI, DB 연결의 이름, 지난 적재본을 몇 개 남길지. */
-export const SETTINGS = ['base', 'db', 'keep'];
+/** 로컬 프로그램의 설정 항목: 기준 IRI, DB 연결의 이름, 지난 적재본을 몇 개 남길지, 추론(프로필, 규칙 스위치, 제외할 용어, 파생 상한). */
+export const SETTINGS = ['base', 'db', 'keep', 'inference'];
 
 export async function findRoot(from = process.cwd()) {
   for (let dir = resolve(from); ; dir = dirname(dir)) {
@@ -18,7 +18,7 @@ export async function findRoot(from = process.cwd()) {
 
 const settingsFile = (root) => join(root, '.axioth', 'project.json');
 
-/** @returns {Promise<{ base?: string, db?: string, keep?: number, dir?: string }>} dir: Workspace에 연결한 폴더(있으면) */
+/** @returns {Promise<{ base?: string, db?: string, keep?: number, inference?: object, dir?: string }>} dir: Workspace에 연결한 폴더(있으면) */
 export async function readSettings(root) {
   const all = (await readJson(settingsFile(root))) ?? {};
   const out = Object.fromEntries(SETTINGS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));

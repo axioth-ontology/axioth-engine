@@ -1,0 +1,75 @@
+// 데이터베이스 없이 적재본을 만드는 도우미: Turtle로 적은 자료와 모델 파일로, axioth load가 만드는 것과 같은 꼴의 적재본을 만든다.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Parser } from 'n3';
+import { inferenceSettings } from '@axioth/core/inference';
+import { quadLine } from '@axioth/core/r2rml-values';
+import { modelPartsOf, modelQuads, runInference } from '../../src/inference.mjs';
+import { FORMAT, candidate, filesOf, newId, setCurrent, storeDir } from '../../src/loads.mjs';
+import { dataGraph, modelGraph, openStore } from '../../src/store/graph-store.mjs';
+
+export const PREFIXES = '@prefix : <http://e/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
+
+/** 빈 프로젝트 폴더와 자료 폴더. AXIOTH_DATA_DIR을 이 테스트 동안 그리로 돌린다. */
+export function sandbox(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'axioth-infer-'));
+  const before = process.env.AXIOTH_DATA_DIR;
+  process.env.AXIOTH_DATA_DIR = join(dir, 'data');
+  mkdirSync(join(dir, 'project', '.axioth'), { recursive: true });
+  t.after(() => {
+    if (before === undefined) delete process.env.AXIOTH_DATA_DIR; else process.env.AXIOTH_DATA_DIR = before;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, project: join(dir, 'project'), env: { PATH: process.env.PATH, HOME: dir, AXIOTH_DATA_DIR: join(dir, 'data'), AXIOTH_CONFIG_DIR: join(dir, 'cfg') } };
+}
+
+const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
+/** Turtle 자료를 그 적재본의 그래프에 든 N-Quads로(빈 노드 이름에는 적재본 ID를 붙인다: load와 같다). */
+export function dataQuads(turtle, id) {
+  const scope = id.replace(/[^A-Za-z0-9]/g, '') + '_';
+  const term = (t) => (t.termType === 'NamedNode' ? { type: 'iri', value: t.value } : t.termType === 'BlankNode' ? { type: 'blank', value: scope + t.value.replace(/[^A-Za-z0-9]/g, '_') }
+    : { type: 'literal', value: t.value, language: t.language || null, datatype: t.language || t.datatype.value === XSD_STRING ? null : t.datatype.value });
+  const g = { type: 'iri', value: dataGraph(id) };
+  return new Parser().parse(PREFIXES + turtle).map((q) => quadLine({ s: term(q.subject), p: term(q.predicate), o: term(q.object), g })).join('');
+}
+
+/**
+ * 적재본 하나를 만들고 지금 쓰는 것으로 올린다.
+ * @param {string} project 프로젝트 폴더
+ * @param {{ data: string, model?: string | { path: string, kind: string, text: string }[], inference?: object, profile?: string, limits?: object, sample?: boolean, current?: boolean }} input
+ *   data: Turtle(PREFIXES가 앞에 붙는다). model: Turtle 하나이거나 모델 파일들.
+ * @returns {Promise<{ dir: string, id: string, manifest: object, files: object }>}
+ */
+export async function makeLoad(project, { data, model = [], inference, profile, limits, sample = false, current = true }) {
+  const dir = await storeDir(project);
+  const id = newId(new Date(), null);
+  const made = await candidate(dir, id);
+  writeFileSync(made.data, dataQuads(data, id));
+  const found = typeof model === 'string' ? [{ path: 'ontology/model.ttl', kind: 'ontology', text: PREFIXES + model }] : model;
+  const { files, hash } = modelPartsOf(found);
+  const warnings = [];
+  const graph = modelGraph(hash.slice(0, 16));
+  const part = await modelQuads(files.filter((f) => f.kind !== 'rules'), graph, warnings);
+  if (part.triples) writeFileSync(made.model, part.text);
+  const store = await openStore();
+  let distinct, inferred;
+  try {
+    await store.put(id, { data: made.data, ...(part.triples ? { model: made.model } : {}) });
+    distinct = await store.count(id, dataGraph(id));
+    inferred = await runInference(store, id, { files, settings: inferenceSettings(inference, profile), graphs: { data: dataGraph(id), model: part.triples ? graph : null }, source: distinct, out: made, sample, limits });
+  } finally {
+    await store.close();
+  }
+  const manifest = {
+    format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), graph: dataGraph(id), maps: [], ...(sample ? { limitRows: 1 } : {}),
+    model: { hash: 'sha256:' + hash, graph: part.triples ? graph : null, files: [], triples: part.triples }, triples: { emitted: distinct, distinct, derived: inferred.inference.derived },
+    inference: inferred.inference, warnings: [...warnings, ...inferred.warnings],
+  };
+  await made.commit(manifest);
+  if (current) await setCurrent(dir, id, { allowPartial: true });
+  return { dir, id, manifest, files: filesOf(dir, id, manifest) };
+}
+
+/** 파일에 든 사실을 "주어 술어 목적어" 글의 정렬된 목록으로(그래프는 뗀다). */
+export const triplesOf = (nquads) => nquads.split('\n').filter(Boolean).map((l) => l.replace(/ <urn:axioth:[^>]+> \.$/, ' .')).sort();

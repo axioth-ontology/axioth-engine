@@ -6,6 +6,8 @@
 //     loads/<id>/manifest.json     무엇으로, 언제, 얼마나 만들었는지
 //     loads/<id>/data.nq           원본 사실. 모든 쿼드가 그래프 urn:axioth:load:<id>:data에 있다
 //     loads/<id>/model.nq          모델(온톨로지) 사실. 그래프 urn:axioth:model:<모델 해시>
+//     loads/<id>/derived.nq        추론으로 얻은 사실. 그래프 urn:axioth:load:<id>:derived
+//     loads/<id>/rules.json        그 파생을 만든 규칙들(설명에 쓴다)
 //     loads/.tmp-<id>/             만들고 있는 적재본. 다 만들어 확인한 뒤에야 loads/<id>로 이름이 바뀐다
 //
 // 자료 폴더는 프로젝트 폴더 밖이다($AXIOTH_DATA_DIR, 없으면 $XDG_DATA_HOME/axioth, 없으면 ~/.local/share/axioth):
@@ -56,7 +58,18 @@ export function checkId(id) {
 }
 
 export const loadDir = (dir, id) => join(dir, 'loads', id);
-export const filesOf = (dir, id, manifest) => ({ data: join(loadDir(dir, id), 'data.nq'), ...(manifest?.model?.triples ? { model: join(loadDir(dir, id), 'model.nq') } : {}) });
+export const filesOf = (dir, id, manifest) => ({
+  data: join(loadDir(dir, id), 'data.nq'),
+  ...(manifest?.model?.triples ? { model: join(loadDir(dir, id), 'model.nq') } : {}),
+  ...(manifest?.inference?.derived ? { derived: join(loadDir(dir, id), 'derived.nq') } : {}),
+});
+/** 적재본의 그래프들: 원본과 모델(asserted), 파생(derived). 없는 것은 뺀다. */
+export const graphsOf = (manifest) => ({
+  asserted: [manifest.graph, manifest.model?.graph].filter(Boolean),
+  derived: manifest.inference?.graph ?? null,
+});
+/** 추론이 상한에 걸려 일부만 된 적재본인가. 그런 적재본은 따로 허락해야 지금 쓰는 것이 된다. */
+export const isPartial = (manifest) => Boolean(manifest.inference?.capped);
 
 /** 다 만들어진 적재본들의 manifest. 오래된 것부터. */
 export async function listLoads(dir) {
@@ -75,8 +88,9 @@ export async function readManifest(dir, id) {
 export const readCurrent = (dir) => readJson(join(dir, 'current.json'));
 
 /** 포인터를 바꾼다. 옆에 쓴 뒤 이름을 바꾸므로, 읽는 쪽은 옛 것이나 새 것 가운데 하나만 본다. */
-export async function setCurrent(dir, id) {
-  await readManifest(dir, id);
+export async function setCurrent(dir, id, { allowPartial = false } = {}) {
+  const manifest = await readManifest(dir, id);
+  if (isPartial(manifest) && !allowPartial) throw new Error(`${id}는 추론이 상한에 걸려 일부만 된 적재본입니다. 그래도 쓰려면 --allow-partial을 주세요.`);
   const before = await readCurrent(dir);
   if (before?.id === id) return before;
   const next = { id, previous: before?.id ?? null, switchedAt: new Date().toISOString() };
@@ -92,7 +106,7 @@ export async function rollback(dir) {
   if (!now) throw new Error('적재본이 없습니다.');
   if (!now.previous) throw new Error('되돌릴 이전 적재본이 없습니다.');
   await readManifest(dir, now.previous).catch(() => { throw new Error(`이전 적재본 ${now.previous}는 지워졌습니다. \`axioth loads use <id>\`로 고르세요.`); });
-  return setCurrent(dir, now.previous);
+  return setCurrent(dir, now.previous, { allowPartial: true });
 }
 
 /** 적재본을 지운다. 지금 쓰는 것은 지우지 않는다. */
@@ -153,7 +167,7 @@ export async function candidate(dir, id) {
   const tmp = join(dir, 'loads', '.tmp-' + id);
   await mkdir(tmp, { recursive: true });
   return {
-    dir: tmp, data: join(tmp, 'data.nq'), model: join(tmp, 'model.nq'),
+    dir: tmp, data: join(tmp, 'data.nq'), model: join(tmp, 'model.nq'), derived: join(tmp, 'derived.nq'), rules: join(tmp, 'rules.json'),
     async commit(manifest) {
       await writeFile(join(tmp, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
       await rename(tmp, loadDir(dir, id));
