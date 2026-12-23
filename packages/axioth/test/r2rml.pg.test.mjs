@@ -14,7 +14,9 @@ import { planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { naturalLexical } from '@axioth/core/r2rml-values';
 import { openReadOnly } from '../src/db/session.mjs';
 import { runPlan } from '../src/r2rml/execute.mjs';
-import { ADMIN_URL, admin, dataset, skip, sql, tempDatabase } from './helpers/pg.mjs';
+import { ADMIN_URL, admin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
+
+mustNotSkip(test);
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
@@ -126,8 +128,10 @@ test('mistakes in the mapping are found before any row is written', { skip }, as
     ['<#B> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "http://example.com/book/{nope}" ] .', /B: column t\.nope does not exist/],
     ['<#B> rr:logicalTable [ rr:tableName "missing" ] ; rr:subjectMap [ rr:template "http://example.com/book/{id}" ] .', /B: relation "missing" does not exist/],
     ['<#B> rr:logicalTable [ rr:sqlQuery "SELECT id FROM book WHERE" ] ; rr:subjectMap [ rr:template "http://example.com/book/{id}" ] .', /B: syntax error/],
-    // 같은 이름의 열이 둘인 질의는 R2RML에서 쓸 수 없다. 그 열을 가리키면 데이터베이스가 가려내지 못한다.
-    ['<#B> rr:logicalTable [ rr:sqlQuery "SELECT id, tenant AS id FROM book" ] ; rr:subjectMap [ rr:template "http://example.com/book/{id}" ] .', /B: column reference "id" is ambiguous/],
+    // 같은 이름의 열이 둘인 질의는 R2RML에서 쓸 수 없다(권고안 5.2절). 그 열을 가리키든 가리키지 않든 마찬가지다.
+    ['<#B> rr:logicalTable [ rr:sqlQuery "SELECT id, tenant AS id FROM book" ] ; rr:subjectMap [ rr:template "http://example.com/book/{id}" ] .', /B: rr:sqlQuery의 결과에 같은 이름의 열이 있습니다: id/],
+    ['<#B> rr:logicalTable [ rr:sqlQuery "SELECT title, id, tenant AS id, 1 AS title FROM book" ] ; rr:subjectMap [ rr:template "http://example.com/book/{author_id}" ] .', /B: rr:sqlQuery의 결과에 같은 이름의 열이 있습니다: id, title/],
+    ['<#C> rr:logicalTable [ rr:tableName "author" ] ; rr:subjectMap [ rr:template "http://example.com/a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:parentTriplesMap <#P> ; rr:joinCondition [ rr:child "id" ; rr:parent "x" ] ] ] . <#P> rr:logicalTable [ rr:sqlQuery "SELECT id AS x, tenant AS x FROM author" ] ; rr:subject ex:s .', /같은 이름의 열이 있습니다: x/],
     // 큰따옴표 없는 이름은 PostgreSQL이 소문자로 읽는다.
     ['<#B> rr:logicalTable [ rr:tableName "BOOK" ] ; rr:subjectMap [ rr:template "http://example.com/book/{\\"ID\\"}" ] .', /B: column t\.ID does not exist/],
   ];
@@ -150,6 +154,76 @@ test('rr:sqlQuery cannot change anything: writing statements are refused by the 
     const column = query.startsWith('VALUES') ? 'column1' : 'id';
     assert.ok((await execute(`<#Q> rr:logicalTable [ rr:sqlQuery """${query}""" ] ; rr:subjectMap [ rr:template "http://example.com/q/{${column}}" ; rr:class ex:Q ] .`)).counts[0].quads > 0, query);
   }
+});
+
+test('the SQL in a mapping runs as written: what it can reach is decided by the role, and the limits are put back before every statement', { skip }, async () => {
+  // 매핑의 rr:sqlQuery는 읽는 문장이어야 하지만, 그 안에서 부르는 함수가 하는 일은 검사하지 않는다.
+  // 아래는 그 길 셋을, 슈퍼유저와 SELECT만 가진 역할에서 돌려 본 결과다.
+  const reader = 'axioth_r2rml_reader_' + db.name.slice(-6);
+  const secret = 'r' + db.name.slice(-10);
+  await sql(`CREATE ROLE ${reader} LOGIN PASSWORD '${secret}'; GRANT CONNECT ON DATABASE ${db.name} TO ${reader};`);
+  await sql(`CREATE EXTENSION IF NOT EXISTS dblink; CREATE TABLE written (id integer); GRANT USAGE ON SCHEMA public TO ${reader}; GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${reader};
+    ALTER ROLE ${reader} SET default_transaction_read_only = on;`, db.name);
+  const asReader = { ...db.conn, user: reader, password: secret };
+  const map = (name, query) => `<#${name}> rr:logicalTable [ rr:sqlQuery """${query}""" ] ; rr:subjectMap [ rr:template "http://example.com/x/{a}" ; rr:class ex:X ] .\n`;
+  const run = async (ttl, conn, timeouts) => {
+    const steps = planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), { base: BASE });
+    const session = await openReadOnly(conn, { timeouts });
+    try { let out = ''; await runPlan(session, steps, (t) => { out += t; }); return out; } finally { await session.close(); }
+  };
+  try {
+    for (const conn of [db.conn, asReader]) {
+      const who = conn.user === reader ? 'SELECT만 가진 역할' : '슈퍼유저';
+      // A. 시간 제한을 푸는 set_config: 어느 역할이든 부를 수 있다. 하지만 다음 문장 앞에서 제한을 다시 걸므로 풀린 채로 가지 않는다.
+      const started = Date.now();
+      await assert.rejects(run(map('A1', "SELECT set_config('statement_timeout', '0', false) AS a") + map('A2', "SELECT pg_sleep(8)::text AS a"), conn, { statement: 1 }), (e) => e.code === '57014', who);
+      assert.ok(Date.now() - started < 5000, who);
+      // 같은 맵 안에서 행마다 푸는 경우도: 다음 묶음(FETCH) 앞에서 다시 걸린다.
+      await assert.rejects(run(map('A3', "SELECT set_config('statement_timeout', '0', false) AS a, pg_sleep(CASE WHEN n > 3 THEN 8 ELSE 0 END) FROM generate_series(1, 6) AS n"), conn, { statement: 1 }), (e) => e.code === '57014', who);
+      // 세션의 읽기 전용 기본값을 풀어도 진행 중인 트랜잭션은 읽기 전용이다.
+      assert.match(await run(map('A4', "SELECT set_config('default_transaction_read_only', 'off', false) || current_setting('transaction_read_only') AS a"), conn), /x\/offon>/, who);
+    }
+
+    // B. dblink로 세션 밖에 새 연결을 열어 쓰기.
+    const viaDblink = (user, password) => map('B', `SELECT * FROM dblink('host=127.0.0.1 port=5432 dbname=${db.name} user=${user}${password ? ' password=' + password : ''}', 'INSERT INTO written VALUES (42) RETURNING id') AS r(a int)`);
+    //   슈퍼유저: 된다. 읽기 전용 트랜잭션 밖의 새 연결이라 막을 길이 없다. 그래서 믿을 수 없는 매핑을 이런 역할로 돌리면 안 된다.
+    assert.match(await run(viaDblink(admin.user, admin.password), db.conn), /x\/42>/);
+    assert.equal((await sql('SELECT count(*)::int AS n FROM written', db.name)).rows[0].n, 1);
+    //   SELECT만 가진 역할: dblink가 연결을 열어 주지 않는다(2F003). 슈퍼유저가 아니면 서버가 비밀번호를 실제로 확인하는 연결만 열 수 있고,
+    //   열린다 해도 이 역할에는 쓸 권한이 없다.
+    await assert.rejects(run(viaDblink(admin.user, ''), asReader), (e) => e.code === '2F003');
+    await assert.rejects(run(viaDblink(reader, secret), asReader), (e) => e.code === '2F003' || /read-only|permission denied/.test(e.message));
+    assert.equal((await sql('SELECT count(*)::int AS n FROM written', db.name)).rows[0].n, 1);
+
+    // C. 서버의 파일 읽기: 슈퍼유저는 되고, 일반 역할은 권한이 없다(42501).
+    assert.match(await run(map('C', "SELECT length(pg_read_file('PG_VERSION'))::text AS a"), db.conn), /x\/\d+>/);
+    await assert.rejects(run(map('C', "SELECT length(pg_read_file('PG_VERSION'))::text AS a"), asReader), (e) => e.code === '42501');
+  } finally {
+    await sql(`DROP TABLE written; REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ${reader}; REVOKE ALL ON SCHEMA public FROM ${reader};`, db.name);
+    await sql(`REVOKE ALL ON DATABASE ${db.name} FROM ${reader}; DROP ROLE ${reader};`);
+  }
+});
+
+test('a date or time that XSD cannot write is a data error, not a wrong literal', { skip }, async () => {
+  const one = (expr) => execute(`<#D> rr:logicalTable [ rr:sqlQuery "SELECT 1 AS id, ${expr} AS v" ] ; rr:subjectMap [ rr:template "http://example.com/d/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:v ; rr:objectMap [ rr:column "v" ] ] .`);
+  for (const expr of ["date 'infinity'", "date '-infinity'", "date '0044-03-15 BC'", "timestamp 'infinity'", "timestamptz 'infinity'", "timestamp '0044-03-15 12:00:00 BC'", "numeric 'NaN'"]) {
+    await assert.rejects(one(expr), (e) => e.name === 'R2rmlDataError' && /D, 1번째 행: .*로 적을 수 없는 값입니다/.test(e.message), expr);
+  }
+  // 적을 수 있는 가장자리 값은 그대로 나온다.
+  assert.match((await one("date '0001-01-01'")).text, /"0001-01-01"\^\^<[^>]+#date>/);
+  assert.match((await one("timestamptz '9999-12-31 23:59:59.999999+00'")).text, /"9999-12-31T23:59:59\.999999Z"\^\^<[^>]+#dateTime>/);
+  assert.match((await one("float8 'Infinity'")).text, /"INF"\^\^<[^>]+#double>/);
+});
+
+test('graph maps that give no graph for a row give no triple; a query may end in a semicolon and a comment', { skip }, async () => {
+  // book 12는 저자가 없다: 그래프 맵이 NULL이므로 그 책의 사실은 어느 그래프에도 들어가지 않는다.
+  const { text } = await execute(`<#B> rr:logicalTable [ rr:sqlQuery "SELECT id, title, 'http://example.com/by/' || author_id AS g FROM book WHERE id IN (10, 12); -- 두 권만" ] ;
+    rr:subjectMap [ rr:template "http://example.com/book/{id}" ; rr:class ex:Book ; rr:graphMap [ rr:column "g" ; rr:termType rr:IRI ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:title ; rr:objectMap [ rr:column "title" ] ] .`);
+  assert.equal(text, [
+    '<http://example.com/book/10> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/ns#Book> <http://example.com/by/1> .',
+    '<http://example.com/book/10> <http://example.com/ns#title> "One" <http://example.com/by/1> .',
+  ].join('\n') + '\n');
 });
 
 test('a value that cannot become an IRI stops the run and says which row', { skip }, async () => {
@@ -190,6 +264,11 @@ test('axioth r2rml writes N-Quads to the screen or to a file, runs chosen maps, 
   assert.match(failed.stderr, /^axioth: Author, 3번째 행: IRI로 쓸 수 없는 값입니다/);
   assert.deepEqual(readdirSync(work).filter((f) => f.startsWith('broken')), []);
   assert.equal(existsSync(join(work, 'out.nq')), true);
+
+  // 없는 폴더로 내라고 하면 접속하기 전에 읽을 수 있는 말로 알린다.
+  const nowhere = await axioth(['books.ttl', '--base', 'https://example.org/data/', '--out', join(work, 'no-such-folder', 'x.nq')]);
+  assert.equal(nowhere.status, 1);
+  assert.match(nowhere.stderr, /^axioth: --out: 폴더가 없습니다: .*no-such-folder\n$/);
 
   // --plan은 데이터베이스 없이 SQL만 보인다.
   const plan = await new Promise((done) => execFile(process.execPath, [bin, 'r2rml', 'books.ttl', '--base', 'https://example.org/data/', '--plan'], { cwd: work, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: join(work, 'none') } }, (e, stdout) => done(stdout)));

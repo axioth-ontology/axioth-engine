@@ -11,6 +11,17 @@ export const skip = ADMIN_URL ? false : 'AXIOTH_TEST_PG_URL이 없어 건너뜁�
 /** CI에서는 조용히 건너뛰면 안 된다. */
 export const required = Boolean(process.env.AXIOTH_TEST_PG_REQUIRED);
 
+/**
+ * PostgreSQL이 필요한 테스트 파일마다 맨 위에서 부른다: AXIOTH_TEST_PG_REQUIRED인데 주소가 없으면 그 파일이 실패한다.
+ * 파일 하나만 따로 돌려도 조용히 건너뛰지 않는다.
+ * @param {typeof import('node:test').test} test
+ */
+export function mustNotSkip(test) {
+  test('the PostgreSQL tests are not skipped where they are required', () => {
+    if (required && !ADMIN_URL) throw new Error('AXIOTH_TEST_PG_REQUIRED인데 AXIOTH_TEST_PG_URL이 없습니다');
+  });
+}
+
 /** 관리자 권한으로 SQL을 실행한다(읽기 전용 세션을 거치지 않는다). */
 export async function sql(text, database = admin.database) {
   const client = new pg.Client({ host: admin.host, port: admin.port, user: admin.user, password: admin.password, database });

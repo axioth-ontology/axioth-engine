@@ -31,32 +31,43 @@ const SQL_VERSIONS = new Set([RR + 'SQL2008', RR + 'PostgreSQL']);
 
 /**
  * rr:sqlQuery로 받을 수 있는 문장인가 살피고, 하위 질의로 쓸 수 있게 다듬는다.
- * 읽는 문장(SELECT, WITH, VALUES, TABLE) 하나만 받는다. 끝의 세미콜론 하나는 뗀다.
+ * 읽는 문장(SELECT, WITH, VALUES, TABLE) 하나만 받는다. 끝의 세미콜론 하나는 뗀다(그 뒤에 주석이 있어도).
+ * 이 검사는 실수를 일찍 알려 주려는 것이지 방어선이 아니다: 매핑의 SQL은 그대로 실행된다. 함수 호출로 할 수 있는 일은
+ * 데이터베이스의 권한이 막아야 한다(SELECT만 가진 역할).
  */
 export function checkQuery(sql, where = 'rr:sqlQuery') {
-  // 주석과 글자 값 안의 세미콜론을 가려내려고 한 번 훑는다.
+  // 주석과 글자 값을 가려 낸 글(bare)을 만들면서, 그 밖에 놓인 세미콜론의 자리를 적어 둔다.
   let bare = '', i = 0;
+  const semicolons = [];
   while (i < sql.length) {
     const c = sql[i], n = sql[i + 1];
     if (c === '-' && n === '-') { while (i < sql.length && sql[i] !== '\n') i++; continue; }
     if (c === '/' && n === '*') { const end = sql.indexOf('*/', i + 2); if (end < 0) throw new R2rmlError(`${where}: 주석이 닫히지 않았습니다.`); bare += ' '; i = end + 2; continue; }
     if (c === "'" || c === '"') {
+      // E'…' 꼴의 글자 값에서는 역슬래시가 다음 글자를 살린다(\').
+      const escapes = c === "'" && /[eE]/.test(sql[i - 1] ?? '') && !/[\w$]/.test(sql[i - 2] ?? '');
       let j = i + 1;
-      for (; j < sql.length; j++) { if (sql[j] === c) { if (sql[j + 1] === c) j++; else break; } }
+      for (; j < sql.length; j++) {
+        if (escapes && sql[j] === '\\') { j++; continue; }
+        if (sql[j] === c) { if (sql[j + 1] === c) j++; else break; }
+      }
       if (j >= sql.length) throw new R2rmlError(`${where}: 따옴표가 닫히지 않았습니다.`);
       bare += c + 'x' + c;
       i = j + 1;
       continue;
     }
     if (c === '$' && /^\$[A-Za-z_]*\$/.test(sql.slice(i))) throw new R2rmlError(`${where}: 달러 따옴표($$)는 받지 않습니다.`);
+    if (c === ';') semicolons.push({ at: i, bare: bare.length });
     bare += c;
     i++;
   }
-  const trimmed = bare.trim().replace(/;\s*$/, '');
-  if (trimmed.includes(';')) throw new R2rmlError(`${where}: 문장은 하나만 적습니다.`);
-  if (!/^\(*\s*(select|with|values|table)\b/i.test(trimmed)) throw new R2rmlError(`${where}: SELECT, WITH, VALUES, TABLE로 시작하는 읽기 문장만 받습니다.`);
-  // 주석은 그대로 두되 줄 주석이 닫는 괄호를 삼키지 않게 줄을 바꿔 감싼다(쓰는 쪽에서).
-  return sql.replace(/;\s*$/, '').trim();
+  // 세미콜론은 맨 끝에 하나만 올 수 있다(뒤에는 공백과 주석뿐).
+  const last = semicolons.at(-1);
+  if (semicolons.length > 1 || (last && bare.slice(last.bare + 1).trim())) throw new R2rmlError(`${where}: 문장은 하나만 적습니다.`);
+  const statement = last ? bare.slice(0, last.bare) : bare;
+  if (!/^\s*\(*\s*(select|with|values|table)\b/i.test(statement)) throw new R2rmlError(`${where}: SELECT, WITH, VALUES, TABLE로 시작하는 읽기 문장만 받습니다.`);
+  // 원문에서 그 세미콜론 한 글자만 뺀다. 주석은 그대로 둔다(쓰는 쪽에서 줄을 바꿔 감싸므로 줄 주석이 닫는 괄호를 삼키지 않는다).
+  return (last ? sql.slice(0, last.at) + sql.slice(last.at + 1) : sql).trim();
 }
 
 /** 틀 문자열을 조각으로: 글자 조각과 { 열 }. \\, \{, \}는 그 글자다. */
@@ -230,7 +241,8 @@ const DEFAULT_GRAPH = RR + 'defaultGraph';
  * 실행 계획. TriplesMap마다 질의 하나, 조인 조건이 있는 참조 목적어 맵마다 질의 하나가 나온다.
  * @param {ReturnType<typeof readR2rml>} mapping
  * @param {{ base: string, only?: string[] }} options base: 상대 IRI 앞에 붙일 기준 IRI. only: 실행할 TriplesMap의 이름이나 IRI.
- * @returns {{ map: string, sql: string, columns: string[], quads: (row: (string | null)[], kinds: string[]) => { s: object, p: object, o: object, g: object | null }[] }[]}
+ * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[]) => { s: object, p: object, o: object, g: object | null }[] }[]}
+ *   views: 이 단계가 읽는 R2RML 뷰(rr:sqlQuery)의 SQL. 실행하는 쪽이 결과에 같은 이름의 열이 없는지 확인한다(권고안 5.2절).
  *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
  */
 export function planR2rml(mapping, { base, only = [] }) {
@@ -246,7 +258,9 @@ export function planR2rml(mapping, { base, only = [] }) {
       for (const g of maps) { const t = g(read); if (t) out.push(t.value === DEFAULT_GRAPH ? null : t); }
       return out;
     };
-    const emit = (quads, s, p, o, graphs) => { for (const g of graphs.length ? graphs : [null]) quads.push({ s, p, o, g }); };
+    // 대상 그래프(권고안 11.1절): 그래프 맵이 하나도 없으면 기본 그래프. 있으면 그것들이 만든 그래프뿐이다.
+    // 그래프 맵이 있는데 이 행에서 모두 NULL이면 대상 그래프가 없으므로 그 트리플은 만들지 않는다.
+    const emit = (quads, s, p, o, graphs, mapped) => { for (const g of mapped ? graphs : [null]) quads.push({ s, p, o, g }); };
 
     // 질의 하나를 만드는 틀: 쓰는 열을 모아 SELECT 목록으로, 행을 받아 열 이름으로 값을 찾는 함수로.
     const query = (fromClause, where) => {
@@ -273,20 +287,21 @@ export function planR2rml(mapping, { base, only = [] }) {
       graphs: pom.graphs.map((g) => main.bind(g, 't')),
     }));
     steps.push({
-      map: tm.name, sql: main.sql(), columns: main.columns(),
+      map: tm.name, sql: main.sql(), columns: main.columns(), views: 'sql' in tm.logical ? [tm.logical.sql] : [],
       quads(row, kinds) {
         const read = reader(row, kinds);
         const quads = [];
         const s = subject(read);
         if (!s) return quads;
         const sg = graphsOf(subjectGraphs, read);
-        for (const c of tm.subject.classes) emit(quads, s, { type: 'iri', value: RDF_TYPE }, { type: 'iri', value: c }, sg);
+        for (const c of tm.subject.classes) emit(quads, s, { type: 'iri', value: RDF_TYPE }, { type: 'iri', value: c }, sg, subjectGraphs.length > 0);
         for (const pom of poms) {
           const graphs = [...sg, ...graphsOf(pom.graphs, read)];
+          const mapped = subjectGraphs.length + pom.graphs.length > 0;
           for (const predicate of pom.predicates) {
             const p = predicate(read);
             if (!p) continue;
-            for (const object of pom.objects) { const o = object(read); if (o) emit(quads, s, p, o, graphs); }
+            for (const object of pom.objects) { const o = object(read); if (o) emit(quads, s, p, o, graphs, mapped); }
           }
         }
         return quads;
@@ -304,14 +319,14 @@ export function planR2rml(mapping, { base, only = [] }) {
         const predicates = pom.predicates.map((p) => join.bind(p, 'child'));
         const object = join.bind(stripGraphs(parent.subject), 'parent');
         steps.push({
-          map: tm.name, sql: join.sql(), columns: join.columns(),
+          map: tm.name, sql: join.sql(), columns: join.columns(), views: [tm.logical, parent.logical].filter((l) => 'sql' in l).map((l) => l.sql),
           quads(row, kinds) {
             const read = reader(row, kinds);
             const quads = [];
             const s = childSubject(read), obj = object(read);
             if (!s || !obj) return quads;
             const graphs = graphsOf(childGraphs, read);
-            for (const predicate of predicates) { const p = predicate(read); if (p) emit(quads, s, p, obj, graphs); }
+            for (const predicate of predicates) { const p = predicate(read); if (p) emit(quads, s, p, obj, graphs, childGraphs.length > 0); }
             return quads;
           },
         });

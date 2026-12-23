@@ -6,6 +6,7 @@
 //      이 트랜잭션의 시작 시각이 읽은 자료의 기준 시각(asOf)이다.
 //   3. statement_timeout, lock_timeout, idle_in_transaction_session_timeout을 건다.
 //   4. 질의는 확장 프로토콜로 한 문장씩만 보낸다. 여러 문장을 한 번에 보내면 서버가 거부한다.
+//      남이 쓴 SQL을 실행할 때는 문장마다 2와 3의 설정을 다시 건다(reassert): SQL 안의 set_config()로 푼 제한이 다음 문장까지 가지 않는다.
 //   5. 가능하면 읽기 복제본에 붙이라고 안내한다(문서와 db add의 출력).
 import { ident, literal } from '@axioth/core/db-schema';
 
@@ -32,11 +33,12 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
   // 한 문장씩, 확장 프로토콜로.
   const send = (text, values = []) => client.query({ text, values, queryMode: 'extended', rowMode: 'array' });
   try {
-    await send(
+    const guard = () => send(
       `SELECT set_config('default_transaction_read_only', 'on', false), set_config('statement_timeout', $1, false),
               set_config('lock_timeout', $2, false), set_config('idle_in_transaction_session_timeout', $3, false)`,
       [limit.statement * 1000 + 'ms', limit.lock * 1000 + 'ms', limit.idle * 1000 + 'ms'],
     );
+    await guard();
     await send('BEGIN TRANSACTION READ ONLY ISOLATION LEVEL REPEATABLE READ');
     // 첫 질의가 스냅샷을 잡는다. 이 뒤로는 트랜잭션을 읽기·쓰기로 바꿀 수 없다.
     const { rows: [[asOf, user, database, version, readOnly]] } = await send(
@@ -59,6 +61,11 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
         const r = await client.query({ text, values, queryMode: 'extended', rowMode: 'array', types: { getTypeParser: () => (v) => v } });
         return { rows: r.rows, fields: (r.fields ?? []).map((f) => ({ name: f.name, type: f.dataTypeID })) };
       },
+      /**
+       * 세션의 읽기 전용 기본값과 시간 제한을 다시 건다. 남이 쓴 SQL(매핑의 rr:sqlQuery)을 실행하는 쪽은 문장마다 앞에서 부른다:
+       * 그 SQL이 set_config()로 제한을 풀어도 다음 문장에는 다시 걸려 있다.
+       */
+      async reassert() { await guard(); },
       async close() {
         await client.query('ROLLBACK').catch(() => {});
         await client.end().catch(() => {});
