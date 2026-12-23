@@ -60,9 +60,10 @@ export async function checkPlan(session, steps) {
  * @param {Awaited<ReturnType<typeof import('../db/session.mjs').openReadOnly>>} session
  * @param {ReturnType<typeof import('@axioth/core/r2rml-plan').planR2rml>} steps
  * @param {(text: string) => unknown} write
+ * @param {{ batch?: number, line?: (quad: object) => string }} [options] line: 쿼드 하나를 글 한 줄로(기본은 N-Quads 그대로). 적재는 그래프와 빈 노드 이름을 바꿔 쓴다.
  * @returns {Promise<{ map: string, rows: number, quads: number }[]>} 단계마다 읽은 행 수와 낸 쿼드 수
  */
-export async function runPlan(session, steps, write, { batch = BATCH } = {}) {
+export async function runPlan(session, steps, write, { batch = BATCH, line = quadLine } = {}) {
   const kinds = await checkPlan(session, steps);
   const counts = [];
   for (const [i, step] of steps.entries()) {
@@ -80,7 +81,7 @@ export async function runPlan(session, steps, write, { batch = BATCH } = {}) {
         try { quads = step.quads(row, kinds[i]); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
         count.rows++;
         count.quads += quads.length;
-        for (const q of quads) text += quadLine(q);
+        for (const q of quads) text += line(q);
       }
       if (text) await write(text);
       if (rows.length < batch) break;

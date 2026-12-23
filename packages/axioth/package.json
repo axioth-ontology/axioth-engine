@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@axioth/core": "workspace:*",
+    "oxigraph": "^0.5.13",
     "pg": "^8.23.1"
   },
   "license": "MIT",

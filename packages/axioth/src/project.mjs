@@ -1,0 +1,63 @@
+// 프로젝트 폴더와 그 설정. 폴더는 .axioth/가 있는 가장 가까운 윗폴더이고, 없으면 지금 폴더다.
+// 설정은 .axioth/project.json에 둔다. 같은 파일에 Workspace 연결(url, project, name, dir …)도 들어 있다:
+// 서로의 항목을 지우지 않도록 읽어서 고친 뒤 다시 쓴다. 비밀값은 여기에 두지 않는다(DB는 연결의 이름만 적는다).
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
+import { readJson } from './config.mjs';
+
+/** 로컬 프로그램의 설정 항목: 기준 IRI, DB 연결의 이름, 지난 적재본을 몇 개 남길지. */
+export const SETTINGS = ['base', 'db', 'keep'];
+
+export async function findRoot(from = process.cwd()) {
+  for (let dir = resolve(from); ; dir = dirname(dir)) {
+    if (await stat(join(dir, '.axioth')).then((s) => s.isDirectory(), () => false)) return dir;
+    if (dirname(dir) === dir) return resolve(from);
+  }
+}
+
+const settingsFile = (root) => join(root, '.axioth', 'project.json');
+
+/** @returns {Promise<{ base?: string, db?: string, keep?: number, dir?: string }>} dir: Workspace에 연결한 폴더(있으면) */
+export async function readSettings(root) {
+  const all = (await readJson(settingsFile(root))) ?? {};
+  const out = Object.fromEntries(SETTINGS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
+  // 모델 파일이 있는 폴더: 어느 Workspace 연결에든 적혀 있으면 그것.
+  let dir = typeof all.dir === 'string' ? all.dir : undefined;
+  for (const name of ['project.prod.json', 'project.dev.json']) if (!dir) dir = (await readJson(join(root, '.axioth', name)))?.dir ?? undefined;
+  return { ...out, ...(dir ? { dir } : {}) };
+}
+
+/** 설정 항목만 고쳐 쓴다. 파일의 다른 항목(Workspace 연결)은 그대로 둔다. */
+export async function writeSettings(root, changes) {
+  const file = settingsFile(root);
+  const all = (await readJson(file)) ?? {};
+  for (const k of SETTINGS) if (changes[k] !== undefined) all[k] = changes[k];
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(all, null, 2) + '\n');
+  return file;
+}
+
+/**
+ * 폴더에서 매핑과 모델 파일을 찾는다. 판단은 Workspace의 올리기와 같다(@axioth/core/file-kinds).
+ * @returns {Promise<{ path: string, kind: string, text: string }[]>} path는 폴더 기준, 경로순
+ */
+export async function modelFiles(dir) {
+  const found = [];
+  const walk = async (d) => {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      const full = join(d, e.name);
+      const path = relative(dir, full).split(sep).join('/');
+      if (SKIP.test(path) || e.name.startsWith('.')) continue;
+      if (e.isDirectory()) await walk(full);
+      else if (e.isFile() && TEXT.test(path) && (await stat(full)).size <= MAX_FILE) {
+        const text = await readFile(full, 'utf8');
+        // rr:TriplesMap이라고 적지 않은 매핑도 매핑이다(권고안은 rr:logicalTable이 있으면 TriplesMap으로 본다).
+        const kind = kindOf(path, text) === 'ontology' && /<http:\/\/www\.w3\.org\/ns\/r2rml#>/.test(text) && /\blogicalTable\b/.test(text) ? 'mapping' : kindOf(path, text);
+        if (['mapping', 'ontology', 'alignment', 'vendor', 'rules', 'shapes'].includes(kind)) found.push({ path, kind, text });
+      }
+    }
+  };
+  await walk(dir);
+  return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}

@@ -1,5 +1,5 @@
 // axioth 명령의 진입점. 첫 낱말로 명령을 고르고, 그 명령의 코드만 불러온다(짧게 자주 실행되므로 시작이 가벼워야 한다).
-//   내 컴퓨터에서 끝나는 명령: 아래 LOCAL 표에 더한다. cq(질문 보드), db(내 PostgreSQL 읽기), r2rml(매핑 실행)이 있다.
+//   내 컴퓨터에서 끝나는 명령: 아래 LOCAL 표에 더한다. cq(질문 보드), db(내 PostgreSQL 읽기), r2rml(매핑 실행), load·loads(적재본), query(로컬 그래프 질의)가 있다.
 //   그 밖의 명령(connect, login, link, push, status, open, review, files, version …): Workspace 명령(workspace/cli.mjs).
 import { readFile } from 'node:fs/promises';
 
@@ -8,6 +8,9 @@ const LOCAL = {
   cq: () => import('./commands/cq.mjs'),
   db: () => import('./commands/db.mjs'),
   r2rml: () => import('./commands/r2rml.mjs'),
+  load: () => import('./commands/load.mjs'),
+  loads: () => import('./commands/loads.mjs'),
+  query: () => import('./commands/query.mjs'),
 };
 
 export async function version() {

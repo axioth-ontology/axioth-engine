@@ -1,7 +1,7 @@
 // R2RML 실행 계획: 값의 정규형, IRI 안전 변환, 매핑 읽기와 검사, SQL 만들기, 행에서 쿼드 만들기. 데이터베이스 없이 돈다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { R2rmlError, checkQuery, parseTemplate, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
+import { R2rmlError, checkQuery, graphMapCount, parseTemplate, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { R2rmlDataError, blankLabel, iriSafe, naturalLexical, quadLine, toIri, wellTyped } from '@axioth/core/r2rml-values';
 
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
@@ -241,6 +241,24 @@ test('a referencing object map with join conditions becomes a join query; withou
     '<http://example.com/book/1> <http://example.com/ns#writtenBy> <http://example.com/author/9> <http://example.com/ns#Books> .',
     '<http://example.com/book/1> <http://example.com/ns#writtenBy> <http://example.com/author/9> <http://example.com/ns#Links> .',
   ].join('\n') + '\n');
+});
+
+test('limitRows caps each logical table, in a join on both sides; graphs: false plans as if the mapping had no graph maps', () => {
+  const ttl = `<#Book> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "http://example.com/book/{id}" ; rr:class ex:Book ; rr:graph ex:G ; rr:graphMap [ rr:column "g" ; rr:termType rr:IRI ] ] ;
+      rr:predicateObjectMap [ rr:predicate ex:by ; rr:graph ex:Links ; rr:objectMap [ rr:parentTriplesMap <#Author> ; rr:joinCondition [ rr:child "author_id" ; rr:parent "id" ] ] ] .
+    <#Author> rr:logicalTable [ rr:sqlQuery "SELECT id FROM author" ] ; rr:subjectMap [ rr:template "http://example.com/author/{id}" ] .`;
+  const [main, join, author] = plan(ttl, { limitRows: 100 });
+  assert.equal(main.sql, 'SELECT t.id AS c0, t.g AS c1\nFROM (SELECT * FROM book LIMIT 100) AS t');
+  assert.equal(join.sql, 'SELECT child.id AS c0, child.g AS c1, parent.id AS c2\nFROM (SELECT * FROM book LIMIT 100) AS child,\n     (SELECT * FROM (\nSELECT id FROM author\n) AS axioth_all LIMIT 100) AS parent\nWHERE child.author_id = parent.id');
+  assert.equal(author.sql, 'SELECT t.id AS c0\nFROM (SELECT * FROM (\nSELECT id FROM author\n) AS axioth_all LIMIT 100) AS t');
+  for (const bad of [0, -1, 1.5, '10']) assert.throws(() => plan(ttl, { limitRows: bad }), /limitRows/);
+  // 그래프 맵이 셋(주어에 둘, 술어·목적어 맵에 하나): 쓰면 그래프마다 한 번씩, 안 쓰면 그래프 없이 한 번만. g 열은 읽지도 않는다.
+  assert.equal(graphMapCount(readR2rml([{ path: 'm.ttl', text: P + ttl }])), 3);
+  assert.equal(lines(main, ['1', 'http://e/g'], ['integer', 'string']).split('\n').filter(Boolean).length, 2);
+  const [flat, flatJoin] = plan(ttl, { graphs: false });
+  assert.equal(flat.sql, 'SELECT t.id AS c0\nFROM book AS t');
+  assert.equal(lines(flat, ['1'], ['integer']), '<http://example.com/book/1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/ns#Book> .\n');
+  assert.equal(lines(flatJoin, ['1', '9'], ['integer', 'integer']), '<http://example.com/book/1> <http://example.com/ns#by> <http://example.com/author/9> .\n');
 });
 
 test('--only picks triples maps by name or IRI and names what exists when it finds none', () => {
