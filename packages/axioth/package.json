@@ -4,11 +4,27 @@
   "private": true,
   "description": "Command line for Axioth: a question board for ontologies (which competency questions can be answered, what is missing) and the connection between a repository and an Axioth Workspace project.",
   "type": "module",
-  "bin": { "axioth": "bin/axioth.mjs" },
-  "exports": { ".": "./src/index.mjs", "./package.json": "./package.json" },
-  "files": ["bin", "src", "LICENSE"],
-  "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test \"test/*.test.mjs\"" },
-  "dependencies": { "@axioth/core": "workspace:*" },
+  "bin": {
+    "axioth": "bin/axioth.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "src",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@axioth/core": "workspace:*",
+    "pg": "^8.23.1"
+  },
   "license": "MIT"
 }

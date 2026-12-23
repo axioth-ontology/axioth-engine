@@ -1,13 +1,14 @@
 # axioth
 
-Axioth의 명령줄 도구다. 두 가지 일을 한다.
+Axioth의 명령줄 도구다. 세 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
 | `axioth cq` | 질문 보드: 역량 질문, 질의, 온톨로지를 읽어 답할 수 있는 질문과 아직 없는 개념을 알려 준다 | 쓰지 않는다(`--public`을 줬을 때만) |
+| `axioth db add`, `test`, `schema`, `sample` | 내 PostgreSQL에 읽기 전용으로 붙어 테이블, 열, 키, 주석과 표본 행을 읽는다 | 내 DB에만 접속한다. Axioth로는 아무것도 보내지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
-`axioth --help`가 전체 명령을, `axioth cq --help`가 질문 보드의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
+`axioth --help`가 전체 명령을, `axioth cq --help`와 `axioth db --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
 
 아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
 
@@ -38,6 +39,49 @@ axioth status                                 # 로그인, 연결된 프로젝�
 ```js
 import { sync } from 'axioth';
 sync('./ontology'); // AXIOTH_DSN이 있을 때만 올린다. 실패해도 서비스를 멈추지 않는다
+```
+
+## axioth db: 내 PostgreSQL 읽기
+
+```bash
+axioth db add main                    # 호스트, DB, 사용자, 비밀번호를 묻고 접속해 본 뒤 저장한다
+axioth db test                        # 읽기 전용인지, 이 역할이 무엇을 할 수 있는지
+axioth db schema --out schema.sql     # 테이블, 열, 키, 주석을 DDL로
+axioth db schema --json               # 같은 내용을 JSON으로(타입 원래 이름, 추정 행 수 포함)
+axioth db sample book -n 20 --mask email
+```
+
+`schema`가 내는 DDL은 `CREATE TABLE`과 `COMMENT ON`이고, `@axioth/core/ddl`의 파서와 Workspace의 표 구조 화면이 그대로 읽는다. 빈 PostgreSQL에서 실행할 수도 있다(기본값, 색인, 값 목록이 아닌 CHECK, enum이 아닌 사용자 정의 타입은 내지 않는다). `sample --insert`는 표본 행을 같은 파서가 읽는 `INSERT` 문으로 낸다.
+
+### 접속 정보
+
+- 연결은 이 컴퓨터의 설정 폴더에 `connections.json`(권한 0600)으로 저장한다. 위치는 로그인 토큰과 같다. Workspace와 프로젝트 파일에는 들어가지 않는다.
+- 비밀번호를 저장하지 않으려면 `--no-save-password`로 더하고 쓸 때 `PGPASSWORD`를 준다. `db add`가 `PGPASSWORD`에서 읽은 비밀번호는 저장하지 않는다. 드라이버(`pg`)는 `~/.pgpass`도 읽는다.
+- 저장 없이 쓰려면 `AXIOTH_PG_URL=postgres://사용자:비밀번호@호스트:포트/DB`를 준다(CI용). `--db <이름>`을 주지 않았을 때 이 값이 저장한 연결보다 먼저다.
+- 비밀번호를 명령줄 옵션으로 받지 않는다. 터미널에서 묻거나(`--password-stdin`이면 표준 입력에서) 환경 변수로 받는다. 화면과 오류 글에는 비밀번호를 내지 않는다.
+- 암호화: 내 컴퓨터(`localhost`)는 끄고, 그 밖의 호스트는 인증서까지 확인한다. `--ssl require`는 암호화만 하고 인증서를 확인하지 않는다.
+
+### 읽기 전용
+
+데이터베이스에 하는 일은 모두 읽기다. 다섯 겹으로 막는다.
+
+1. `db add`와 `db test`가 연결한 역할의 권한을 살핀다. 슈퍼유저이거나 쓸 수 있는 테이블이 있으면 알리고, SELECT만 가진 전용 역할을 만드는 SQL을 보여 준다. **이것이 실제 방어선이다.**
+2. 세션을 `default_transaction_read_only=on`으로 두고 `BEGIN TRANSACTION READ ONLY ISOLATION LEVEL REPEATABLE READ` 안에서만 질의한다. 이 트랜잭션의 시작 시각이 읽은 자료의 기준 시각이다.
+3. 문장 시간 제한(기본 30초, `--timeout`), 잠금 대기 제한(5초), 트랜잭션을 연 채 쉬는 시간 제한(60초)을 건다.
+4. 질의는 확장 프로토콜로 한 문장씩만 보낸다. 여러 문장을 한 번에 보내면 서버가 거부한다.
+5. 2~4는 `SELECT` 안에서 부르는 함수의 부작용까지 막지는 못한다. 그래서 1의 전용 역할을 쓰고, 가능하면 운영 DB가 아니라 읽기 복제본에 붙인다.
+
+### 한도
+
+Workspace의 표 구조 화면은 DDL 10만 자, 열과 외래 키 합계 1,500개까지 받고, 테이블을 스키마 없는 짧은 이름으로 구분한다. `db schema`는 이를 넘거나 같은 이름의 테이블이 여러 스키마에 있으면 스키마별 크기를 보여 주고 멈춘다. `--schema`, `--table`로 범위를 고르거나(터미널에서는 물어본다) `--no-limit`으로 그대로 낸다. 표본은 기본 5행, 최대 2,000행이다. `--mask`로 가린 열과 이진(`bytea`) 열은 데이터베이스에서 가져오지 않는다.
+
+### PostgreSQL에 대고 테스트하기
+
+`packages/axioth/test/db.pg.test.mjs`는 `AXIOTH_TEST_PG_URL`(DB와 역할을 만들 수 있는 관리자 주소)이 있을 때만 돈다. 테스트가 쓰는 DB와 역할은 스스로 만들고 지운다.
+
+```bash
+docker run -d --rm --name axioth-test-pg -e POSTGRES_PASSWORD=<임의의 값> -p 127.0.0.1:54329:5432 postgres:16-alpine
+AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm run test:cli
 ```
 
 ## axioth cq: 질문 보드

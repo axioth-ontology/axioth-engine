@@ -8,6 +8,7 @@
 | `@axioth/core/draft` | 스키마에서 온톨로지 초안, R2RML 매핑, 예시 RDF, 기본 테스트 질의 만들기 |
 | `@axioth/core/cq/*` | 질문 보드: 질문 × 용어 분석(`analyze.mjs`), 온톨로지·제약·데이터 읽기(`ontology.mjs`), 질의에서 용어 뽑기(`sparql-terms.mjs`), 범위 검사(`scope.mjs`), 보고서(`report.mjs`), 두 시점 비교(`compare.mjs`), 보드 문서와 화면(`board-html.mjs`, `board-client.js`, `board.css`, `board-tokens.css`) |
 | `@axioth/core/cq/public-terms.mjs` | 같은 이름의 공개 온톨로지 용어 찾기. 부를 때만 Axioth 공개 API에 용어 이름을 보낸다 |
+| `@axioth/core/db-schema` | 데이터베이스에서 읽은 스키마를 위 파서가 읽는 DDL로 내기(`schemaDdl`), 한도 세기(`schemaProblems`), 표본 행을 `INSERT` 문으로 내기(`rowsInsert`) |
 | `@axioth/core/file-kinds` | 프로젝트 파일의 종류(`kindOf`)와 올리기가 받는 파일(`isModelFile`, `readable`) |
 
 아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`).

@@ -9,6 +9,7 @@
     "./ddl": "./src/ddl.ts",
     "./draft": "./src/draft.ts",
     "./file-kinds": "./src/file-kinds.mjs",
+    "./db-schema": "./src/db-schema.mjs",
     "./cq/*": "./src/cq/*"
   },
   "files": ["src", "LICENSE"],
