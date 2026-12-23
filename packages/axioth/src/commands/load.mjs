@@ -13,7 +13,7 @@ import { quadLine } from '@axioth/core/r2rml-values';
 import { version } from '../cli.mjs';
 import { describe, resolveConnection, scrub } from '../db/connections.mjs';
 import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
-import { FORMAT, KEEP, candidate, cleanCandidates, lock, newId, prune, setCurrent, storeDir } from '../loads.mjs';
+import { FORMAT, KEEP, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent, storeDir } from '../loads.mjs';
 import { findRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
 import { dataGraph, modelGraph, openStore } from '../store/graph-store.mjs';
@@ -104,11 +104,12 @@ export default async function load(argv) {
   if (values.save) console.error(`설정을 적었습니다: ${await writeSettings(root, { base: values.base, db: values.db ?? (conn.name ?? undefined) })}`);
   const dir = await storeDir(root);
   const unlock = await lock(dir);
-  const id = newId();
-  let made = null, session = null;
+  let made = null, session = null, id = null;
   try {
     const stale = await cleanCandidates(dir);
     if (stale) console.error(`지난번에 만들다 만 적재본 ${stale}개를 치웠습니다.`);
+    // 새 ID는 지금 있는 어느 적재본보다도 뒤에 온다(잠금을 잡은 뒤에 정한다).
+    id = newId(new Date(), (await listLoads(dir)).at(-1)?.id ?? null);
     made = await candidate(dir, id);
     try {
       session = await openReadOnly(conn, { timeouts: timeout ? { statement: timeout } : {} });

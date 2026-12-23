@@ -21,7 +21,7 @@ import { readJson } from './config.mjs';
 export const FORMAT = 'axioth.load/1';
 /** current 말고 남겨 둘 지난 적재본의 수(기본값). */
 export const KEEP = 2;
-const ID = /^L-\d{8}-\d{6}-[0-9a-f]{4}$/;
+const ID = /^L-\d{8}-\d{9}-[0-9a-f]{4}$/;
 
 export function dataDir() {
   return process.env.AXIOTH_DATA_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'axioth');
@@ -36,10 +36,19 @@ export async function storeDir(root) {
   return dir;
 }
 
-/** 시간순으로 정렬되는 새 ID: L-20261223-115824-7f3a (UTC). */
-export function newId(now = new Date()) {
-  const t = now.toISOString().replace(/[-:]/g, '');
-  return `L-${t.slice(0, 8)}-${t.slice(9, 15)}-${randomBytes(2).toString('hex')}`;
+/**
+ * 시간순으로 정렬되는 새 ID: L-20261223-115824123-7f3a (UTC, 밀리초까지).
+ * after를 주면 그것보다 반드시 뒤에 오는 ID를 만든다: 같은 밀리초에 만들어도, 시계가 뒤로 가도 순서가 뒤집히지 않는다.
+ * @param {Date} [now] @param {string | null} [after] 지금 있는 가장 새 적재본의 ID
+ */
+export function newId(now = new Date(), after = null) {
+  const stamp = (d) => { const t = d.toISOString().replace(/[-:.]/g, ''); return `L-${t.slice(0, 8)}-${t.slice(9, 18)}`; };
+  let at = now;
+  if (after && stamp(at) <= after.slice(0, 20)) {
+    const [, d, t] = after.match(/^L-(\d{8})-(\d{9})-/);
+    at = new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8), +t.slice(0, 2), +t.slice(2, 4), +t.slice(4, 6), +t.slice(6, 9)) + 1);
+  }
+  return `${stamp(at)}-${randomBytes(2).toString('hex')}`;
 }
 export function checkId(id) {
   if (!ID.test(id ?? '')) throw new Error(`적재본 ID가 아닙니다: ${id}. \`axioth loads list\`로 확인하세요.`);

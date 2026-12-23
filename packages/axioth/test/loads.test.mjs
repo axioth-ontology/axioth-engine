@@ -38,13 +38,18 @@ async function makeLoad(store, id, n, { model = true } = {}) {
   await made.commit({ format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), graph: g, model: { graph: model ? modelGraph('abc') : null, triples: model ? 1 : 0 }, maps: [], triples: { emitted: n + 2, distinct: n + 2 }, warnings: [] });
   return id;
 }
-const ids = (n) => Array.from({ length: n }, (_, i) => `L-20261223-0000${String(i).padStart(2, '0')}-aaaa`);
+const ids = (n) => Array.from({ length: n }, (_, i) => `L-20261223-0000${String(i).padStart(2, '0')}000-aaaa`);
 
-test('load ids sort by time and are checked before they touch a path', () => {
-  const a = newId(new Date('2026-12-23T11:58:24Z')), b = newId(new Date('2026-12-23T11:58:25Z'));
-  assert.match(a, /^L-20261223-115824-[0-9a-f]{4}$/);
+test('load ids sort by time, a new one always sorts after the newest there is, and ids are checked before they touch a path', () => {
+  const a = newId(new Date('2026-12-23T11:58:24.123Z')), b = newId(new Date('2026-12-23T11:58:24.124Z'));
+  assert.match(a, /^L-20261223-115824123-[0-9a-f]{4}$/);
   assert.ok(a < b);
-  for (const bad of ['', '../x', 'L-1', 'L-20261223-115824-zzzz', '.tmp-L-20261223-115824-aaaa', undefined]) assert.throws(() => checkId(bad), /적재본 ID가 아닙니다/, String(bad));
+  // 같은 밀리초에 만들어도, 시계가 뒤로 가도 뒤에 온다. 자정과 해를 넘겨도.
+  const at = new Date('2026-12-23T11:58:24.123Z');
+  for (let i = 0, last = a; i < 200; i++) { const next = newId(at, last); assert.ok(next > last, `${next} > ${last}`); last = next; }
+  assert.match(newId(new Date('2020-01-01T00:00:00Z'), 'L-20261231-235959999-ffff'), /^L-20270101-000000000-/);
+  assert.match(newId(new Date('2026-12-23T11:58:25.000Z'), a), /^L-20261223-115825000-/);
+  for (const bad of ['', '../x', 'L-1', 'L-20261223-115824123-zzzz', 'L-20261223-115824-aaaa', '.tmp-L-20261223-115824123-aaaa', undefined]) assert.throws(() => checkId(bad), /적재본 ID가 아닙니다/, String(bad));
 });
 
 test('the pointer moves only to a finished load, rollback returns to the one before, and a load in the making is not listed', async (t) => {
