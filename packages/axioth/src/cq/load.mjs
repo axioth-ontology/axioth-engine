@@ -1,9 +1,9 @@
 // 설정과 파일을 읽어 analyze()에 넘길 입력을 만든다. 읽기만 하고, 읽은 내용을 어디로도 보내지 않는다.
 import { glob, readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { loadData, loadOntology, loadShapes } from './ontology.mjs';
-import { asTurtle, questionsFromQueries, questionsFromText } from './formats.mjs';
-import { termsInSparql } from './sparql-terms.mjs';
+import { loadData, loadOntology, loadShapes } from '@axioth/core/cq/ontology.mjs';
+import { asTurtle, questionsFromQueries, questionsFromText } from '@axioth/core/cq/formats.mjs';
+import { termsInSparql } from '@axioth/core/cq/sparql-terms.mjs';
 
 /**
  * 설정 파일(JSON)의 모양. 경로는 root 기준이고, root는 설정 파일이 있는 폴더 기준이다.

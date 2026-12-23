@@ -2,12 +2,13 @@
   "name": "axioth",
   "version": "0.0.0",
   "private": true,
-  "description": "Question board for ontologies: which competency questions can be answered, what is missing, and what no question needs.",
+  "description": "Command line for Axioth: a question board for ontologies (which competency questions can be answered, what is missing) and the connection between a repository and an Axioth Workspace project.",
   "type": "module",
   "bin": { "axioth": "bin/axioth.mjs" },
-  "files": ["bin", "src"],
+  "exports": { ".": "./src/index.mjs", "./package.json": "./package.json" },
+  "files": ["bin", "src", "LICENSE"],
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test \"test/*.test.mjs\"" },
-  "dependencies": { "n3": "^1.26.0", "rdfxml-streaming-parser": "^3.3.0" },
+  "dependencies": { "@axioth/core": "workspace:*" },
   "license": "MIT"
 }
