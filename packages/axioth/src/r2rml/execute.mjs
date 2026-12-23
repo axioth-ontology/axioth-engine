@@ -1,5 +1,6 @@
 // R2RML 실행: 계획(@axioth/core/r2rml-plan)의 SQL을 읽기 전용 세션에서 돌려 쿼드를 한 줄씩 흘려보낸다.
 // 큰 테이블도 메모리를 일정하게 쓰도록 커서(DECLARE … CURSOR, FETCH)로 나눠 읽는다. 새 의존성은 없다.
+import { R2rmlError } from '@axioth/core/r2rml-plan';
 import { quadLine } from '@axioth/core/r2rml-values';
 
 /** 한 번에 가져오는 행 수. */
@@ -13,22 +14,37 @@ const KINDS = new Map([
 export const kindOfType = (oid) => KINDS.get(oid) ?? 'string';
 
 /**
- * 값의 글 표기를 세션 설정과 무관하게 고정한다: 날짜는 ISO, 시간대는 UTC, 이진은 16진수.
- * 트랜잭션 안에서만 듣는 설정이라(is_local) 세션을 닫으면 사라진다.
+ * 매핑의 SQL을 실행하기 직전마다 부른다. 그 SQL은 그대로 실행되므로, 앞선 문장이 함수 호출(set_config)로 바꿔 놓았을 수 있는 것을 되돌린다.
+ *   세션의 읽기 전용 기본값과 시간 제한(session.reassert)
+ *   값의 글 표기: 날짜는 ISO, 시간대는 UTC, 이진은 16진수. 세션과 데이터베이스의 설정과 무관하게 같은 글이 나온다.
+ * 표기 설정은 트랜잭션 안에서만 듣는다(is_local). 세션을 닫으면 사라진다.
  */
-export async function pinFormats(session) {
+export async function pin(session) {
+  await session.reassert();
   await session.query(`SELECT set_config('DateStyle', 'ISO, YMD', true), set_config('TimeZone', 'UTC', true), set_config('bytea_output', 'hex', true),
                               set_config('IntervalStyle', 'iso_8601', true), set_config('extra_float_digits', '1', true)`);
 }
 
 /**
- * 계획의 모든 질의가 실행되는지 행을 읽기 전에 확인한다(없는 테이블과 열, 잘못된 SQL, 겹치는 열 이름이 여기서 드러난다).
+ * 계획의 모든 질의가 실행되는지 행을 읽기 전에 확인한다. 없는 테이블과 열, 잘못된 SQL이 여기서 드러난다.
+ * R2RML 뷰(rr:sqlQuery)의 결과에 같은 이름의 열이 둘 있으면, 그 열을 쓰지 않더라도 유효한 매핑이 아니다(권고안 5.2절).
  * @returns {Promise<string[][]>} 단계마다 열의 종류
  */
 export async function checkPlan(session, steps) {
   const kinds = [];
+  const seen = new Set();
   for (const step of steps) {
     try {
+      for (const view of step.views ?? []) {
+        if (seen.has(view)) continue;
+        seen.add(view);
+        await pin(session);
+        const { fields } = await session.queryText(`SELECT * FROM (\n${view}\n) AS axioth_view LIMIT 0`);
+        const names = fields.map((f) => f.name);
+        const twice = names.filter((n, i) => names.indexOf(n) !== i);
+        if (twice.length) throw new R2rmlError(`rr:sqlQuery의 결과에 같은 이름의 열이 있습니다: ${[...new Set(twice)].join(', ')}`);
+      }
+      await pin(session);
       const { fields } = await session.queryText(`SELECT * FROM (\n${step.sql}\n) AS axioth_check LIMIT 0`);
       kinds.push(fields.map((f) => kindOfType(f.type)));
     } catch (e) {
@@ -47,13 +63,15 @@ export async function checkPlan(session, steps) {
  * @returns {Promise<{ map: string, rows: number, quads: number }[]>} 단계마다 읽은 행 수와 낸 쿼드 수
  */
 export async function runPlan(session, steps, write, { batch = BATCH } = {}) {
-  await pinFormats(session);
   const kinds = await checkPlan(session, steps);
   const counts = [];
   for (const [i, step] of steps.entries()) {
     const count = { map: step.map, rows: 0, quads: 0 };
+    await pin(session);
     await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
     for (;;) {
+      // 묶음마다 다시 건다: 앞 묶음의 행에서 불린 함수가 제한을 풀었어도 이 묶음은 제한 안에서 돈다.
+      await pin(session);
       const { rows } = await session.queryText(`FETCH FORWARD ${Number(batch)} FROM axioth_rows`);
       if (!rows.length) break;
       let text = '';

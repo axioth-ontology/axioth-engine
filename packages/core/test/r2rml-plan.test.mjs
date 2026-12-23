@@ -24,6 +24,10 @@ test('naturalLexical writes each SQL type in its XSD canonical form', () => {
   ];
   for (const [kind, text, expected] of cases) assert.equal(naturalLexical(text, kind), expected, `${kind} ${text}`);
   assert.throws(() => naturalLexical('abc', 'double'), R2rmlDataError);
+  // XSD로 적을 수 없는 값은 잘못된 리터럴로 내지 않고 data error로 알린다: 무한대인 날짜와 시각, 기원전 날짜.
+  for (const [kind, text] of [['date', 'infinity'], ['date', '-infinity'], ['date', '0044-03-15 BC'], ['timestamp', 'infinity'], ['timestamp', '0044-03-15 12:00:00 BC'],
+    ['timestamptz', 'infinity'], ['timestamptz', '0044-03-15 12:00:00+00 BC'], ['boolean', 'maybe'], ['integer', '1.5'], ['binary', 'xyz']]) assert.throws(() => naturalLexical(text, kind), R2rmlDataError, `${kind} ${text}`);
+  assert.equal(naturalLexical('12026-01-01', 'date'), '12026-01-01');
   assert.throws(() => naturalLexical('NaN', 'decimal'), R2rmlDataError);
 });
 
@@ -83,6 +87,14 @@ test('parseTemplate splits text and column references and honours the escapes', 
 
 test('checkQuery accepts one reading statement and nothing else', () => {
   assert.equal(checkQuery('  SELECT 1;  '), 'SELECT 1');
+  // 끝의 세미콜론은 뒤에 주석이 있어도 뗀다. 글자 값과 주석 안의 세미콜론은 그대로 둔다.
+  assert.equal(checkQuery('SELECT id FROM w; -- c'), 'SELECT id FROM w -- c');
+  assert.equal(checkQuery("SELECT ';' AS a /* ; */ FROM w ; /* done */"), "SELECT ';' AS a /* ; */ FROM w  /* done */");
+  assert.equal(checkQuery('SELECT 1 -- a; b\n'), 'SELECT 1 -- a; b');
+  // E'…'의 역슬래시: 따옴표가 닫힌 줄 알고 뒤의 문장을 놓치지 않는다.
+  assert.equal(checkQuery("SELECT E'it\\'s; fine' AS a"), "SELECT E'it\\'s; fine' AS a");
+  assert.throws(() => checkQuery("SELECT E'\\'' AS a; DROP TABLE w; SELECT 'z' AS b --'"), R2rmlError);
+  assert.throws(() => checkQuery('SELECT 1; ; '), R2rmlError);
   for (const ok of ['select * from t', 'WITH a AS (SELECT 1) SELECT * FROM a', 'VALUES (1), (2)', 'TABLE t', '(SELECT 1) UNION (SELECT 2)', "-- note\nSELECT ';' AS x, \"a;b\" FROM t /* ; */", "SELECT 'it''s; fine'"]) assert.doesNotThrow(() => checkQuery(ok), ok);
   const bad = ['INSERT INTO t VALUES (1)', 'UPDATE t SET a = 1', 'DELETE FROM t', 'DROP TABLE t', 'SELECT 1; DROP TABLE t', 'SELECT 1; SELECT 2', 'COMMIT', 'SET statement_timeout = 0',
     'BEGIN', 'CALL p()', 'COPY t TO STDOUT', 'EXPLAIN ANALYZE DELETE FROM t', 'DO $$ BEGIN END $$', 'SELECT $$;$$', "SELECT 'open", '/* open', 'SELECTED', ''];
@@ -151,11 +163,38 @@ test('one query per TriplesMap selects just the referenced columns, written as t
   assert.equal(lines(step, [null, 'A', '1'], ['integer', 'string', 'integer']), '');
 });
 
+test('target graphs follow the Recommendation: no graph map means the default graph, graph maps that give nothing mean no triple', () => {
+  // 주어의 그래프 맵이 열에서 오고, 술어·목적어 맵 하나는 제 그래프 맵을 더 가진다.
+  const [step] = plan(`<#T> rr:logicalTable [ rr:tableName "t" ] ;
+    rr:subjectMap [ rr:template "http://example.com/s/{id}" ; rr:class ex:C ; rr:graphMap [ rr:column "g" ; rr:termType rr:IRI ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:p ; rr:object "k" ] ;
+    rr:predicateObjectMap [ rr:predicate ex:q ; rr:object "k" ; rr:graphMap [ rr:column "h" ; rr:termType rr:IRI ] ] .`);
+  const kinds = ['integer', 'string', 'string'];
+  // 둘 다 있으면: 주어의 그래프에 전부, q는 제 그래프에도.
+  assert.equal(lines(step, ['1', 'http://e/g', 'http://e/h'], kinds).split('\n').filter(Boolean).length, 4);
+  // 주어의 그래프가 NULL: 클래스 트리플과 p는 대상 그래프가 없어 나오지 않는다. q는 제 그래프에만 나온다.
+  assert.equal(lines(step, ['1', null, 'http://e/h'], kinds), '<http://example.com/s/1> <http://example.com/ns#q> "k" <http://e/h> .\n');
+  // 모두 NULL: 아무것도 나오지 않는다. 기본 그래프로 흘러가지 않는다.
+  assert.equal(lines(step, ['1', null, null], kinds), '');
+  // 그래프 맵이 아예 없는 맵은 기본 그래프다. rr:defaultGraph를 적은 것도 같다.
+  const [plain] = plan('<#P> rr:logicalTable [ rr:tableName "t" ] ; rr:subjectMap [ rr:template "http://example.com/s/{id}" ; rr:class ex:C ] .');
+  assert.equal(lines(plain, ['1'], ['integer']), '<http://example.com/s/1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/ns#C> .\n');
+  const [named] = plan('<#D> rr:logicalTable [ rr:tableName "t" ] ; rr:subjectMap [ rr:template "http://example.com/s/{id}" ; rr:class ex:C ; rr:graph rr:defaultGraph ] .');
+  assert.equal(lines(named, ['1'], ['integer']), lines(plain, ['1'], ['integer']));
+  // 참조 목적어 맵(조인)도 같다: 자식의 그래프 맵이 NULL이면 잇는 트리플이 없다.
+  const steps = plan(`<#Child> rr:logicalTable [ rr:tableName "c" ] ; rr:subjectMap [ rr:template "http://example.com/c/{id}" ; rr:graphMap [ rr:column "g" ; rr:termType rr:IRI ] ] ;
+      rr:predicateObjectMap [ rr:predicate ex:of ; rr:objectMap [ rr:parentTriplesMap <#Parent> ; rr:joinCondition [ rr:child "pid" ; rr:parent "id" ] ] ] .
+    <#Parent> rr:logicalTable [ rr:tableName "p" ] ; rr:subjectMap [ rr:template "http://example.com/p/{id}" ] .`, { only: ['Child'] });
+  assert.equal(lines(steps[1], ['1', null, '9'], ['integer', 'string', 'integer']), '');
+  assert.equal(lines(steps[1], ['1', 'http://e/g', '9'], ['integer', 'string', 'integer']), '<http://example.com/c/1> <http://example.com/ns#of> <http://example.com/p/9> <http://e/g> .\n');
+});
+
 test('a logical table from rr:sqlQuery is wrapped as a subquery; a mapping of constants still reads the rows', () => {
   const [step] = plan(`<#M> rr:logicalTable [ rr:sqlQuery """SELECT id, upper(name) AS n FROM person -- people
       ;""" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:has ; rr:objectMap [ rr:column "n" ] ] .
     <#C> rr:logicalTable [ rr:tableName "person" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Listed ] .`, { only: ['M'] });
   assert.equal(step.sql, 'SELECT t.n AS c0\nFROM (\nSELECT id, upper(name) AS n FROM person -- people\n) AS t');
+  assert.deepEqual(step.views, ['SELECT id, upper(name) AS n FROM person -- people']);
   const [constants] = plan('<#C> rr:logicalTable [ rr:tableName "person" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Listed ] .');
   assert.equal(constants.sql, 'SELECT 1 AS c0\nFROM person AS t');
   assert.equal(lines(constants, ['1'], ['integer']), '<http://example.com/ns#Everyone> <http://example.com/ns#is> <http://example.com/ns#Listed> .\n');

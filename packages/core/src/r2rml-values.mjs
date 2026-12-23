@@ -54,11 +54,16 @@ function zone(text) {
   return m[1] + (m[3] === '00' && (m[4] ?? '00') === '00' ? 'Z' : `${m[2]}${m[3]}:${m[4] ?? '00'}`);
 }
 
-/**
- * 자연 RDF 어휘 꼴: SQL 값을 글자 자리에 쓸 때의 글. XSD 정규형으로 적는다.
- * @param {string} text 데이터베이스가 준 글 @param {string} kind SQL 타입의 종류
- */
-export function naturalLexical(text, kind) {
+// 확인할 수 있는 데이터타입의 어휘 공간(권고안 10.3절: 자연 매핑 표에 나오는 타입들).
+const LEXICAL = {
+  integer: /^[+-]?\d+$/, decimal: /^[+-]?(\d+(\.\d*)?|\.\d+)$/, double: /^([+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|[+-]?INF|NaN)$/, boolean: /^(true|false|1|0)$/,
+  date: /^-?\d{4,}-\d\d-\d\d(Z|[+-]\d\d:\d\d)?$/, time: /^\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/,
+  dateTime: /^-?\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/, hexBinary: /^([0-9a-fA-F]{2})*$/,
+};
+/** 리터럴의 글이 데이터타입에 맞는가. 확인할 수 없는 데이터타입은 맞는 것으로 본다. */
+export const wellTyped = (lexical, datatype) => !datatype.startsWith(XSD) || !LEXICAL[datatype.slice(XSD.length)] || LEXICAL[datatype.slice(XSD.length)].test(lexical);
+
+function lexical(text, kind) {
   switch (kind) {
     case 'integer': return text.replace(/^\+/, '');
     case 'decimal': return canonicalDecimal(text);
@@ -72,14 +77,18 @@ export function naturalLexical(text, kind) {
   }
 }
 
-// 확인할 수 있는 데이터타입의 어휘 공간(권고안 10.3절: 자연 매핑 표에 나오는 타입들).
-const LEXICAL = {
-  integer: /^[+-]?\d+$/, decimal: /^[+-]?(\d+(\.\d*)?|\.\d+)$/, double: /^([+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|[+-]?INF|NaN)$/, boolean: /^(true|false|1|0)$/,
-  date: /^-?\d{4,}-\d\d-\d\d(Z|[+-]\d\d:\d\d)?$/, time: /^\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/,
-  dateTime: /^-?\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/, hexBinary: /^([0-9a-fA-F]{2})*$/,
-};
-/** 리터럴의 글이 데이터타입에 맞는가. 확인할 수 없는 데이터타입은 맞는 것으로 본다. */
-export const wellTyped = (lexical, datatype) => !datatype.startsWith(XSD) || !LEXICAL[datatype.slice(XSD.length)] || LEXICAL[datatype.slice(XSD.length)].test(lexical);
+/**
+ * 자연 RDF 어휘 꼴: SQL 값을 글자 자리에 쓸 때의 글. XSD 정규형으로 적는다.
+ * XSD로 적을 수 없는 값(무한대인 날짜와 시각, 기원전 날짜)은 data error다: 잘못된 리터럴을 조용히 내지 않는다.
+ * @param {string} text 데이터베이스가 준 글 @param {string} kind SQL 타입의 종류
+ */
+export function naturalLexical(text, kind) {
+  const out = lexical(text, kind);
+  const datatype = NATURAL_DATATYPE[kind];
+  if (datatype && !wellTyped(out, datatype)) throw new R2rmlDataError(`${datatype.slice(XSD.length)}로 적을 수 없는 값입니다: ${text}`);
+  return out;
+}
+
 
 // RFC 3987의 iunreserved: ALPHA / DIGIT / "-" / "." / "_" / "~" / ucschar
 const UNRESERVED = /^(?:[A-Za-z0-9\-._~\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]|[\u{10000}-\u{1FFFD}\u{20000}-\u{2FFFD}\u{30000}-\u{3FFFD}\u{40000}-\u{4FFFD}\u{50000}-\u{5FFFD}\u{60000}-\u{6FFFD}\u{70000}-\u{7FFFD}\u{80000}-\u{8FFFD}\u{90000}-\u{9FFFD}\u{A0000}-\u{AFFFD}\u{B0000}-\u{BFFFD}\u{C0000}-\u{CFFFD}\u{D0000}-\u{DFFFD}\u{E1000}-\u{EFFFD}])$/u;

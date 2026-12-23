@@ -1,8 +1,9 @@
-// axioth r2rml: R2RML 매핑을 내 PostgreSQL에 실행해 N-Quads로 낸다. 읽기 전용이고, 결과는 화면이나 파일로만 간다.
+// axioth r2rml: R2RML 매핑을 내 PostgreSQL에 실행해 N-Quads로 낸다. 읽기 전용 트랜잭션에서 실행하고, 결과는 화면이나 파일로만 간다.
+// 매핑의 SQL은 그대로 실행되므로 그 SQL이 부르는 함수까지 막지는 못한다: 믿을 수 있는 매핑을 SELECT만 가진 역할로 실행해야 한다.
 // 적재본을 만들어 로컬 그래프에 넣는 일(axioth load)은 이 명령의 일이 아니다. 실행기를 직접 써 보는 길이다.
 import { createWriteStream } from 'node:fs';
-import { readFile, rename, rm } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { readFile, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import { planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
@@ -12,7 +13,9 @@ import { runPlan } from '../r2rml/execute.mjs';
 
 export const HELP = `axioth r2rml <매핑.ttl> [매핑.ttl …] --base <IRI> [옵션]
 
-  R2RML 매핑을 실행해 N-Quads를 낸다. 데이터베이스는 읽기만 한다.
+  R2RML 매핑을 읽기 전용 트랜잭션에서 실행해 N-Quads를 낸다.
+  매핑에 적힌 SQL(rr:sqlQuery)은 그대로 실행된다. 믿을 수 있는 매핑만, SELECT 권한만 가진 역할로 실행하라:
+  읽기 전용 트랜잭션은 SQL 안에서 부르는 함수가 하는 일까지 막지 못한다(axioth db test가 역할의 권한을 알려 준다).
 
   --base <IRI>         상대 IRI 앞에 붙일 기준 IRI (예: https://example.org/data/). 꼭 준다
   --out <파일>         결과를 이 파일로 쓴다. 없으면 화면에 낸다. 끝까지 성공했을 때만 파일이 생긴다
@@ -23,7 +26,8 @@ export const HELP = `axioth r2rml <매핑.ttl> [매핑.ttl …] --base <IRI> [�
 
 다루는 것: rr:tableName, rr:sqlQuery(SELECT·WITH·VALUES·TABLE로 시작하는 한 문장), 상수·열·틀 용어 맵, rr:termType,
 rr:datatype, rr:language, rr:class, 그래프 맵, 조인 조건이 있는 참조 목적어 맵. 값은 SQL 타입에 따라 XSD 정규형으로 적는다.
-NULL이 낀 트리플은 만들지 않는다. 같은 쿼드가 여러 번 나올 수 있다(행이 겹치면). rr:inverseExpression은 읽지 않는다.`;
+NULL이 낀 트리플은 만들지 않는다. 그래프 맵이 모두 NULL인 행의 트리플도 만들지 않는다. 같은 쿼드가 여러 번 나올 수 있다(행이 겹치면).
+rr:inverseExpression은 읽지 않는다.`;
 
 export default async function r2rml(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
@@ -36,6 +40,9 @@ export default async function r2rml(argv) {
   if (!/^[A-Za-z][A-Za-z0-9+.\-]*:\S*$/.test(values.base)) throw new Error('--base는 절대 IRI여야 합니다(예: https://example.org/data/).');
   const timeout = values.timeout === undefined ? undefined : Number(values.timeout);
   if (timeout !== undefined && !(timeout > 0 && timeout <= 3600)) throw new Error('--timeout은 1에서 3600 사이의 초입니다.');
+
+  // 쓸 곳이 있는지는 접속하기 전에 본다.
+  if (values.out && !(await stat(dirname(resolve(values.out))).then((d) => d.isDirectory(), () => false))) throw new Error(`--out: 폴더가 없습니다: ${dirname(resolve(values.out))}`);
 
   const files = await Promise.all(positionals.map(async (p) => ({ path: basename(p), text: await readFile(resolve(p), 'utf8') })));
   const steps = planR2rml(readR2rml(files), { base: values.base, only: values.only ?? [] });
@@ -56,12 +63,16 @@ export default async function r2rml(argv) {
   const target = values.out ? resolve(values.out) : null;
   const partial = target && target + '.part';
   const stream = target ? createWriteStream(partial) : process.stdout;
-  const write = async (text) => { if (!stream.write(text)) await once(stream, 'drain'); };
+  // 쓰다가 난 오류(디스크가 찼다, 권한이 없다)는 다음 쓰기에서 알린다.
+  let failed = null;
+  if (target) stream.on('error', (e) => { failed = e; });
+  const write = async (text) => { if (failed) throw new Error(`--out: ${failed.message}`); if (!stream.write(text)) await once(stream, 'drain'); };
   try {
     const counts = await runPlan(session, steps, write);
     if (target) {
       stream.end();
       await once(stream, 'finish');
+      if (failed) throw new Error(`--out: ${failed.message}`);
       await rename(partial, target);
     }
     for (const c of counts) console.error(`${c.map}: ${c.rows.toLocaleString('en')}행 → 쿼드 ${c.quads.toLocaleString('en')}개`);
