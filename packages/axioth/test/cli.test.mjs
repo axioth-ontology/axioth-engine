@@ -1,0 +1,60 @@
+// 명령 고르기: 첫 낱말이 cq면 질문 보드, 그 밖은 Workspace 명령. 종료 코드가 섞이지 않는지 본다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+function axioth(t, ...args) {
+  const dir = mkdtempSync(join(tmpdir(), 'axioth-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 이 컴퓨터의 로그인과 연결 파일, CI의 환경 변수가 끼어들지 않게 빈 폴더와 빈 환경에서 돌린다.
+  return spawnSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') } });
+}
+
+test('--version prints the package version', (t) => {
+  for (const flag of ['--version', '-V']) {
+    const r = axioth(t, flag);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout.trim(), 'axioth ' + pkg.version);
+  }
+});
+
+test('no command prints the usage and fails; help succeeds', (t) => {
+  const bare = axioth(t);
+  assert.equal(bare.status, 2);
+  assert.match(bare.stdout, /axioth cq/);
+  for (const args of [['--help'], ['-h'], ['help']]) assert.equal(axioth(t, ...args).status, 0);
+});
+
+test('an unknown command or option fails with exit code 2 and makes no request', (t) => {
+  const unknown = axioth(t, 'frobnicate');
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /axioth connect/);
+  const option = axioth(t, 'push', '--frobnicate');
+  assert.equal(option.status, 2);
+  assert.match(option.stderr, /Unknown option: --frobnicate/);
+});
+
+test('cq keeps its own help, options and exit code 1', (t) => {
+  const help = axioth(t, 'cq', '--help');
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^axioth cq \[options\]/);
+  // Workspace 명령의 옵션(--env)은 cq의 옵션이 아니다.
+  const mixed = axioth(t, 'cq', '--env', 'dev');
+  assert.equal(mixed.status, 1);
+  assert.match(mixed.stderr, /^axioth: /);
+  const missing = axioth(t, 'cq');
+  assert.equal(missing.status, 1);
+});
+
+test('a Workspace command that needs a sign-in says so instead of prompting when there is no terminal', (t) => {
+  const r = axioth(t, 'projects');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Not signed in to https:\/\/workspace\.axioth\.com/);
+});

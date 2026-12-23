@@ -1,4 +1,46 @@
-# axioth cq: 질문 보드
+# axioth
+
+Axioth의 명령줄 도구다. 두 가지 일을 한다.
+
+| 명령 | 하는 일 | 네트워크 |
+| --- | --- | --- |
+| `axioth cq` | 질문 보드: 역량 질문, 질의, 온톨로지를 읽어 답할 수 있는 질문과 아직 없는 개념을 알려 준다 | 쓰지 않는다(`--public`을 줬을 때만) |
+| `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
+
+`axioth --help`가 전체 명령을, `axioth cq --help`가 질문 보드의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
+
+아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
+
+```bash
+pnpm install
+node packages/axioth/bin/axioth.mjs --help
+```
+
+계산과 판정(질문 보드의 분석, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. 사이트의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
+
+## Workspace 명령
+
+```bash
+axioth connect https://workspace.axioth.com   # 로그인하고 프로젝트를 고른 뒤 올릴 파일 목록만 보여 준다
+axioth push                                   # 새 파일과 바뀐 파일을 올린다
+axioth status                                 # 로그인, 연결된 프로젝트, 올릴 것
+```
+
+쓰는 법은 [Workspace CLI 문서](https://www.axioth.com/ko/docs/workspace-cli)에 있다. 이 명령들은 Workspace 앱이 `workspace.axioth.com/sdk/axioth-workspace.mjs`로 내려 주던 CLI를 옮겨 온 것이고, 명령, 옵션, 저장 파일이 같다.
+
+- 로그인: `axioth login`은 이 컴퓨터에서 토큰을 만들고 그 SHA-256 다이제스트만 승인 화면으로 보낸다. 토큰은 브라우저 주소에 실리지 않는다.
+- 저장 위치: 토큰은 `$AXIOTH_CONFIG_DIR`, 없으면 `$XDG_CONFIG_HOME/axioth`, 없으면 `~/.config/axioth`의 `credentials.json`(권한 0600)에 둔다. 폴더와 프로젝트의 연결은 저장소의 `.axioth/project*.json`에 두며 비밀값이 없다.
+- 올리는 파일: 모델 파일(RDF, SPARQL, `manifest.json`, `rules.json`, 판정 보고서)만 올린다. 판단은 `@axioth/core/file-kinds`가 한다.
+- 종료 코드: Workspace 명령은 실패하면 2, `axioth cq`는 오류가 있으면 1로 끝난다.
+
+서비스 코드에서 쓰는 클라이언트도 같은 패키지에 있다.
+
+```js
+import { sync } from 'axioth';
+sync('./ontology'); // AXIOTH_DSN이 있을 때만 올린다. 실패해도 서비스를 멈추지 않는다
+```
+
+## axioth cq: 질문 보드
 
 역량 질문(CQ)으로 온톨로지의 범위와 진척을 보여 준다. 질문 파일, 질의, 온톨로지를 읽어 다음을 계산한다.
 
@@ -10,9 +52,7 @@
 
 설치 없이 보려면 [www.axioth.com/ko/make/board](https://www.axioth.com/ko/make/board)에서 예시 보드를 보거나 파일을 넣어 본다. 같은 코드가 브라우저 안에서 돈다.
 
-## 쓰기
-
-아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
+### 쓰기
 
 ```bash
 node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out board.html
@@ -35,7 +75,7 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
 
 `areas`는 지도에서 영역을 놓을 순서다. 적지 않으면 질문 파일에 나온 순서를 따른다.
 
-## 보드에서 보는 것
+### 보드에서 보는 것
 
 - **질문**: 묻는 사람·영역·층으로 묶은 카드. 상태로 거르고 글로 찾는다.
 - **지도**: 영역마다 부채꼴 하나, 질문마다 점 하나. 안쪽 고리는 답할 수 있음, 가운데는 준비 중, 바깥 점선은 범위 밖. 아래에 묻는 사람 × 영역 표가 붙는다.
@@ -46,7 +86,7 @@ node packages/axioth/bin/axioth.mjs cq --config path/to/axioth.cq.json --out boa
 출력: 기본은 터미널 요약, `--md`는 PR 설명에 붙일 마크다운, `--doc`은 질문 목록까지 담은 문서, `--json`은 전체 결과, `--out`은 파일 하나짜리 HTML 보드.
 오류(없는 질의 파일, 없는 제약, 겹치는 ID)가 있으면 종료 코드 1로 끝난다. `--strict`는 주의도 실패로 본다.
 
-## 질문 표를 문서로 만들기
+### 질문 표를 문서로 만들기
 
 ```bash
 node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --doc > docs/questions.md
@@ -54,7 +94,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --doc > docs/ques
 
 질문을 답할 수 있음(층별), 준비 중(아직 없는 용어와 함께), 범위 밖(뺀 이유와 함께)으로 나눈 표와, 만들 개념, 질문 없는 데이터, 닿지 않는 용어를 한 문서로 낸다. 손으로 쓰던 질문 표를 대신한다. 원본은 질문 파일 하나가 되고, 문서는 CI에서 다시 만든다.
 
-## 공개 온톨로지와 견주기
+### 공개 온톨로지와 견주기
 
 ```bash
 node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --public
@@ -64,7 +104,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --public
 
 **이 옵션을 줬을 때만 네트워크를 쓴다.** 보내는 것은 용어의 끝 이름, 영어 라벨, 종류(클래스·속성)뿐이다. 네임스페이스, 정의, 질문, 질의, 데이터는 보내지 않는다. 서버는 받은 이름을 저장하지 않는다. 이름이 같다고 뜻이 같은 것은 아니므로 정의를 읽고 판단한다.
 
-## 고친 뒤에 견주기
+### 고친 뒤에 견주기
 
 ```bash
 # 기준을 저장해 둔다
@@ -75,7 +115,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-base
 
 새로 답할 수 있게 된 질문, 답할 수 없게 된 질문, 새 질문과 사라진 질문, 생기고 사라진 용어를 알려 준다. `--md` 출력은 PR 설명에 그대로 붙일 수 있다. 답할 수 있던 질문이 답할 수 없게 되면 종료 코드 1로 끝나므로 CI에서 막을 수 있다.
 
-## 질문 파일
+### 질문 파일
 
 질문의 배열이다. `test/fixtures/library/questions.json`이 예제다.
 
@@ -93,7 +133,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-base
 | `buildsOn` | 먼저 답해야 하는 질문의 ID |
 | `expected.description`, `expected.values` | 어떤 답이 나오면 맞는지 |
 
-## 계산 방식과 한계
+### 계산 방식과 한계
 
 - 질의를 실행하지 않는다. 글에서 `접두어:이름`과 `<IRI>`를 뽑는다. 변수로만 가리키는 용어(`?x a ?type`)는 찾지 못한다.
 - "답할 수 있음"은 질문 파일의 `implemented`를 따른다. 실제로 통과하는지는 프로젝트의 테스트가 정한다.
@@ -104,5 +144,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-base
 ## 테스트
 
 ```bash
-npm run test:cli
+pnpm run test:cli
 ```
+
+`@axioth/core`와 이 패키지의 테스트를 함께 돌린다. Workspace 명령의 테스트는 `fetch`를 가짜로 바꿔 돌리므로 네트워크를 쓰지 않는다.
