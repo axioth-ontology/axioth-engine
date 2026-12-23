@@ -26,5 +26,8 @@
     "@axioth/core": "workspace:*",
     "pg": "^8.23.1"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "rdf-isomorphic": "^2.0.2"
+  }
 }

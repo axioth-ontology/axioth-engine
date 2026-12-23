@@ -1,0 +1,454 @@
+{
+  "suite": "https://dvcs.w3.org/hg/rdb2rdf-tests/raw-file/default/rdb2rdf-ts.zip",
+  "sha256": "128270b483042fd7612e10c071c3b81eb44c1c534f341ec6d5c2286675781f71",
+  "database": "PostgreSQL",
+  "summary": {
+    "total": 63,
+    "pass": 63,
+    "fail": 0,
+    "excluded": 0
+  },
+  "cases": [
+    {
+      "id": "R2RMLTC0000",
+      "title": "one table, one column, zero rows",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 0개"
+    },
+    {
+      "id": "R2RMLTC0001a",
+      "title": "One column mapping, subject URI generation by using rr:template",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0001b",
+      "title": "One column mapping, generation of a BlankNode subject by using rr:termType",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0002a",
+      "title": "Two columns mapping, generation of a subject URI by the concatenation of two column values",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0002b",
+      "title": "Two columns mapping, generation of a BlankNode subject by using rr:template and rr:termType",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0002c",
+      "title": "Two columns mapping, an undefined SQL identifier",
+      "expects": "error",
+      "result": "pass",
+      "detail": "PostgreSQL: TriplesMap1: column t.IDs does not exist"
+    },
+    {
+      "id": "R2RMLTC0002d",
+      "title": "Two columns mapping, generation of a BlankNode subject by using a SQL Query that concatenates two columns",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0002e",
+      "title": "Two columns mapping, an undefined rr:tableName",
+      "expects": "error",
+      "result": "pass",
+      "detail": "PostgreSQL: TriplesMap1: relation \"Students\" does not exist"
+    },
+    {
+      "id": "R2RMLTC0002f",
+      "title": "Two columns mapping, delimited identifiers referenced as regular identifiers",
+      "expects": "error",
+      "result": "pass",
+      "detail": "PostgreSQL: TriplesMap1: column t.id does not exist"
+    },
+    {
+      "id": "R2RMLTC0002g",
+      "title": "Two columns mapping, invalid SQL query",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1의 rr:sqlQuery: SELECT, WITH, VALUES, TABLE로 시작하는 읽기 문장만 받습니다."
+    },
+    {
+      "id": "R2RMLTC0002h",
+      "title": "Two columns mapping, duplicate column name in SELECT",
+      "expects": "error",
+      "result": "pass",
+      "detail": "PostgreSQL: TriplesMap1: column \"id\" does not exist"
+    },
+    {
+      "id": "R2RMLTC0002i",
+      "title": "Two columns mapping, SQL Version identifier",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0002j",
+      "title": "Two columns mapping, qualified column names",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0003a",
+      "title": "Three columns mapping, undefined SQL Version identifier",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1: 지원하지 않는 rr:sqlVersion입니다: http://www.w3.org/ns/r2rml#SQL1979"
+    },
+    {
+      "id": "R2RMLTC0003b",
+      "title": "Three columns mapping, concatenation of columns, by using a rr:sqlQuery to produce literal",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0003c",
+      "title": "Three columns mapping, by using a rr:template to produce literal",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0004a",
+      "title": "Two column mapping, from one row table to two different triples",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0004b",
+      "title": "Two column mapping, presence of rr:termType rr:Literal on rr:subjectMap",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1의 주어 맵: subject 자리에는 rr:Literal을 만들 수 없습니다."
+    },
+    {
+      "id": "R2RMLTC0005a",
+      "title": "Typing of resources",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0005b",
+      "title": "Default mapping",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 8개"
+    },
+    {
+      "id": "R2RMLTC0006a",
+      "title": "Long form of R2RML by using rr:constant in rr:subjectMap, rr:predicateMap, rr:objectMap and rr:graphMap",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0007a",
+      "title": "Typing resources by relying on rdf:type predicate",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0007b",
+      "title": "Assigning triples to Named Graphs",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 2개"
+    },
+    {
+      "id": "R2RMLTC0007c",
+      "title": "One column mapping, using rr:class",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0007d",
+      "title": "One column mapping, specifying an rr:predicateObjectMap with rdf:type",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0007e",
+      "title": "One column mapping, using rr:graphMap and rr:class",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0007f",
+      "title": "One column mapping, using rr:graphMap and specifying an rr:predicateObjectMap with rdf:type",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0007g",
+      "title": "Assigning triples to the default graph",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 2개"
+    },
+    {
+      "id": "R2RMLTC0007h",
+      "title": "Assigning triples to a non-IRI named graph",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1의 주어 맵의 그래프 맵: graph 자리에는 rr:Literal을 만들 수 없습니다."
+    },
+    {
+      "id": "R2RMLTC0008a",
+      "title": "Generation of triples to a target graph by using rr:graphMap and rr:template",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0008b",
+      "title": "Generation of triples referencing object map",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 5개"
+    },
+    {
+      "id": "R2RMLTC0008c",
+      "title": "Generation of triples by using multiple predicateMaps within a rr:predicateObjectMap",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 2개"
+    },
+    {
+      "id": "R2RMLTC0009a",
+      "title": "Generation of triples from foreign key relations",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0009b",
+      "title": "Generation of triples to multiple graphs",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 8개"
+    },
+    {
+      "id": "R2RMLTC0009c",
+      "title": "Unnamed column in a logical table",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 2개"
+    },
+    {
+      "id": "R2RMLTC0009d",
+      "title": "Named column in logical table",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0010a",
+      "title": "Template with table column with special chars",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0010b",
+      "title": "Template with table columns with special chars",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0010c",
+      "title": "Template with table columns with special chars and backslashes",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 3개"
+    },
+    {
+      "id": "R2RMLTC0011a",
+      "title": "M to M relation, by using a SQL query",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 19개"
+    },
+    {
+      "id": "R2RMLTC0011b",
+      "title": "M to M relation, by using an additional Triples Map",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 16개"
+    },
+    {
+      "id": "R2RMLTC0012a",
+      "title": "Duplicate tuples generate same blank node",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0012b",
+      "title": "Duplicate tuples generate same blank node",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0012c",
+      "title": "TriplesMap without subjectMap",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1: 주어 맵이 꼭 하나 있어야 합니다(0개)."
+    },
+    {
+      "id": "R2RMLTC0012d",
+      "title": "TriplesMap with two subjectMap",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1: 주어 맵이 꼭 하나 있어야 합니다(2개)."
+    },
+    {
+      "id": "R2RMLTC0012e",
+      "title": "Default mapping",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 16개"
+    },
+    {
+      "id": "R2RMLTC0013a",
+      "title": "Generation of empty triples from referenced columns that have null values",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0014a",
+      "title": "Subjectmap with rr:inverseExpression",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0014b",
+      "title": "Triplesmaps with rr:inverseExpression and rr:joinCondition",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 14개"
+    },
+    {
+      "id": "R2RMLTC0014c",
+      "title": "Triplesmaps with rr:inverseExpression, rr:joinCondition, and referencing object maps",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 14개"
+    },
+    {
+      "id": "R2RMLTC0014d",
+      "title": "three tables, one primary key, one foreign key",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 1개"
+    },
+    {
+      "id": "R2RMLTC0015a",
+      "title": "Generation of language tags from a table with language information",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 4개"
+    },
+    {
+      "id": "R2RMLTC0015b",
+      "title": "Generation of language tags from a table with language information, and a term map with invalid rr:language value",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlError: TriplesMap1의 술어·목적어 맵 1의 목적어 맵: 유효한 언어 태그가 아닙니다: english"
+    },
+    {
+      "id": "R2RMLTC0016a",
+      "title": "Table with datatypes: string and integer",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 15개"
+    },
+    {
+      "id": "R2RMLTC0016b",
+      "title": "Table with datatypes: real and float",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 9개"
+    },
+    {
+      "id": "R2RMLTC0016c",
+      "title": "Table with datatypes: date and timestamp",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 9개"
+    },
+    {
+      "id": "R2RMLTC0016d",
+      "title": "Table with datatypes, boolean conversions",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 6개"
+    },
+    {
+      "id": "R2RMLTC0016e",
+      "title": "Table with datatypes, binary column",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 6개"
+    },
+    {
+      "id": "R2RMLTC0018a",
+      "title": "Generation of triples by using CHAR datatype column",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 9개"
+    },
+    {
+      "id": "R2RMLTC0019a",
+      "title": "Generation of triples by using IRI value in columns",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 2개"
+    },
+    {
+      "id": "R2RMLTC0019b",
+      "title": "Generation of triples by using IRI value in columns, with data error",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlDataError: TriplesMap1, 3번째 행: IRI로 쓸 수 없는 값입니다: Juan Daniel"
+    },
+    {
+      "id": "R2RMLTC0020a",
+      "title": "Generation of triples by using IRI value in columns",
+      "expects": "output",
+      "result": "pass",
+      "detail": "쿼드 5개"
+    },
+    {
+      "id": "R2RMLTC0020b",
+      "title": "Generation of triples by using IRI value in columns, with data errors",
+      "expects": "error",
+      "result": "pass",
+      "detail": "R2rmlDataError: TriplesMap1, 5번째 행: IRI로 쓸 수 없는 값입니다: Emily Smith"
+    }
+  ]
+}

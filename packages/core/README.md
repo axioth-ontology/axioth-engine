@@ -9,6 +9,9 @@
 | `@axioth/core/cq/*` | 질문 보드: 질문 × 용어 분석(`analyze.mjs`), 온톨로지·제약·데이터 읽기(`ontology.mjs`), 질의에서 용어 뽑기(`sparql-terms.mjs`), 범위 검사(`scope.mjs`), 보고서(`report.mjs`), 두 시점 비교(`compare.mjs`), 보드 문서와 화면(`board-html.mjs`, `board-client.js`, `board.css`, `board-tokens.css`) |
 | `@axioth/core/cq/public-terms.mjs` | 같은 이름의 공개 온톨로지 용어 찾기. 부를 때만 Axioth 공개 API에 용어 이름을 보낸다 |
 | `@axioth/core/db-schema` | 데이터베이스에서 읽은 스키마를 위 파서가 읽는 DDL로 내기(`schemaDdl`), 한도 세기(`schemaProblems`), 표본 행을 `INSERT` 문으로 내기(`rowsInsert`) |
+| `@axioth/core/r2rml-plan` | R2RML 실행 계획: 매핑 문서를 읽고 검사해(`readR2rml`) 실행할 SQL과 "행 → 쿼드" 함수로 바꾼다(`planR2rml`). 데이터베이스에 접속하지 않는다 |
+| `@axioth/core/r2rml-values` | SQL 값 → RDF 용어: 자연 매핑과 XSD 정규형(`naturalLexical`), IRI 안전 변환(`iriSafe`), N-Quads 한 줄 쓰기(`quadLine`) |
+| `@axioth/core/r2rml` | R2RML 매핑과 코드 표를 화면에 보이려고 읽기(`readMapping`, `readCodes`, `readSources`). 사람이 볼 요약이고, 실행에는 위의 `r2rml-plan`을 쓴다 |
 | `@axioth/core/file-kinds` | 프로젝트 파일의 종류(`kindOf`)와 올리기가 받는 파일(`isModelFile`, `readable`) |
 
 아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`).

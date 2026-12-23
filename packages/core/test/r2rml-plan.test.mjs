@@ -1,0 +1,214 @@
+// R2RML 실행 계획: 값의 정규형, IRI 안전 변환, 매핑 읽기와 검사, SQL 만들기, 행에서 쿼드 만들기. 데이터베이스 없이 돈다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { R2rmlError, checkQuery, parseTemplate, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
+import { R2rmlDataError, blankLabel, iriSafe, naturalLexical, quadLine, toIri, wellTyped } from '@axioth/core/r2rml-values';
+
+const XSD = 'http://www.w3.org/2001/XMLSchema#';
+const P = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix ex: <http://example.com/ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
+const BASE = 'http://example.com/base/';
+const plan = (ttl, options = {}) => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), { base: BASE, ...options });
+const lines = (step, row, kinds) => step.quads(row, kinds ?? row.map(() => 'string')).map(quadLine).join('');
+
+test('naturalLexical writes each SQL type in its XSD canonical form', () => {
+  const cases = [
+    ['integer', '42', '42'], ['integer', '-7', '-7'],
+    ['decimal', '80.2500', '80.25'], ['decimal', '30', '30.0'], ['decimal', '-0.50', '-0.5'], ['decimal', '0.00', '0.0'], ['decimal', '007', '7.0'],
+    ['double', '80.25', '8.025E1'], ['double', '1.65', '1.65E0'], ['double', '30', '3.0E1'], ['double', '0', '0.0E0'], ['double', '-0.001', '-1.0E-3'], ['double', '1e+20', '1.0E20'],
+    ['double', '1.5e-07', '1.5E-7'], ['double', '100', '1.0E2'], ['double', 'NaN', 'NaN'], ['double', 'Infinity', 'INF'], ['double', '-Infinity', '-INF'],
+    ['boolean', 't', 'true'], ['boolean', 'f', 'false'],
+    ['date', '1981-10-10', '1981-10-10'], ['time', '12:12:22', '12:12:22'], ['timetz', '12:12:22+00', '12:12:22Z'], ['timetz', '12:12:22+05:30', '12:12:22+05:30'],
+    ['timestamp', '2009-10-10 12:12:22', '2009-10-10T12:12:22'], ['timestamp', '2009-10-10 12:12:22.5', '2009-10-10T12:12:22.5'],
+    ['timestamptz', '2009-10-10 12:12:22+00', '2009-10-10T12:12:22Z'], ['timestamptz', '2009-10-10 12:12:22.25-08', '2009-10-10T12:12:22.25-08:00'],
+    ['binary', '\\x89504e47', '89504E47'], ['string', 'Venus   ', 'Venus   '],
+  ];
+  for (const [kind, text, expected] of cases) assert.equal(naturalLexical(text, kind), expected, `${kind} ${text}`);
+  assert.throws(() => naturalLexical('abc', 'double'), R2rmlDataError);
+  assert.throws(() => naturalLexical('NaN', 'decimal'), R2rmlDataError);
+});
+
+test('iriSafe percent-encodes everything outside iunreserved, octet by octet', () => {
+  // 권고안 7.3절의 예.
+  assert.equal(iriSafe('42'), '42');
+  assert.equal(iriSafe('Hello World!'), 'Hello%20World%21');
+  assert.equal(iriSafe('2011-08-23T22:17:00Z'), '2011-08-23T22%3A17%3A00Z');
+  assert.equal(iriSafe('~A_17.1-2'), '~A_17.1-2');
+  assert.equal(iriSafe('葉篤正'), '葉篤正');
+  assert.equal(iriSafe('a/b?c#d%e'), 'a%2Fb%3Fc%23d%25e');
+  // 유로 기호는 ucschar라 그대로 두고, 사설 영역 글자는 UTF-8 옥텟마다 바꾼다.
+  assert.equal(iriSafe('€'), '€');
+  assert.equal(iriSafe('\uE000'), '%EE%80%80');
+  assert.equal(iriSafe('é'), 'é');
+  assert.equal(iriSafe('\u007F'), '%7F');
+  assert.equal(iriSafe('한글 😀'), '한글%20😀');
+});
+
+test('toIri keeps an absolute IRI, puts the base before a relative one, and refuses what is not an IRI', () => {
+  assert.equal(toIri('http://example.com/ns#Jhon', BASE), 'http://example.com/ns#Jhon');
+  assert.equal(toIri('Carlos', BASE), BASE + 'Carlos');
+  assert.equal(toIri('urn:isbn:1', BASE), 'urn:isbn:1');
+  for (const bad of ['Juan Daniel', 'a<b', 'tab\there', 'http://example.com/a b', 'x"y', 'a\\b', '{x}']) assert.throws(() => toIri(bad, BASE), R2rmlDataError, bad);
+});
+
+test('blankLabel gives equal strings equal names and different strings different names', () => {
+  assert.equal(blankLabel('Bob Smith'), blankLabel('Bob Smith'));
+  const labels = ['Bob Smith', 'Bob_Smith', 'BobSmith', 'Bob_20_Smith', '', ' '].map(blankLabel);
+  assert.equal(new Set(labels).size, labels.length);
+  for (const l of labels) assert.match(l, /^[A-Za-z0-9_]+$/);
+});
+
+test('wellTyped checks the datatypes of the natural mapping and lets others through', () => {
+  assert.equal(wellTyped('12', XSD + 'integer'), true);
+  assert.equal(wellTyped('twelve', XSD + 'integer'), false);
+  assert.equal(wellTyped('2009-10-10T12:12:22Z', XSD + 'dateTime'), true);
+  assert.equal(wellTyped('2009-10-10 12:12:22', XSD + 'dateTime'), false);
+  assert.equal(wellTyped('yes', XSD + 'boolean'), false);
+  assert.equal(wellTyped('anything', XSD + 'string'), true);
+  assert.equal(wellTyped('anything', 'http://example.com/myType'), true);
+});
+
+test('quadLine escapes literals and writes the graph only when there is one', () => {
+  const s = { type: 'iri', value: 'http://e/s' }, p = { type: 'iri', value: 'http://e/p' };
+  assert.equal(quadLine({ s, p, o: { type: 'literal', value: 'a "b"\\c\nd\re' }, g: null }), '<http://e/s> <http://e/p> "a \\"b\\"\\\\c\\nd\\re" .\n');
+  assert.equal(quadLine({ s: { type: 'blank', value: 'b1' }, p, o: { type: 'literal', value: 'x', language: 'en' }, g: { type: 'iri', value: 'http://e/g' } }), '_:b1 <http://e/p> "x"@en <http://e/g> .\n');
+  assert.equal(quadLine({ s, p, o: { type: 'literal', value: '1', datatype: XSD + 'integer' } }), `<http://e/s> <http://e/p> "1"^^<${XSD}integer> .\n`);
+});
+
+test('parseTemplate splits text and column references and honours the escapes', () => {
+  assert.deepEqual(parseTemplate('http://e/{"ID"}/{name}'), ['http://e/', { column: '"ID"' }, '/', { column: 'name' }]);
+  assert.deepEqual(parseTemplate('\\{\\{ {"ISO 3166"} \\}\\}'), ['{{ ', { column: '"ISO 3166"' }, ' }}']);
+  assert.deepEqual(parseTemplate('a\\\\b'), ['a\\b']);
+  for (const bad of ['{open', 'close}', '{a b}', '{a; drop table x}', '{}', '{t.a}']) assert.throws(() => parseTemplate(bad), R2rmlError, bad);
+});
+
+test('checkQuery accepts one reading statement and nothing else', () => {
+  assert.equal(checkQuery('  SELECT 1;  '), 'SELECT 1');
+  for (const ok of ['select * from t', 'WITH a AS (SELECT 1) SELECT * FROM a', 'VALUES (1), (2)', 'TABLE t', '(SELECT 1) UNION (SELECT 2)', "-- note\nSELECT ';' AS x, \"a;b\" FROM t /* ; */", "SELECT 'it''s; fine'"]) assert.doesNotThrow(() => checkQuery(ok), ok);
+  const bad = ['INSERT INTO t VALUES (1)', 'UPDATE t SET a = 1', 'DELETE FROM t', 'DROP TABLE t', 'SELECT 1; DROP TABLE t', 'SELECT 1; SELECT 2', 'COMMIT', 'SET statement_timeout = 0',
+    'BEGIN', 'CALL p()', 'COPY t TO STDOUT', 'EXPLAIN ANALYZE DELETE FROM t', 'DO $$ BEGIN END $$', 'SELECT $$;$$', "SELECT 'open", '/* open', 'SELECTED', ''];
+  for (const sql of bad) assert.throws(() => checkQuery(sql), R2rmlError, sql);
+});
+
+test('a mapping that breaks the Recommendation is refused with a reason', () => {
+  const tm = (body) => `<#M> a rr:TriplesMap ; ${body} .`;
+  const lt = 'rr:logicalTable [ rr:tableName "t" ] ;';
+  const cases = [
+    [tm('rr:subjectMap [ rr:template "x/{id}" ]'), /rr:logicalTable/],
+    [tm('rr:logicalTable [ rr:tableName "t" ; rr:sqlQuery "SELECT 1" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /꼭 하나/],
+    [tm('rr:logicalTable [ rr:tableName "t; DROP TABLE x" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /SQL 식별자/],
+    [tm('rr:logicalTable [ rr:tableName "a.b.c.d" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /SQL 식별자/],
+    [tm('rr:logicalTable [ rr:sqlQuery "DELETE FROM t" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /읽기 문장/],
+    [tm('rr:logicalTable [ rr:sqlQuery "SELECT 1" ; rr:sqlVersion rr:Oracle ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /sqlVersion/],
+    [tm(lt), /주어 맵이 꼭 하나/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:subject ex:b'), /주어 맵이 꼭 하나/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ; rr:column "id" ]'), /꼭 하나/],
+    [tm(lt + 'rr:subjectMap [ rr:termType rr:IRI ]'), /꼭 하나/],
+    [tm(lt + 'rr:subjectMap [ rr:column "id" ; rr:termType rr:Literal ]'), /subject 자리/],
+    [tm(lt + 'rr:subjectMap [ rr:column "id; x" ]'), /열 이름/],
+    [tm(lt + 'rr:subjectMap [ rr:constant "literal" ]'), /IRI여야/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ; rr:graphMap [ rr:column "g" ; rr:termType rr:BlankNode ] ]'), /graph 자리/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicateMap [ rr:column "p" ; rr:termType rr:Literal ] ; rr:object ex:o ]'), /predicate 자리/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ]'), /술어와 목적어/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:column "n" ; rr:language "english" ] ]'), /언어 태그/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:column "n" ; rr:language "en" ; rr:datatype xsd:string ] ]'), /함께/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:template "a/{n}" ; rr:termType rr:IRI ; rr:language "en" ] ]'), /리터럴에만/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:parentTriplesMap <#Nope> ] ]'), /가리키는 TriplesMap이 없습니다: Nope/],
+    [tm(lt + 'rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:parentTriplesMap <#M> ; rr:joinCondition [ rr:child "a" ] ] ]'), /rr:child와 rr:parent/],
+    ['this is not turtle {', /m\.ttl/],
+  ];
+  for (const [ttl, message] of cases) assert.throws(() => plan(ttl), (e) => e instanceof R2rmlError && message.test(e.message), ttl);
+  for (const tag of ['en', 'en-US', 'ko', 'zh-Hans', 'fil', 'x-klingon', 'de-CH-1996']) assert.doesNotThrow(() => plan(tm(lt + `rr:subjectMap [ rr:template "a/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:column "n" ; rr:language "${tag}" ] ]`)), tag);
+});
+
+test('one query per TriplesMap selects just the referenced columns, written as they are in the mapping', () => {
+  const [step, ...rest] = plan(`<#Book> a rr:TriplesMap ;
+    rr:logicalTable [ rr:tableName "lib.\\"Book\\"" ] ;
+    rr:subjectMap [ rr:template "book/{\\"ID\\"}" ; rr:class ex:Book ; rr:graph ex:G ] ;
+    rr:predicateObjectMap [ rr:predicate ex:title ; rr:objectMap [ rr:column "title" ; rr:language "en" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:pages, ex:size ; rr:objectMap [ rr:column "pages" ] ; rr:graph rr:defaultGraph ] ;
+    rr:predicateObjectMap [ rr:predicate ex:label ; rr:objectMap [ rr:template "{title} ({\\"ID\\"})" ; rr:termType rr:Literal ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:kind ; rr:object ex:Printed, "book" ] .`);
+  assert.equal(rest.length, 0);
+  assert.equal(step.map, 'Book');
+  assert.equal(step.sql, 'SELECT t."ID" AS c0, t.title AS c1, t.pages AS c2\nFROM lib."Book" AS t');
+  assert.equal(lines(step, ['7', 'A & B', '120'], ['integer', 'string', 'integer']), [
+    `<${BASE}book/7> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.com/ns#Book> <http://example.com/ns#G> .`,
+    `<${BASE}book/7> <http://example.com/ns#title> "A & B"@en <http://example.com/ns#G> .`,
+    // 주어의 그래프와 술어·목적어 맵의 그래프(여기서는 기본 그래프) 양쪽에 들어간다.
+    `<${BASE}book/7> <http://example.com/ns#pages> "120"^^<${XSD}integer> <http://example.com/ns#G> .`,
+    `<${BASE}book/7> <http://example.com/ns#pages> "120"^^<${XSD}integer> .`,
+    `<${BASE}book/7> <http://example.com/ns#size> "120"^^<${XSD}integer> <http://example.com/ns#G> .`,
+    `<${BASE}book/7> <http://example.com/ns#size> "120"^^<${XSD}integer> .`,
+    `<${BASE}book/7> <http://example.com/ns#label> "A & B (7)" <http://example.com/ns#G> .`,
+    `<${BASE}book/7> <http://example.com/ns#kind> <http://example.com/ns#Printed> <http://example.com/ns#G> .`,
+    `<${BASE}book/7> <http://example.com/ns#kind> "book" <http://example.com/ns#G> .`,
+  ].join('\n') + '\n');
+  // NULL: 그 값이 든 트리플만 빠진다. 주어가 NULL이면 그 행에서는 아무것도 나오지 않는다.
+  const partial = lines(step, ['7', null, null], ['integer', 'string', 'integer']);
+  assert.doesNotMatch(partial, /title|pages|size|label/);
+  assert.match(partial, /22-rdf-syntax-ns#type/);
+  assert.match(partial, /kind/);
+  assert.equal(lines(step, [null, 'A', '1'], ['integer', 'string', 'integer']), '');
+});
+
+test('a logical table from rr:sqlQuery is wrapped as a subquery; a mapping of constants still reads the rows', () => {
+  const [step] = plan(`<#M> rr:logicalTable [ rr:sqlQuery """SELECT id, upper(name) AS n FROM person -- people
+      ;""" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:has ; rr:objectMap [ rr:column "n" ] ] .
+    <#C> rr:logicalTable [ rr:tableName "person" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Listed ] .`, { only: ['M'] });
+  assert.equal(step.sql, 'SELECT t.n AS c0\nFROM (\nSELECT id, upper(name) AS n FROM person -- people\n) AS t');
+  const [constants] = plan('<#C> rr:logicalTable [ rr:tableName "person" ] ; rr:subject ex:Everyone ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Listed ] .');
+  assert.equal(constants.sql, 'SELECT 1 AS c0\nFROM person AS t');
+  assert.equal(lines(constants, ['1'], ['integer']), '<http://example.com/ns#Everyone> <http://example.com/ns#is> <http://example.com/ns#Listed> .\n');
+});
+
+test('term types and datatypes: IRIs, blank nodes, natural literals, overrides and data errors', () => {
+  const [step] = plan(`<#M> rr:logicalTable [ rr:tableName "t" ] ;
+    rr:subjectMap [ rr:column "k" ; rr:termType rr:BlankNode ] ;
+    rr:predicateObjectMap [ rr:predicate ex:home ; rr:objectMap [ rr:column "url" ; rr:termType rr:IRI ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:price ; rr:objectMap [ rr:column "price" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:code ; rr:objectMap [ rr:column "price" ; rr:datatype ex:money ] ] ;
+    rr:predicateObjectMap [ rr:predicateMap [ rr:template "http://example.com/p/{k}" ] ; rr:objectMap [ rr:template "http://example.com/at/{since}" ] ] .`);
+  assert.equal(step.sql, 'SELECT t.k AS c0, t.url AS c1, t.price AS c2, t.since AS c3\nFROM t AS t');
+  const kinds = ['string', 'string', 'decimal', 'timestamptz'];
+  assert.equal(lines(step, ['a b', 'page', '80.2500', null], kinds), [
+    `_:${blankLabel('a b')} <http://example.com/ns#home> <${BASE}page> .`,
+    `_:${blankLabel('a b')} <http://example.com/ns#price> "80.25"^^<${XSD}decimal> .`,
+    `_:${blankLabel('a b')} <http://example.com/ns#code> "80.25"^^<http://example.com/ns#money> .`,
+  ].join('\n') + '\n');
+  // 틀 안에서는 값의 자연 어휘 꼴을 IRI 안전하게 바꿔 넣는다.
+  assert.match(lines(step, ['k1', null, null, '2026-12-23 01:02:03+00'], kinds), /<http:\/\/example\.com\/p\/k1> <http:\/\/example\.com\/at\/2026-12-23T01%3A02%3A03Z> \./);
+  // 덮어쓴 데이터타입에 맞지 않는 값과, IRI가 될 수 없는 값은 data error다.
+  const [typed] = plan('<#D> rr:logicalTable [ rr:tableName "t" ] ; rr:subject ex:s ; rr:predicateObjectMap [ rr:predicate ex:since ; rr:objectMap [ rr:column "since" ; rr:datatype xsd:date ] ] .');
+  assert.equal(lines(typed, ['2026-12-23'], ['date']), `<http://example.com/ns#s> <http://example.com/ns#since> "2026-12-23"^^<${XSD}date> .\n`);
+  assert.throws(() => typed.quads(['2026-12-23 01:02:03+00'], ['timestamptz']), (e) => e instanceof R2rmlDataError && /date/.test(e.message));
+  assert.throws(() => step.quads(['k', 'not an iri', null, null], kinds), R2rmlDataError);
+});
+
+test('a referencing object map with join conditions becomes a join query; without them the parent subject is made from the same row', () => {
+  const steps = plan(`<#Book> rr:logicalTable [ rr:tableName "book" ] ;
+    rr:subjectMap [ rr:template "http://example.com/book/{id}" ; rr:graph ex:Books ] ;
+    rr:predicateObjectMap [ rr:predicate ex:writtenBy ; rr:graph ex:Links ; rr:objectMap [ rr:parentTriplesMap <#Author> ; rr:joinCondition [ rr:child "author_id" ; rr:parent "id" ], [ rr:child "tenant" ; rr:parent "tenant" ] ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:sameRowAs ; rr:objectMap [ rr:parentTriplesMap <#BookAlias> ] ] .
+    <#Author> rr:logicalTable [ rr:sqlQuery "SELECT * FROM author WHERE active" ] ; rr:subjectMap [ rr:template "http://example.com/author/{id}" ; rr:class ex:Author ; rr:graph ex:Authors ] .
+    <#BookAlias> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "http://example.com/item/{isbn}" ] .`, { only: ['Book'] });
+  assert.deepEqual(steps.map((s) => s.map), ['Book', 'Book']);
+  assert.equal(steps[0].sql, 'SELECT t.id AS c0, t.isbn AS c1\nFROM book AS t');
+  assert.equal(lines(steps[0], ['1', '978'], ['integer', 'string']), '<http://example.com/book/1> <http://example.com/ns#sameRowAs> <http://example.com/item/978> <http://example.com/ns#Books> .\n');
+  assert.match(steps[1].sql, /^SELECT child\.id AS c0, parent\.id AS c1\nFROM book AS child,\n     \(\nSELECT \* FROM author WHERE active\n\) AS parent\nWHERE /);
+  const where = steps[1].sql.split('\nWHERE ')[1].split(' AND ').sort();
+  assert.deepEqual(where, ['child.author_id = parent.id', 'child.tenant = parent.tenant']);
+  // 목적어는 부모의 주어다. 그래프는 자식의 것만 쓴다(부모의 그래프와 클래스는 따라오지 않는다).
+  assert.equal(lines(steps[1], ['1', '9'], ['integer', 'integer']), [
+    '<http://example.com/book/1> <http://example.com/ns#writtenBy> <http://example.com/author/9> <http://example.com/ns#Books> .',
+    '<http://example.com/book/1> <http://example.com/ns#writtenBy> <http://example.com/author/9> <http://example.com/ns#Links> .',
+  ].join('\n') + '\n');
+});
+
+test('--only picks triples maps by name or IRI and names what exists when it finds none', () => {
+  const ttl = '<#A> rr:logicalTable [ rr:tableName "a" ] ; rr:subjectMap [ rr:template "a/{id}" ] . <#B> rr:logicalTable [ rr:tableName "b" ] ; rr:subjectMap [ rr:template "b/{id}" ] .';
+  assert.deepEqual(plan(ttl).map((s) => s.map), ['A', 'B']);
+  assert.deepEqual(plan(ttl, { only: ['B'] }).map((s) => s.map), ['B']);
+  assert.deepEqual(plan(ttl, { only: ['file:///m.ttl#A'] }).map((s) => s.map), ['A']);
+  assert.throws(() => plan(ttl, { only: ['C'] }), /"C"이라는 TriplesMap이 없습니다. 있는 것: A, B/);
+  assert.throws(() => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), {}), /기준 IRI/);
+});

@@ -51,6 +51,14 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
         const r = await send(text, values);
         return { rows: r.rows, fields: r.fields.map((f) => f.name) };
       },
+      /**
+       * 한 문장을 실행하되 값을 바꾸지 않고 데이터베이스가 준 글 그대로 받는다(char(n)의 채움 공백, 수의 표기가 그대로다).
+       * fields에는 열마다의 타입 OID가 있다. 값의 뜻을 우리가 정해야 하는 R2RML 실행이 쓴다.
+       */
+      async queryText(text, values = []) {
+        const r = await client.query({ text, values, queryMode: 'extended', rowMode: 'array', types: { getTypeParser: () => (v) => v } });
+        return { rows: r.rows, fields: (r.fields ?? []).map((f) => ({ name: f.name, type: f.dataTypeID })) };
+      },
       async close() {
         await client.query('ROLLBACK').catch(() => {});
         await client.end().catch(() => {});

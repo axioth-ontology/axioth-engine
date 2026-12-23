@@ -10,6 +10,9 @@
     "./draft": "./src/draft.ts",
     "./file-kinds": "./src/file-kinds.mjs",
     "./db-schema": "./src/db-schema.mjs",
+    "./r2rml": "./src/r2rml.mjs",
+    "./r2rml-plan": "./src/r2rml-plan.mjs",
+    "./r2rml-values": "./src/r2rml-values.mjs",
     "./cq/*": "./src/cq/*"
   },
   "files": ["src", "LICENSE"],

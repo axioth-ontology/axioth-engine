@@ -272,6 +272,8 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
                                (reads local files only; axioth cq --help lists the options)
   axioth db <command>          read your PostgreSQL read-only: add, test, schema, sample
                                (the connection stays on this computer; axioth db --help)
+  axioth r2rml <mapping.ttl>   run an R2RML mapping on that database and write N-Quads
+                               (read-only; axioth r2rml --help)
 
   axioth connect <URL>         sign in, link a project and preview the file list (no upload)
                                use the project URL or Workspace address to pick a project
