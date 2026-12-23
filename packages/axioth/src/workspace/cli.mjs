@@ -45,7 +45,8 @@ async function folderLinks(from, profile) {
       const link = await readJson(file);
       if (profile && link && norm(link.url || '') !== targets[profile])
         throw new Error(`Unexpected Workspace URL in ${file}. Check the link before continuing.`);
-      return { scoped, link: link ? { ...link, root: dir, file } : null };
+      // A project.json that holds only local settings (base, db …) is not a link.
+      return { scoped, link: link?.project ? { ...link, root: dir, file } : null };
     }
     if (dirname(dir) === dir) return { scoped: false, link: null };
   }
@@ -259,11 +260,25 @@ async function link(ctx, flags, want, out = console.log) {
   return ctx.link;
 }
 
+// What a link file says about the Workspace link; every other key (base, db, keep: the local program's
+// settings, see project.mjs) belongs to someone else and is kept when the link is rewritten or removed.
+const LINK_KEYS = ['url', 'project', 'name', 'dir', 'as', 'connected'];
+const otherKeys = async (file) => Object.fromEntries(Object.entries((await readJson(file)) ?? {}).filter(([k]) => !LINK_KEYS.includes(k)));
+
 async function saveLink({ root, file, ...saved }) {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { dirname } = await import('node:path');
+  const kept = await otherKeys(file);
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(saved, null, 2) + '\n');
+  await writeFile(file, JSON.stringify({ ...saved, ...kept }, null, 2) + '\n');
+}
+
+/** Remove the link from its file; the file stays when it holds other settings. */
+async function removeLink(file) {
+  const { rm, writeFile } = await import('node:fs/promises');
+  const kept = await otherKeys(file);
+  if (Object.keys(kept).length) await writeFile(file, JSON.stringify(kept, null, 2) + '\n');
+  else await rm(file);
 }
 
 export const USAGE = `axioth: check an ontology against its questions, and connect a repository to an Axioth Workspace project.
@@ -274,6 +289,9 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
                                (the connection stays on this computer; axioth db --help)
   axioth r2rml <mapping.ttl>   run an R2RML mapping on that database and write N-Quads
                                (read-only; axioth r2rml --help)
+  axioth load                  run the mappings into a new local load and make it current
+  axioth loads                 list loads, switch (use <id>), rollback, rm <id>
+  axioth query <file.rq>       read-only SPARQL on the current load
 
   axioth connect <URL>         sign in, link a project and preview the file list (no upload)
                                use the project URL or Workspace address to pick a project
@@ -407,8 +425,7 @@ export async function main(argv) {
   }
   if (command === 'unlink') {
     if (!ctx.link?.file) return console.log('This folder is not linked.'), 0;
-    const { rm } = await import('node:fs/promises');
-    await rm(ctx.link.file);
+    await removeLink(ctx.link.file);
     console.log(`Removed ${ctx.link.file}.`);
     return 0;
   }

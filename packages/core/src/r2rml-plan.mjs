@@ -198,7 +198,14 @@ export function readR2rml(files) {
 }
 
 const columnsOf = (map) => (map.kind === 'column' ? [map.column] : map.kind === 'template' ? map.parts.filter((p) => typeof p !== 'string').map((p) => p.column) : []);
-const from = (logical, alias) => ('table' in logical ? `${logical.table} AS ${alias}` : `(\n${logical.sql}\n) AS ${alias}`);
+// 논리 테이블을 FROM 절로. limit을 주면 그 테이블에서 앞의 몇 행만 읽는다(순서는 정해져 있지 않다).
+const from = (logical, alias, limit) => {
+  if (!limit) return 'table' in logical ? `${logical.table} AS ${alias}` : `(\n${logical.sql}\n) AS ${alias}`;
+  return 'table' in logical ? `(SELECT * FROM ${logical.table} LIMIT ${limit}) AS ${alias}` : `(SELECT * FROM (\n${logical.sql}\n) AS axioth_all LIMIT ${limit}) AS ${alias}`;
+};
+
+/** 매핑에 적힌 그래프 맵(rr:graph, rr:graphMap)의 수. */
+export const graphMapCount = (mapping) => mapping.maps.reduce((n, m) => n + m.subject.graphs.length + m.poms.reduce((k, pom) => k + pom.graphs.length, 0), 0);
 
 /**
  * 용어 맵을 "행 → 용어" 함수로. get(열)은 { text, kind }나 null(NULL)을 준다.
@@ -241,17 +248,23 @@ const DEFAULT_GRAPH = RR + 'defaultGraph';
  * 실행 계획. TriplesMap마다 질의 하나, 조인 조건이 있는 참조 목적어 맵마다 질의 하나가 나온다.
  * @param {ReturnType<typeof readR2rml>} mapping
  * @param {{ base: string, only?: string[] }} options base: 상대 IRI 앞에 붙일 기준 IRI. only: 실행할 TriplesMap의 이름이나 IRI.
+ *   graphs: false면 매핑의 그래프 맵을 없는 것으로 친다. 모든 쿼드가 그래프 없이 한 번씩 나온다(그래프 맵이 NULL인 행도 나온다).
+ *   limitRows: 논리 테이블마다 읽을 행 수의 상한(표본 실행). 조인 질의에서는 자식과 부모의 논리 테이블 각각에 걸리므로,
+ *   부모 쪽 앞의 limitRows행 안에 짝이 없는 자식 행은 이어지지 않는다. 전체를 읽었을 때보다 관계가 적게 나온다.
  * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[]) => { s: object, p: object, o: object, g: object | null }[] }[]}
  *   views: 이 단계가 읽는 R2RML 뷰(rr:sqlQuery)의 SQL. 실행하는 쪽이 결과에 같은 이름의 열이 없는지 확인한다(권고안 5.2절).
  *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
  */
-export function planR2rml(mapping, { base, only = [] }) {
+export function planR2rml(mapping, { base, only = [], limitRows, graphs: useGraphs = true }) {
+  if (limitRows !== undefined && !(Number.isInteger(limitRows) && limitRows > 0)) throw new R2rmlError('limitRows는 1 이상의 정수입니다.');
   if (!base) throw new R2rmlError('기준 IRI(base)가 필요합니다.');
   const byId = new Map(mapping.maps.map((m) => [m.id, m]));
   const picked = only.length ? mapping.maps.filter((m) => only.includes(m.name) || only.includes(m.iri)) : mapping.maps;
   for (const o of only) if (!mapping.maps.some((m) => m.name === o || m.iri === o)) throw new R2rmlError(`"${o}"이라는 TriplesMap이 없습니다. 있는 것: ${mapping.maps.map((m) => m.name).join(', ')}`);
   const steps = [];
-  for (const tm of picked) {
+  // 그래프 맵을 쓰지 않을 때는 매핑에서 걷어 낸 사본으로 계획한다.
+  const bare = (tm) => (useGraphs ? tm : { ...tm, subject: { ...tm.subject, graphs: [] }, poms: tm.poms.map((pom) => ({ ...pom, graphs: [] })) });
+  for (const tm of picked.map(bare)) {
     // 그래프: 주어 맵의 그래프와 술어·목적어 맵의 그래프를 합친다. 하나도 없으면 기본 그래프다.
     const graphsOf = (maps, read) => {
       const out = [];
@@ -278,7 +291,7 @@ export function planR2rml(mapping, { base, only = [] }) {
     const reader = (row, kinds) => (i) => (row[i] === null || row[i] === undefined ? null : { text: row[i], kind: kinds[i] });
 
     // 1. TriplesMap 자신의 질의: 주어, 클래스, 참조가 아닌 목적어, 조인 조건 없는 참조(같은 행에서 부모의 주어를 만든다).
-    const main = query(from(tm.logical, 't'));
+    const main = query(from(tm.logical, 't', limitRows));
     const subject = main.bind(tm.subject, 't');
     const subjectGraphs = tm.subject.graphs.map((g) => main.bind(g, 't'));
     const poms = tm.poms.map((pom) => ({
@@ -313,7 +326,7 @@ export function planR2rml(mapping, { base, only = [] }) {
       for (const o of pom.objects) {
         if (o.kind !== 'ref' || !o.joins.length) continue;
         const parent = byId.get(o.parent);
-        const join = query(`${from(tm.logical, 'child')},\n     ${from(parent.logical, 'parent')}`, o.joins.map((j) => `child.${j.child} = parent.${j.parent}`).join(' AND '));
+        const join = query(`${from(tm.logical, 'child', limitRows)},\n     ${from(parent.logical, 'parent', limitRows)}`, o.joins.map((j) => `child.${j.child} = parent.${j.parent}`).join(' AND '));
         const childSubject = join.bind(tm.subject, 'child');
         const childGraphs = [...tm.subject.graphs, ...pom.graphs].map((g) => join.bind(g, 'child'));
         const predicates = pom.predicates.map((p) => join.bind(p, 'child'));

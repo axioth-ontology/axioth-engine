@@ -12,6 +12,7 @@
 | `@axioth/core/r2rml-plan` | R2RML 실행 계획: 매핑 문서를 읽고 검사해(`readR2rml`) 실행할 SQL과 "행 → 쿼드" 함수로 바꾼다(`planR2rml`). 데이터베이스에 접속하지 않는다 |
 | `@axioth/core/r2rml-values` | SQL 값 → RDF 용어: 자연 매핑과 XSD 정규형(`naturalLexical`), IRI 안전 변환(`iriSafe`), N-Quads 한 줄 쓰기(`quadLine`) |
 | `@axioth/core/r2rml` | R2RML 매핑과 코드 표를 화면에 보이려고 읽기(`readMapping`, `readCodes`, `readSources`). 사람이 볼 요약이고, 실행에는 위의 `r2rml-plan`을 쓴다 |
+| `@axioth/core/sparql-read` | 읽기 전용 SPARQL 검사: 질의가 읽기만 하는지 글에서 가려낸다(`checkQuery`, `bare`). 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)를 거른다 |
 | `@axioth/core/file-kinds` | 프로젝트 파일의 종류(`kindOf`)와 올리기가 받는 파일(`isModelFile`, `readable`) |
 
 아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`).

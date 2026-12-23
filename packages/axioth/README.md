@@ -1,12 +1,13 @@
 # axioth
 
-Axioth의 명령줄 도구다. 네 가지 일을 한다.
+Axioth의 명령줄 도구다. 다섯 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
 | `axioth cq` | 질문 보드: 역량 질문, 질의, 온톨로지를 읽어 답할 수 있는 질문과 아직 없는 개념을 알려 준다 | 쓰지 않는다(`--public`을 줬을 때만) |
 | `axioth db add`, `test`, `schema`, `sample` | 내 PostgreSQL에 읽기 전용으로 붙어 테이블, 열, 키, 주석과 표본 행을 읽는다 | 내 DB에만 접속한다. Axioth로는 아무것도 보내지 않는다 |
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
+| `axioth load`, `loads`, `query` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻는다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
@@ -135,6 +136,52 @@ axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan  # 
 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs
 AXIOTH_W3C_WRITE=1 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs   # 결과 목록 다시 쓰기
 ```
+
+## axioth load, loads, query: 로컬 그래프
+
+```bash
+axioth load --base https://example.org/data/ --db main --save   # 처음: 기준 IRI와 연결 이름을 프로젝트 설정에 적어 둔다
+axioth load                                                     # 다음부터: 매핑을 실행해 새 적재본을 만들고 그것으로 바꾼다
+axioth loads                                                    # 적재본 목록. *가 지금 쓰는 것
+axioth loads rollback                                           # 바로 전 적재본으로 되돌린다
+axioth query queries/q1.rq                                      # 지금 쓰는 적재본에 읽기 전용 SPARQL
+axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'
+```
+
+`load`는 위의 R2RML 실행기로 내 PostgreSQL을 읽어 **적재본**을 만든다. 적재본은 한 번 만들면 바뀌지 않는 자료 한 벌이고, "지금 쓰는 적재본"은 그 가운데 하나를 가리키는 포인터다.
+
+### 적재본
+
+- **ID와 그래프**: ID는 시간순으로 정렬된다(`L-20261223-115824123-7f3a`, UTC). 원본 사실은 모두 그래프 `urn:axioth:load:<id>:data`에, 온톨로지 파일의 사실은 `urn:axioth:model:<모델 해시>`에 넣는다. 질의는 둘을 한 그래프처럼 본다.
+- **매핑의 그래프 맵은 쓰지 않는다.** 매핑이 `rr:graph`나 `rr:graphMap`을 써도 모든 사실을 그 적재본의 그래프 하나에 넣고, 그랬다고 화면과 manifest에 알린다(그래프 맵이 NULL인 행의 사실도 들어간다). 매핑의 그래프를 그대로 보려면 `axioth r2rml`을 쓴다.
+- **빈 노드**의 이름에는 적재본 ID가 붙어, 다른 적재본의 빈 노드와 이름이 겹치지 않는다.
+- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일마다 SHA-256, 모델 해시와 모델 파일, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고. 주소와 비밀번호는 들어가지 않는다.
+- **수 대조**: 실행기가 낸 줄 수(`triples.emitted`. 같은 사실이 여러 번 나올 수 있다)와 저장소에 들어간 서로 다른 사실의 수(`triples.distinct`)를 둘 다 적는다. `distinct`가 0이거나 `emitted`보다 크면 그 적재본은 버린다.
+
+### 바꾸기, 실패, 되돌리기
+
+1. 새 적재본을 따로 만든다(`loads/.tmp-<id>/`). 실행기가 낸 사실을 파일로 쓰고, 그 파일을 저장소에 넣어 보고, 수를 대조한다.
+2. 다 되면 폴더 이름을 바꿔 목록에 올리고, 포인터 파일(`current.json`)을 옆에 쓴 뒤 이름을 바꿔 한 번에 교체한다.
+3. 그 전에 어디서 멈추든(자료 오류, 없는 열, 접속 실패, 강제 종료) 지금 쓰는 적재본과 목록은 그대로다. 만들다 만 것은 다음 `load`가 치운다. 적재는 한 번에 하나만 돈다.
+
+- **자료 오류**(IRI가 될 수 없는 값, XSD로 적을 수 없는 값)를 만나면 전체를 멈춘다. 일부만 적재한 것을 올리지 않는다.
+- `loads rollback`은 바로 전에 쓰던 적재본으로 포인터만 되돌린다. `loads use <id>`로 아무 적재본이나 고를 수 있다.
+- **보존**: 지금 쓰는 것과 그 밖의 가장 새것 2개를 남기고 지운다(바로 전에 쓰던 것은 그 안에서 지킨다). `--keep`이나 프로젝트 설정의 `keep`으로 바꾼다.
+- **`--only`**는 고른 TriplesMap만 실행한다. **`--limit-rows n`**은 TriplesMap의 논리 테이블마다 앞의 n행만 읽는 표본 적재다(어느 행이 앞인지는 정해져 있지 않다). 조인으로 잇는 관계(조인 조건이 있는 참조 목적어 맵)에서는 자식과 부모의 논리 테이블 양쪽에 n행 제한이 걸리므로, 자식 행의 짝이 부모의 그 n행 안에 없으면 이어지지 않는다. 그래서 표본의 관계 수는 전체의 비율만큼도 나오지 않을 수 있다. 표본 적재본은 manifest와 목록, 질의 결과에 표본이라고 적힌다.
+
+### 어디에 두나
+
+- **자료**는 프로젝트 폴더 밖, 이 컴퓨터의 자료 폴더에 둔다: `$AXIOTH_DATA_DIR`, 없으면 `$XDG_DATA_HOME/axioth`, 없으면 `~/.local/share/axioth`의 `projects/<프로젝트 폴더 경로의 해시>/`. 데이터베이스에서 읽은 행이 저장소(git) 작업 폴더에 놓여 실수로 커밋되는 일을 피한다. 적재본마다 `data.nq`, `model.nq`, `manifest.json`이 있다.
+- **설정**은 프로젝트 폴더의 `.axioth/project.json`에 둔다: `base`(기준 IRI), `db`(연결의 이름. 접속 정보는 `axioth db add`가 따로 보관한다), `keep`. 명령줄 옵션이 설정보다 먼저다. 같은 파일에 Workspace 연결(`axioth link`)도 들어 있고, 서로의 항목을 지우지 않는다.
+- **매핑과 온톨로지 파일**은 프로젝트 폴더(Workspace에 연결한 폴더가 있으면 그 폴더)에서 찾는다. 판단은 Workspace의 올리기와 같다(`@axioth/core/file-kinds`). 매핑 파일을 명령에 직접 적을 수도 있다. **Workspace에만 있는 파일을 받아 오지는 않는다**: Workspace의 파일 API는 목록(경로, 해시, 크기)만 주고 본문을 주지 않는다.
+
+### 저장소와 질의
+
+- 저장소는 `GraphStore` 약속(적재본 넣기, 질의, 지우기, 세기) 뒤에 있다. 지금 구현은 내장 WASM Oxigraph 하나다. 설치할 것이 없지만 메모리에만 있어서, `query`는 실행할 때마다 적재본 파일을 다시 읽어 들인다.
+- 실측(개발 장비, 2026-12-23, 행마다 사실 4개): 10만 사실은 적재 0.7초·최대 메모리 237MB, 다시 읽어 질의하기 0.4초·157MB. 100만 사실(파일 155MB)은 적재 4.9초·687MB, 다시 읽어 질의하기 3.3초·542MB. 32비트 WASM의 메모리 한계가 있으므로 수백만 사실을 넘는 자료는 뒤에 더할 네이티브 저장소의 몫이다.
+- `query`는 `SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`만 받는다. 바꾸는 질의(`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `WITH`)와 바깥을 읽는 질의(`SERVICE`, `FROM`)는 실행하지 않는다. 검사는 `@axioth/core/sparql-read`가 하고, 저장소에는 갱신을 실행하는 길 자체가 없다.
+- 내장 저장소의 질의는 중간에 멈출 수 없다(시간 제한이 없다). 빈 노드는 질의 결과에서 저장소가 붙인 이름으로 나온다.
+- 추론은 아직 하지 않는다. 적재본에는 원본 사실과 모델 사실만 있다.
 
 ## axioth cq: 질문 보드
 

@@ -1,0 +1,272 @@
+// axioth load를 진짜 PostgreSQL에 대고 확인한다: manifest, 그래프와 빈 노드 이름, 표본 적재, 실패와 강제 종료 뒤에도 그대로인 포인터, 되돌리기, 보존.
+// AXIOTH_TEST_PG_URL이 있을 때만 돈다.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { saveConnection } from '../src/db/connections.mjs';
+import { admin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
+
+mustNotSkip(test);
+
+const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+const P = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix ex: <http://example.com/ns#> .\n';
+const work = mkdtempSync(join(tmpdir(), 'axioth-load-'));
+const project = join(work, 'project'), data = join(work, 'data');
+const printed = [];
+let db, env, store;
+
+const file = (path, text) => { mkdirSync(join(project, path, '..'), { recursive: true }); writeFileSync(join(project, path), text); };
+function axioth(args, { cwd = project, extra = {} } = {}) {
+  return new Promise((done) => {
+    execFile(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', timeout: 120000, env: { ...env, ...extra } }, (error, stdout, stderr) => {
+      printed.push(stdout, stderr);
+      done({ status: error ? error.code ?? 1 : 0, stdout, stderr });
+    });
+  });
+}
+const pointer = () => JSON.parse(readFileSync(join(store, 'current.json'), 'utf8'));
+const manifest = (id) => JSON.parse(readFileSync(join(store, 'loads', id, 'manifest.json'), 'utf8'));
+const loadsOnDisk = () => readdirSync(join(store, 'loads')).sort();
+const count = async (pattern, ...more) => Number((await axioth(['query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ${pattern} }`, ...more])).stdout.trim().split('\n')[1]);
+
+before(async () => {
+  if (skip) return;
+  db = await tempDatabase('load');
+  await sql(`
+    CREATE TABLE author (id integer PRIMARY KEY, name text NOT NULL, nick text);
+    CREATE TABLE book (id integer PRIMARY KEY, title text NOT NULL, author_id integer REFERENCES author (id));
+    INSERT INTO author VALUES (1, 'Kim', 'k'), (2, 'Lee', NULL), (3, 'Park', 'k');
+    INSERT INTO book VALUES (10, 'One', 1), (11, 'Two', 2), (12, 'Three', 1), (13, 'No author', NULL);
+  `, db.name);
+  const url = `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${db.name}`;
+  env = { PATH: process.env.PATH, HOME: work, AXIOTH_DATA_DIR: data, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_PG_URL: url };
+  file('mappings/library.r2rml.ttl', P + `<#Author> rr:logicalTable [ rr:tableName "author" ] ;
+      rr:subjectMap [ rr:template "author/{id}" ; rr:class ex:Author ; rr:graph ex:People ] ;
+      rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] ;
+      rr:predicateObjectMap [ rr:predicate ex:nick ; rr:objectMap [ rr:column "nick" ; rr:termType rr:BlankNode ] ; rr:graphMap [ rr:template "http://example.com/g/{id}" ] ] .
+    <#Book> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "book/{id}" ; rr:class ex:Book ] ;
+      rr:predicateObjectMap [ rr:predicate ex:title ; rr:objectMap [ rr:column "title" ] ] ;
+      rr:predicateObjectMap [ rr:predicate ex:writtenBy ; rr:objectMap [ rr:parentTriplesMap <#Author> ; rr:joinCondition [ rr:child "author_id" ; rr:parent "id" ] ] ] .
+    <#Kind> rr:logicalTable [ rr:sqlQuery "SELECT 1 AS k FROM book" ] ; rr:subject ex:Library ; rr:predicateObjectMap [ rr:predicate ex:holds ; rr:object ex:Books ] .`);
+  file('ontology/library.ttl', '@prefix ex: <http://example.com/ns#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Book a owl:Class ; rdfs:label "Book"@en . ex:Author a owl:Class . ex:writtenBy a owl:ObjectProperty ; rdfs:domain [ a owl:Class ; owl:unionOf ( ex:Book ) ] .');
+  file('README.md', 'not a model file');
+});
+after(async () => {
+  rmSync(work, { recursive: true, force: true });
+  if (db) await db.drop();
+});
+
+test('a load writes every fact into its one graph, records what it was made from, and becomes current only at the end', { skip }, async () => {
+  const none = await axioth(['load']);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /기준 IRI가 없습니다/);
+  assert.equal(existsSync(data), false);
+
+  const r = await axioth(['load', '--base', 'https://example.org/data/', '--save']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')), { base: 'https://example.org/data/' });
+  store = join(data, 'projects', readdirSync(join(data, 'projects'))[0]);
+  const { id, previous } = pointer();
+  assert.equal(previous, null);
+  assert.deepEqual(loadsOnDisk(), [id]);
+  assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개\\. 기준 시각 `));
+  assert.match(r.stdout, /주의: 매핑의 그래프 맵 2개는 쓰지 않았습니다/);
+
+  const m = manifest(id);
+  assert.deepEqual([m.format, m.id, m.base, m.graph, m.store], ['axioth.load/1', id, 'https://example.org/data/', `urn:axioth:load:${id}:data`, 'oxigraph (wasm)']);
+  assert.match(m.asOf, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  assert.ok(m.asOf <= m.createdAt);
+  assert.match(m.executor, /^axioth \d+\.\d+\.\d+$/);
+  // 원천: 어느 DB인지의 지문과 연결의 이름뿐이다. 주소와 비밀번호는 없다.
+  assert.deepEqual(m.source, { kind: 'postgres', connection: 'AXIOTH_PG_URL', fingerprint: 'sha256:' + createHash('sha256').update(`postgres://${admin.host}:${admin.port}/${db.name}`).digest('hex') });
+  const sha = (path) => createHash('sha256').update(readFileSync(join(project, path))).digest('hex');
+  assert.deepEqual(m.mappings, [{ path: 'mappings/library.r2rml.ttl', sha256: sha('mappings/library.r2rml.ttl') }]);
+  assert.deepEqual(m.model.files, [{ path: 'ontology/library.ttl', sha256: sha('ontology/library.ttl') }]);
+  assert.match(m.model.hash, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(m.model.graph, 'urn:axioth:model:' + m.model.hash.slice(7, 23));
+  // TriplesMap마다 읽은 행과 낸 쿼드. Book의 쿼드에는 조인으로 이은 3개가 들어 있다.
+  assert.deepEqual(m.maps, [{ map: 'Author', rows: 3, quads: 3 + 3 + 2 }, { map: 'Book', rows: 4, quads: 4 + 4 + 3 }, { map: 'Kind', rows: 4, quads: 4 }]);
+  // 낸 수(같은 사실 네 번 포함)와 저장소에 들어간 서로 다른 수.
+  assert.deepEqual(m.triples, { emitted: 23, distinct: 20 });
+  assert.deepEqual(m.warnings, ['매핑의 그래프 맵 2개는 쓰지 않았습니다. 모든 사실을 이 적재본의 그래프 하나에 넣습니다.']);
+  const text = readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8');
+  assert.deepEqual([m.data.bytes, m.data.sha256], [Buffer.byteLength(text), createHash('sha256').update(text).digest('hex')]);
+
+  // 파일: 모든 줄이 이 적재본의 그래프에 있고, 매핑이 말한 그래프는 어디에도 없다.
+  const quads = dataset(text);
+  assert.equal(quads.length, 20);
+  assert.ok(quads.every((q) => q.graph.value === m.graph));
+  assert.doesNotMatch(text, /ns#People|example\.com\/g\//);
+  assert.ok(text.includes(`<https://example.org/data/book/10> <http://example.com/ns#writtenBy> <https://example.org/data/author/1> <${m.graph}> .\n`));
+  const model = dataset(readFileSync(join(store, 'loads', id, 'model.nq'), 'utf8'));
+  assert.equal(model.length, m.model.triples);
+  assert.ok(model.every((q) => q.graph.value === m.model.graph));
+
+  // 질의는 원본 사실과 모델 사실을 함께 본다.
+  assert.equal(await count('?b a ?c . ?c a <http://www.w3.org/2002/07/owl#Class> ; <http://www.w3.org/2000/01/rdf-schema#label> "Book"@en'), 4);
+  assert.equal(await count('?s ?p ?o'), 20 + m.model.triples);
+});
+
+test('settings come from the project file and the command line overrides them; blank nodes of two loads never share a name', { skip }, async () => {
+  const first = pointer().id;
+  // 저장한 연결의 이름을 설정에 적는다. 이름으로 고르면 AXIOTH_PG_URL보다 먼저다.
+  process.env.AXIOTH_CONFIG_DIR = env.AXIOTH_CONFIG_DIR;
+  try { await saveConnection('library', { host: admin.host, port: admin.port, database: db.name, user: admin.user, password: admin.password, ssl: 'disable' }); } finally { delete process.env.AXIOTH_CONFIG_DIR; }
+  const saved = await axioth(['load', '--db', 'library', '--save'], { extra: { AXIOTH_PG_URL: 'postgres://nobody@127.0.0.1:1/none' } });
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')), { base: 'https://example.org/data/', db: 'library' });
+  const second = pointer();
+  assert.deepEqual([second.previous, manifest(second.id).source.connection, manifest(second.id).base], [first, 'library', 'https://example.org/data/']);
+  assert.ok(second.id > first);
+  assert.match(saved.stdout, new RegExp(`이전: ${first}\\. 되돌리려면 axioth loads rollback`));
+
+  // 설정만으로 다시, 그리고 기준 IRI만 바꿔서. 프로젝트 폴더의 하위 폴더에서 실행해도 같다.
+  const again = await axioth(['load', '--base', 'https://other.example/x/'], { cwd: join(project, 'mappings'), extra: { AXIOTH_PG_URL: '' } });
+  assert.equal(again.status, 0, again.stderr);
+  const third = pointer().id;
+  assert.equal(manifest(third).base, 'https://other.example/x/');
+  assert.ok(readFileSync(join(store, 'loads', third, 'data.nq'), 'utf8').includes('<https://other.example/x/author/1>'));
+  assert.equal(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')).base, 'https://example.org/data/');
+
+  // 빈 노드: 한 적재본 안에서는 같은 값이 같은 노드(k가 둘), 적재본 사이에서는 이름이 겹치지 않는다.
+  const blanks = (id) => [...readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8').matchAll(/ (_:\S+) </g)].map((m) => m[1]);
+  const [a, b] = [blanks(first), blanks(second.id)];
+  assert.equal(a.length, 2);
+  assert.equal(new Set(a).size, 1);
+  assert.ok(a[0].startsWith('_:' + first.replace(/-/g, '') + '_'));
+  assert.ok(b.every((label) => !a.includes(label)));
+  assert.equal(await count('?s <http://example.com/ns#nick> ?n . FILTER(isBlank(?n))', '--load', first), 2);
+});
+
+test('--limit-rows reads the first rows of each logical table, and --only runs the chosen maps; both are written down', { skip }, async () => {
+  const r = await axioth(['load', '--limit-rows', '1']);
+  assert.equal(r.status, 0, r.stderr);
+  const m = manifest(pointer().id);
+  assert.equal(m.limitRows, 1);
+  assert.deepEqual(m.maps.map((x) => [x.map, x.rows]), [['Author', 1], ['Book', 1], ['Kind', 1]]);
+  // 조인은 자식의 한 행과 부모의 한 행 사이에서만 이어진다: 많아야 하나다.
+  const joined = m.maps[1].quads - 2;
+  assert.ok(joined === 0 || joined === 1);
+  assert.ok(m.warnings.some((w) => /표본 적재입니다: 논리 테이블마다 앞의 1행만/.test(w)));
+  assert.match((await axioth(['loads', 'list'])).stdout, new RegExp(`\\* ${m.id}  사실 \\d+개.*표본\\(1행\\)`));
+  assert.match((await axioth(['query', '-e', 'ASK { ?s ?p ?o }'])).stderr, /표본 적재본입니다/);
+
+  const only = await axioth(['load', '--only', 'Author', '--only', 'Kind']);
+  assert.equal(only.status, 0, only.stderr);
+  const o = manifest(pointer().id);
+  assert.deepEqual([o.only, o.maps.map((x) => x.map)], [['Author', 'Kind'], ['Author', 'Kind']]);
+  assert.ok(o.warnings.includes('TriplesMap Author, Kind만 실행했습니다.'));
+  assert.equal(await count('?s a <http://example.com/ns#Book>'), 0);
+  for (const [args, message] of [[['load', '--only', 'Nope'], /"Nope"이라는 TriplesMap이 없습니다/], [['load', '--limit-rows', '0'], /--limit-rows은 1에서/], [['load', '--keep', '-1'], /--keep/], [['load', '--base', 'relative/'], /절대 IRI/]]) {
+    const bad = await axioth(args);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, message);
+  }
+});
+
+test('a load that fails leaves the current load, the list and the store folder as they were', { skip }, async () => {
+  const full = await axioth(['load']);
+  assert.equal(full.status, 0, full.stderr);
+  const before = pointer(), listed = loadsOnDisk();
+  const facts = await count('?s ?p ?o');
+  const failing = {
+    // 자료 오류: 셋째 행의 값이 IRI가 될 수 없다. 앞의 두 행은 이미 썼다.
+    'bad-data.ttl': [P + '<#A> rr:logicalTable [ rr:sqlQuery "SELECT id, CASE WHEN id = 3 THEN \'not an iri\' ELSE name END AS name FROM author ORDER BY id" ] ; rr:subjectMap [ rr:column "name" ] ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Author ] .', /^axioth: A, 3번째 행: IRI로 쓸 수 없는 값입니다: not an iri/],
+    'bad-column.ttl': [P + '<#A> rr:logicalTable [ rr:tableName "author" ] ; rr:subjectMap [ rr:template "a/{nope}" ] .', /A: column t\.nope does not exist/],
+    'bad-write.ttl': [P + '<#A> rr:logicalTable [ rr:sqlQuery "DELETE FROM author RETURNING id" ] ; rr:subjectMap [ rr:template "a/{id}" ] .', /읽기 문장만 받습니다/],
+    'empty.ttl': [P + '<#A> rr:logicalTable [ rr:sqlQuery "SELECT id FROM author WHERE false" ] ; rr:subjectMap [ rr:template "a/{id}" ; rr:class ex:A ] .', /아무 사실도 만들지 못했습니다/],
+    'not-turtle.ttl': ['this is { not turtle', /not-turtle\.ttl/],
+  };
+  for (const [name, [text, message]] of Object.entries(failing)) {
+    writeFileSync(join(work, name), text);
+    const r = await axioth(['load', join(work, name)]);
+    assert.equal(r.status, 1, name);
+    assert.match(r.stderr, message, name);
+    assert.deepEqual(pointer(), before, name);
+    assert.deepEqual(loadsOnDisk(), listed, name);
+  }
+  const down = await axioth(['load'], { extra: { AXIOTH_PG_URL: `postgres://${admin.user}:wrong-password@${admin.host}:${admin.port}/${db.name}` }, cwd: work });
+  assert.equal(down.status, 1);
+  assert.equal(await count('?s ?p ?o'), facts);
+  assert.equal((await sql('SELECT count(*)::int AS n FROM author', db.name)).rows[0].n, 3);
+  // 매핑을 찾지 못하면 어디를 봤는지와, Workspace에서 받지 않는다는 것을 말한다.
+  const empty = mkdtempSync(join(work, 'empty-'));
+  const lost = await axioth(['load', '--base', 'https://e/'], { cwd: empty });
+  assert.match(lost.stderr, /매핑 파일\(R2RML\)을 찾지 못했습니다: .*empty-.*\n.*Workspace에서 파일을 받지 않습니다/);
+});
+
+test('a load killed half way changes nothing; the next load clears what it left and goes through', { skip }, async () => {
+  const before = pointer(), listed = loadsOnDisk();
+  const facts = await count('?s ?p ?o');
+  // 행마다 조금씩 쉬는 질의: 다 읽는 데 십여 초가 걸린다.
+  writeFileSync(join(work, 'slow.ttl'), P + '<#Slow> rr:logicalTable [ rr:sqlQuery "SELECT n, pg_sleep(0.005) FROM generate_series(1, 3000) AS n" ] ; rr:subjectMap [ rr:template "n/{n}" ; rr:class ex:N ] .');
+  const child = spawn(process.execPath, [bin, 'load', join(work, 'slow.ttl')], { cwd: project, env, stdio: 'ignore' });
+  const exited = new Promise((done) => child.on('exit', (code, signal) => done(signal)));
+  // 만들고 있는 적재본의 폴더가 생기고 읽기가 시작된 뒤에 끊는다.
+  for (let i = 0; i < 100 && !readdirSync(join(store, 'loads')).some((n) => n.startsWith('.tmp-')); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 700));
+  child.kill('SIGKILL');
+  assert.equal(await exited, 'SIGKILL');
+
+  const left = readdirSync(join(store, 'loads'));
+  assert.ok(left.some((n) => n.startsWith('.tmp-')) && left.includes('.lock'));
+  // 포인터와 목록과 답이 그대로다.
+  assert.deepEqual(pointer(), before);
+  assert.deepEqual(loadsOnDisk().filter((n) => n.startsWith('L-')), listed);
+  assert.equal(await count('?s ?p ?o'), facts);
+  assert.doesNotMatch((await axioth(['loads', 'list'])).stdout, /tmp/);
+
+  // 다음 적재: 죽은 프로세스의 잠금을 넘겨받고 남은 것을 치운다.
+  const next = await axioth(['load']);
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stderr, /만들다 만 적재본 1개를 치웠습니다/);
+  assert.deepEqual(readdirSync(join(store, 'loads')).filter((n) => n.startsWith('.')), []);
+  assert.equal(pointer().previous, before.id);
+});
+
+test('rolling back returns the counts of the load before; old loads are pruned to the number kept', { skip }, async () => {
+  const a = pointer().id;
+  const inA = await count('?s a <http://example.com/ns#Author>');
+  assert.equal(inA, 3);
+  await sql("INSERT INTO author VALUES (4, 'Choi', NULL), (5, 'Jung', NULL)", db.name);
+  try {
+    const r = await axioth(['load', '--keep', '1']);
+    assert.equal(r.status, 0, r.stderr);
+    const b = pointer().id;
+    // 남긴 것: 지금 쓰는 것과 바로 전 것.
+    assert.deepEqual(loadsOnDisk(), [a, b]);
+    assert.match(r.stdout, /오래된 적재본 \d+개를 지웠습니다/);
+    assert.equal(await count('?s a <http://example.com/ns#Author>'), 5);
+    assert.equal(manifest(b).triples.distinct, manifest(a).triples.distinct + 4);
+
+    const back = await axioth(['loads', 'rollback']);
+    assert.match(back.stdout, new RegExp(`되돌렸습니다\\. 지금 쓰는 적재본: ${a} \\(사실 ${manifest(a).triples.distinct}개`));
+    assert.equal(await count('?s a <http://example.com/ns#Author>'), inA);
+    // 저장소가 센 수가 manifest에 적은 수와 같다.
+    assert.equal(await count(`GRAPH <${manifest(a).graph}> { ?s ?p ?o }`), manifest(a).triples.distinct);
+    assert.equal((await axioth(['loads', 'use', b])).status, 0);
+    assert.equal(await count(`GRAPH <${manifest(b).graph}> { ?s ?p ?o }`), manifest(b).triples.distinct);
+  } finally {
+    await sql('DELETE FROM author WHERE id > 3', db.name);
+  }
+});
+
+// 맨 끝에 돈다.
+test('nothing secret was printed or stored, and the project folder holds no data', { skip }, async () => {
+  assert.ok(printed.length > 40);
+  const screen = printed.join('\n');
+  assert.ok(!screen.includes(admin.password) && !screen.includes(encodeURIComponent(admin.password)));
+  // 자료 폴더의 어느 파일에도 비밀번호와 호스트가 없다.
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+  const stored = walk(data);
+  assert.ok(stored.length > 4);
+  for (const f of stored) { const text = readFileSync(f, 'utf8'); assert.ok(!text.includes(admin.password), f); if (f.endsWith('manifest.json')) assert.ok(!text.includes(`${admin.host}:${admin.port}`), f); }
+  if (process.platform !== 'win32') assert.equal(statSync(store).mode & 0o077, 0);
+  // 프로젝트 폴더: 처음 둔 파일과 설정 파일뿐이다.
+  assert.deepEqual(walk(project).map((f) => f.slice(project.length + 1)).sort(), ['.axioth/project.json', 'README.md', 'mappings/library.r2rml.ttl', 'ontology/library.ttl']);
+});
