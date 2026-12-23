@@ -7,7 +7,7 @@ Axioth의 명령줄 도구다. 다섯 가지 일을 한다.
 | `axioth cq` | 질문 보드: 역량 질문, 질의, 온톨로지를 읽어 답할 수 있는 질문과 아직 없는 개념을 알려 준다 | 쓰지 않는다(`--public`을 줬을 때만) |
 | `axioth db add`, `test`, `schema`, `sample` | 내 PostgreSQL에 읽기 전용으로 붙어 테이블, 열, 키, 주석과 표본 행을 읽는다 | 내 DB에만 접속한다. Axioth로는 아무것도 보내지 않는다 |
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
-| `axioth load`, `loads`, `query` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻는다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
+| `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
@@ -137,7 +137,7 @@ AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.tes
 AXIOTH_W3C_WRITE=1 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs   # 결과 목록 다시 쓰기
 ```
 
-## axioth load, loads, query: 로컬 그래프
+## axioth load, loads, infer, query, explain: 로컬 그래프
 
 ```bash
 axioth load --base https://example.org/data/ --db main --save   # 처음: 기준 IRI와 연결 이름을 프로젝트 설정에 적어 둔다
@@ -146,16 +146,19 @@ axioth loads                                                    # 적재본 목�
 axioth loads rollback                                           # 바로 전 적재본으로 되돌린다
 axioth query queries/q1.rq                                      # 지금 쓰는 적재본에 읽기 전용 SPARQL
 axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'
+axioth query queries/q1.rq --scope asserted                     # 추론으로 얻은 사실을 빼고 본다
+axioth explain '<https://example.org/data/book/10>' '<https://example.org/ns#writtenBy>' '<https://example.org/data/author/1>'
+axioth infer                                                    # 모델만 바뀌었을 때: DB를 다시 읽지 않고 추론만 다시
 ```
 
 `load`는 위의 R2RML 실행기로 내 PostgreSQL을 읽어 **적재본**을 만든다. 적재본은 한 번 만들면 바뀌지 않는 자료 한 벌이고, "지금 쓰는 적재본"은 그 가운데 하나를 가리키는 포인터다.
 
 ### 적재본
 
-- **ID와 그래프**: ID는 시간순으로 정렬된다(`L-20261223-115824123-7f3a`, UTC). 원본 사실은 모두 그래프 `urn:axioth:load:<id>:data`에, 온톨로지 파일의 사실은 `urn:axioth:model:<모델 해시>`에 넣는다. 질의는 둘을 한 그래프처럼 본다.
+- **ID와 그래프**: ID는 시간순으로 정렬된다(`L-20261223-115824123-7f3a`, UTC). 원본 사실은 모두 그래프 `urn:axioth:load:<id>:data`에, 온톨로지 파일의 사실은 `urn:axioth:model:<모델 해시>`에, 추론으로 얻은 사실은 `urn:axioth:load:<id>:derived`에 넣는다. 질의는 셋을 한 그래프처럼 본다.
 - **매핑의 그래프 맵은 쓰지 않는다.** 매핑이 `rr:graph`나 `rr:graphMap`을 써도 모든 사실을 그 적재본의 그래프 하나에 넣고, 그랬다고 화면과 manifest에 알린다(그래프 맵이 NULL인 행의 사실도 들어간다). 매핑의 그래프를 그대로 보려면 `axioth r2rml`을 쓴다.
 - **빈 노드**의 이름에는 적재본 ID가 붙어, 다른 적재본의 빈 노드와 이름이 겹치지 않는다.
-- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일마다 SHA-256, 모델 해시와 모델 파일, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고. 주소와 비밀번호는 들어가지 않는다.
+- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일마다 SHA-256, 모델 해시와 모델 파일, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고, 추론(`inference`: 프로필, 켠 규칙, 규칙 집합 해시, 규칙마다 만든 수, 회차, 걸린 시간, 상한에 걸렸는지). 주소와 비밀번호는 들어가지 않는다.
 - **수 대조**: 실행기가 낸 줄 수(`triples.emitted`. 같은 사실이 여러 번 나올 수 있다)와 저장소에 들어간 서로 다른 사실의 수(`triples.distinct`)를 둘 다 적는다. `distinct`가 0이거나 `emitted`보다 크면 그 적재본은 버린다.
 
 ### 바꾸기, 실패, 되돌리기
@@ -169,10 +172,47 @@ axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'
 - **보존**: 지금 쓰는 것과 그 밖의 가장 새것 2개를 남기고 지운다(바로 전에 쓰던 것은 그 안에서 지킨다). `--keep`이나 프로젝트 설정의 `keep`으로 바꾼다.
 - **`--only`**는 고른 TriplesMap만 실행한다. **`--limit-rows n`**은 TriplesMap의 논리 테이블마다 앞의 n행만 읽는 표본 적재다(어느 행이 앞인지는 정해져 있지 않다). 조인으로 잇는 관계(조인 조건이 있는 참조 목적어 맵)에서는 자식과 부모의 논리 테이블 양쪽에 n행 제한이 걸리므로, 자식 행의 짝이 부모의 그 n행 안에 없으면 이어지지 않는다. 그래서 표본의 관계 수는 전체의 비율만큼도 나오지 않을 수 있다. 표본 적재본은 manifest와 목록, 질의 결과에 표본이라고 적힌다.
 
+### 추론
+
+`load`는 사실을 넣은 뒤 같은 작업 안에서 규칙을 돌려, 모델이 말하는 바에 따라 나오는 사실을 미리 만들어 둔다. 질의할 때는 추론하지 않는다.
+
+| 규칙 (OWL 2 RL의 이름) | 스위치 | 뜻 |
+| --- | --- | --- |
+| scm-sco, cax-sco | `subclass` | 하위 클래스 전이, 타입 상속 |
+| scm-spo, prp-spo1 | `subproperty` | 하위 속성 전이, 상위 속성으로 전파 |
+| prp-dom, prp-rng | `domainRange` | 정의역, 치역(목적어가 리터럴이면 붙이지 않는다) |
+| cax-eqc, prp-eqp | `equivalence` | 동치 클래스, 동치 속성 |
+| prp-inv1, prp-inv2 | `inverse` | 역관계(양쪽으로) |
+| prp-symp | `symmetric` | 대칭 관계 |
+| prp-trp | `transitive` | 이행 관계(자기 자신은 만들지 않는다) |
+| prp-spo2 | `chains` | 속성 연쇄. `owl:propertyChainAxiom`과 `rules.json`의 `chains`를 둘 다 읽는다 |
+
+넣지 않는 것: `owl:sameAs` 전파, 함수적·역함수적 속성, 클래스 식(`someValuesFrom` 등), 불일치 검출.
+
+- **프로필**: `none`(추론 없음), `rdfs`(계층과 정의역·치역), `rdfs-plus`(위의 전부, 기본값). `axioth load --inference <프로필>`이나 프로젝트 설정으로 정한다.
+- **모델에서 규칙으로**: 온톨로지·정렬·vendor 파일과 `rules.json`에서 공리를 읽어 계층을 먼저 닫고, 공리마다 술어와 클래스가 정해진 규칙으로 바꾼다(`@axioth/core/inference`). 실행 순서는 계층 사실 → 속성 규칙(변화가 없을 때까지 되풀이) → 정의역·치역 → 타입 상속이다. 규칙은 원본·모델·파생 그래프의 합을 읽고, 이미 있는 사실은 빼고, **파생 그래프에만** 쓴다. 원본 그래프는 바뀌지 않고, 적재가 끝날 때 그것을 확인한다.
+- **`rules.json`**: `{ "subclasses": { "Sub": "Super" }, "properties": { "p": { "subPropertyOf": "q", "inverse": "r" } }, "chains": [{ "left": "p", "right": "q", "result": "r" }] }`. 짧은 이름은 모델에서 용어가 가장 많이 선언된 이름 공간에 붙이고, 온전한 IRI는 그대로 쓴다.
+- **상한**: 파생 사실의 총량(기본은 원본의 두 배. 10만 아래로는 내려가지 않고 500만을 넘지 않는다. 설정의 `maxDerived`), 속성 규칙의 회차 8, 규칙 하나의 시간 120초. 총량은 그 수를 넘겨 만들지 않는다. 내장 저장소는 돌고 있는 규칙을 끊지 못하므로 시간 상한은 넘긴 규칙이 끝난 뒤에 듣는다.
+- **상한에 걸린 적재본**은 일부만 추론된 것이라 답이 틀릴 수 있다. 목록에는 남지만 `--allow-partial` 없이는 지금 쓰는 것이 되지 않는다(`load`, `infer`, `loads use` 모두). 어느 규칙에서 걸렸는지는 manifest와 화면에 나온다.
+- **표본 적재본**(`--limit-rows`)에서 추론한 결과는 전체에서 추론한 것과 다르다. manifest(`inference.sample`)와 화면에 그렇게 적힌다.
+- **빈 노드**가 주어나 목적어인 파생 사실도 보관한다. 다시 읽을 때 원본의 같은 빈 노드와 이어진다(저장소가 파일에 적힌 이름을 지킨다).
+- **`axioth infer [--from <id>]`**: 모델이나 추론 설정만 바뀌었을 때, 데이터베이스를 다시 읽지 않고 있는 적재본의 원본 사실에 추론만 다시 돌려 새 적재본을 만든다. 원본 파일은 복사하지 않고 같은 파일을 가리킨다. manifest의 `dataFrom`에 원래 적재본이 적힌다.
+- **`axioth explain <주어> <술어> <목적어>`**: 그 사실이 원본인지 추론으로 얻은 것인지 알려 주고, 추론이면 한 단계를 되짚는다: 어떤 규칙이, 모델의 어떤 공리(파일과 줄)로, 어떤 사실에서 만들었는지. 전제가 다시 추론된 사실이면 그렇다고 표시하므로 그 사실로 한 번 더 물으면 된다. 유도 기록을 저장해 두는 것이 아니라, 그 적재본을 만든 규칙(`rules.json`)의 전제를 그래프에서 다시 찾는다. `--json`은 `{ asserted, derived, derivations: [{ rule, label, axiom: { text, file, line }, premises: [{ s, p, o, derived }] }] }`를 낸다. 빈 노드가 든 사실은 물을 수 없다.
+- **프로젝트 설정**(`.axioth/project.json`의 `inference`): 팀이 같은 규칙으로 보도록 설정을 프로젝트에 둔다.
+
+```json
+{ "inference": { "profile": "rdfs-plus", "rules": { "domainRange": true, "chains": true, "transitive": true }, "exclude": ["https://example.org/ns#relatedTo"], "maxDerived": 2000000 } }
+```
+
+`rules`는 프로필이 켠 규칙을 하나씩 끄거나 켠다. `exclude`에 적은 속성이나 클래스가 든 규칙은 빠진다(사실이 폭발하는 속성을 뺄 때 쓴다).
+
+- **실측**(개발 장비, 한 번, 2026-12-23): 원본 100만 사실에 규칙 9개(타입 상속 둘, 역관계, 치역, 연쇄, 이행 등)로 파생 80만 2천 사실. 추론 13.9초, `load` 전체 21.3초(추론 없이 5.2초), 최대 메모리 1.21GB(추론 없이 0.6GB), 파생 파일 126MB. 다시 읽어 질의하기는 6.4초·722MB. 원본 1,000만 사실은 추론 없이는 들어가지만(65초, 3.4GB) 같은 규칙으로 추론하면 내장 저장소의 메모리 한계(4GB)를 넘어 실패한다(지금 쓰는 적재본은 그대로다).
+- **기존 브라우저 추론과의 관계**: 연쇄를 끄면 사이트의 `infer()`(`src/lib/rdfrun.ts`)와 같은 사실 집합이 나온다(테스트로 확인). 다른 점이 하나 있다: `infer()`는 `owl:inverseOf`를 적힌 방향으로만 따르고, 여기서는 권고안대로 양쪽으로 따른다.
+
 ### 어디에 두나
 
-- **자료**는 프로젝트 폴더 밖, 이 컴퓨터의 자료 폴더에 둔다: `$AXIOTH_DATA_DIR`, 없으면 `$XDG_DATA_HOME/axioth`, 없으면 `~/.local/share/axioth`의 `projects/<프로젝트 폴더 경로의 해시>/`. 데이터베이스에서 읽은 행이 저장소(git) 작업 폴더에 놓여 실수로 커밋되는 일을 피한다. 적재본마다 `data.nq`, `model.nq`, `manifest.json`이 있다.
-- **설정**은 프로젝트 폴더의 `.axioth/project.json`에 둔다: `base`(기준 IRI), `db`(연결의 이름. 접속 정보는 `axioth db add`가 따로 보관한다), `keep`. 명령줄 옵션이 설정보다 먼저다. 같은 파일에 Workspace 연결(`axioth link`)도 들어 있고, 서로의 항목을 지우지 않는다.
+- **자료**는 프로젝트 폴더 밖, 이 컴퓨터의 자료 폴더에 둔다: `$AXIOTH_DATA_DIR`, 없으면 `$XDG_DATA_HOME/axioth`, 없으면 `~/.local/share/axioth`의 `projects/<프로젝트 폴더 경로의 해시>/`. 데이터베이스에서 읽은 행이 저장소(git) 작업 폴더에 놓여 실수로 커밋되는 일을 피한다. 적재본마다 `data.nq`, `model.nq`, `derived.nq`(추론으로 얻은 사실), `rules.json`(그 추론에 쓴 규칙), `manifest.json`이 있다.
+- **설정**은 프로젝트 폴더의 `.axioth/project.json`에 둔다: `base`(기준 IRI), `db`(연결의 이름. 접속 정보는 `axioth db add`가 따로 보관한다), `keep`, `inference`(추론 설정). 명령줄 옵션이 설정보다 먼저다. 같은 파일에 Workspace 연결(`axioth link`)도 들어 있고, 서로의 항목을 지우지 않는다.
 - **매핑과 온톨로지 파일**은 프로젝트 폴더(Workspace에 연결한 폴더가 있으면 그 폴더)에서 찾는다. 판단은 Workspace의 올리기와 같다(`@axioth/core/file-kinds`). 매핑 파일을 명령에 직접 적을 수도 있다. **Workspace에만 있는 파일을 받아 오지는 않는다**: Workspace의 파일 API는 목록(경로, 해시, 크기)만 주고 본문을 주지 않는다.
 
 ### 저장소와 질의
@@ -181,7 +221,7 @@ axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'
 - 실측(개발 장비, 2026-12-23, 행마다 사실 4개): 10만 사실은 적재 0.7초·최대 메모리 237MB, 다시 읽어 질의하기 0.4초·157MB. 100만 사실(파일 155MB)은 적재 4.9초·687MB, 다시 읽어 질의하기 3.3초·542MB. 32비트 WASM의 메모리 한계가 있으므로 수백만 사실을 넘는 자료는 뒤에 더할 네이티브 저장소의 몫이다.
 - `query`는 `SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`만 받는다. 바꾸는 질의(`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `WITH`)와 바깥을 읽는 질의(`SERVICE`, `FROM`)는 실행하지 않는다. 검사는 `@axioth/core/sparql-read`가 하고, 저장소에는 갱신을 실행하는 길 자체가 없다.
 - 내장 저장소의 질의는 중간에 멈출 수 없다(시간 제한이 없다). 빈 노드는 질의 결과에서 저장소가 붙인 이름으로 나온다.
-- 추론은 아직 하지 않는다. 적재본에는 원본 사실과 모델 사실만 있다.
+- 추론으로 얻은 사실은 따로 둔다(아래 "추론"). `--scope asserted`는 원본 사실과 모델 사실만 본다.
 
 ## axioth cq: 질문 보드
 

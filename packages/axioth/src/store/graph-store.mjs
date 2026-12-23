@@ -1,11 +1,14 @@
 // GraphStore: 적재본을 넣고, 질의하고, 지우고, 세는 저장소의 약속. 뒤에 어떤 엔진이 있든 명령은 이 약속만 쓴다.
 //
-//   put(id, files)        적재본 하나를 넣는다. files: { data: N-Quads 파일 경로, model?: N-Quads 파일 경로 }
+//   put(id, files)        적재본 하나를 넣는다. files: { data, model?, derived? } (N-Quads 파일 경로)
 //   has(id)               그 적재본이 들어 있는가
 //   count(id, graph)      그 적재본의 한 그래프에 든 트리플 수(같은 트리플은 한 번만 센다)
-//   query(id, sparql)     그 적재본에 읽기 질의. 기본 데이터셋은 그 적재본의 그래프들(data, model)의 합집합이다
+//   query(id, sparql, { graphs? })  그 적재본에 읽기 질의. 기본 데이터셋은 그 적재본의 모든 그래프의 합집합이고, graphs를 주면 그 그래프들만이다
 //                         → { form: 'SELECT', variables, rows } | { form: 'ASK', value } | { form: 'CONSTRUCT' | 'DESCRIBE', ntriples }
 //                         rows는 SPARQL JSON 결과의 bindings 꼴이다: { 변수: { type, value, datatype?, 'xml:lang'? } }
+//   derive(id, plan)      컴파일된 추론 규칙(@axioth/core/inference)을 실행해 파생 사실을 파생 그래프에만 쓴다 → { derived, rounds, capped, seconds, perRule }
+//                         저장소를 바꾸는 길은 이것 하나다. 규칙은 우리가 모델에서 만든 것만 받고, 질의의 길로는 갱신이 들어오지 않는다
+//   dump(id, graph, write) 그래프 하나의 사실을 N-Quads 글로 넘긴다(파생 사실을 파일로 내려 쓸 때)
 //   remove(id)            적재본을 저장소에서 뺀다
 //   close()               저장소를 닫는다
 //
@@ -15,6 +18,7 @@
 /** 적재본의 그래프 이름. */
 export const dataGraph = (id) => `urn:axioth:load:${id}:data`;
 export const modelGraph = (hash) => `urn:axioth:model:${hash}`;
+export const derivedGraph = (id) => `urn:axioth:load:${id}:derived`;
 
 /** @param {'wasm'} [kind] */
 export async function openStore(kind = 'wasm') {

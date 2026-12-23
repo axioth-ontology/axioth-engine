@@ -74,7 +74,7 @@ test('a load writes every fact into its one graph, records what it was made from
   const { id, previous } = pointer();
   assert.equal(previous, null);
   assert.deepEqual(loadsOnDisk(), [id]);
-  assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개\\. 기준 시각 `));
+  assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개, 추론 0개\\(rdfs-plus\\)\\. 기준 시각 `));
   assert.match(r.stdout, /주의: 매핑의 그래프 맵 2개는 쓰지 않았습니다/);
 
   const m = manifest(id);
@@ -92,7 +92,7 @@ test('a load writes every fact into its one graph, records what it was made from
   // TriplesMap마다 읽은 행과 낸 쿼드. Book의 쿼드에는 조인으로 이은 3개가 들어 있다.
   assert.deepEqual(m.maps, [{ map: 'Author', rows: 3, quads: 3 + 3 + 2 }, { map: 'Book', rows: 4, quads: 4 + 4 + 3 }, { map: 'Kind', rows: 4, quads: 4 }]);
   // 낸 수(같은 사실 네 번 포함)와 저장소에 들어간 서로 다른 수.
-  assert.deepEqual(m.triples, { emitted: 23, distinct: 20 });
+  assert.deepEqual(m.triples, { emitted: 23, distinct: 20, derived: 0 });
   assert.deepEqual(m.warnings, ['매핑의 그래프 맵 2개는 쓰지 않았습니다. 모든 사실을 이 적재본의 그래프 하나에 넣습니다.']);
   const text = readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8');
   assert.deepEqual([m.data.bytes, m.data.sha256], [Buffer.byteLength(text), createHash('sha256').update(text).digest('hex')]);
@@ -253,6 +253,63 @@ test('rolling back returns the counts of the load before; old loads are pruned t
     assert.equal(await count(`GRAPH <${manifest(b).graph}> { ?s ?p ?o }`), manifest(b).triples.distinct);
   } finally {
     await sql('DELETE FROM author WHERE id > 3', db.name);
+  }
+});
+
+test('load runs inference after the facts are in: derived facts go to their own graph and file, and the manifest says how they were made', { skip }, async () => {
+  // 모델에 규칙이 될 공리를 더한다: 하위 클래스, 역관계, 연쇄(rules.json).
+  file('ontology/rules.ttl', '@prefix ex: <http://example.com/ns#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Author a owl:Class ; rdfs:subClassOf ex:Agent . ex:writtenBy a owl:ObjectProperty ; owl:inverseOf ex:wrote .');
+  file('rules.json', JSON.stringify({ chains: [{ left: 'writtenBy', right: 'name', result: 'authorName' }] }));
+  try {
+    const r = await axioth(['load']);
+    assert.equal(r.status, 0, r.stderr);
+    const id = pointer().id, m = manifest(id);
+    // 저자 3명의 상위 타입 3, 책 3권의 역관계 3, 연쇄로 얻은 저자 이름 3, 계층은 모델에 적힌 그대로라 0.
+    assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개, 추론 9개\\(rdfs-plus\\)`));
+    assert.deepEqual([m.triples, m.inference.profile, m.inference.derived, m.inference.graph, m.inference.capped], [{ emitted: 23, distinct: 20, derived: 9 }, 'rdfs-plus', 9, `urn:axioth:load:${id}:derived`, null]);
+    assert.deepEqual(m.inference.perRule.map((x) => [x.rule, x.axiom, x.derived]).sort(), [['cax-sco', 'Author ⊑ Agent', 3], ['prp-inv1', 'writtenBy ≡ wrote⁻', 3], ['prp-spo2', 'writtenBy ∘ name ⊑ authorName', 3]]);
+    assert.match(m.inference.ruleSetHash, /^sha256:[0-9a-f]{64}$/);
+    assert.equal(m.inference.maxDerived, 100000);
+    // 파일: 원본은 그대로 20개, 파생은 따로 9개, 모두 파생 그래프에.
+    const derived = dataset(readFileSync(join(store, 'loads', id, 'derived.nq'), 'utf8'));
+    assert.equal(derived.length, 9);
+    assert.ok(derived.every((q) => q.graph.value === m.inference.graph));
+    assert.equal(dataset(readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8')).length, 20);
+    // 질의: 기본은 함께, --scope asserted는 원본만.
+    assert.equal(await count('?a <http://example.com/ns#wrote> ?b'), 3);
+    assert.equal(await count('?a <http://example.com/ns#wrote> ?b', '--scope', 'asserted'), 0);
+    assert.equal(await count('?b <http://example.com/ns#authorName> "Kim"'), 2);
+    // 근거: 연쇄의 전제 둘은 원본 사실이다.
+    const why = JSON.parse((await axioth(['explain', '<https://example.org/data/book/10>', '<http://example.com/ns#authorName>', '"Kim"', '--json'])).stdout);
+    assert.deepEqual([why.asserted, why.derived, why.derivations.map((d) => [d.rule, d.axiom.file, d.premises.map((x) => x.derived)])], [false, true, [['prp-spo2', 'rules.json', [false, false]]]]);
+
+    // 프로필을 명령줄에서: 끄면 파생이 없고 파일도 없다.
+    const off = await axioth(['load', '--inference', 'none']);
+    assert.equal(off.status, 0, off.stderr);
+    assert.doesNotMatch(off.stdout, /추론 \d+개/);
+    assert.deepEqual([manifest(pointer().id).inference.profile, manifest(pointer().id).triples.derived, existsSync(join(store, 'loads', pointer().id, 'derived.nq'))], ['none', 0, false]);
+    // 표본 적재본의 추론 결과에는 전체와 다르다고 적힌다.
+    const sample = await axioth(['load', '--limit-rows', '2']);
+    assert.equal(sample.status, 0, sample.stderr);
+    assert.match(sample.stdout, /주의: 표본 적재본에서 추론한 결과입니다\. 전체에서 추론한 것과 다릅니다/);
+    assert.equal(manifest(pointer().id).inference.sample, true);
+    // 상한에 걸리면 적재본은 남지만 지금 쓰는 것은 그대로다. 허락하면 올린다.
+    writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')), inference: { maxDerived: 4 } }));
+    const before = pointer();
+    const capped = await axioth(['load']);
+    assert.equal(capped.status, 1);
+    assert.match(capped.stderr, /추론이 상한에 걸려 적재본 L-\S+를 지금 쓰는 것으로 올리지 않았습니다/);
+    assert.deepEqual(pointer(), before);
+    const kept = loadsOnDisk().at(-1);
+    assert.deepEqual([manifest(kept).inference.capped.by, manifest(kept).inference.derived], ['maxDerived', 4]);
+    const allowed = await axioth(['load', '--allow-partial']);
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.equal(manifest(pointer().id).inference.derived, 4);
+    assert.match((await axioth(['load', '--inference', 'owl-dl'])).stderr, /프로필은 none, rdfs, rdfs-plus/);
+  } finally {
+    rmSync(join(project, 'ontology', 'rules.ttl'), { force: true });
+    rmSync(join(project, 'rules.json'), { force: true });
+    writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ base: 'https://example.org/data/', db: 'library' }));
   }
 });
 

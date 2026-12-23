@@ -5,13 +5,13 @@ import { findRoot } from '../project.mjs';
 export const HELP = `axioth loads <명령>
 
   axioth loads list [--json]   적재본 목록. *가 지금 쓰는 것
-  axioth loads use <id>        지금 쓰는 적재본을 이것으로 바꾼다
+  axioth loads use <id>        지금 쓰는 적재본을 이것으로 바꾼다 (추론이 일부만 된 적재본은 --allow-partial을 줘야 한다)
   axioth loads rollback        바로 전에 쓰던 적재본으로 되돌린다
   axioth loads rm <id>         적재본을 지운다(지금 쓰는 것은 지우지 않는다)
 
 적재본은 바뀌지 않는다. 바꾸고 되돌리는 것은 "지금 쓰는 것"을 가리키는 포인터 하나다.`;
 
-const line = (m) => `사실 ${m.triples.distinct.toLocaleString('en')}개, 기준 시각 ${m.asOf}`;
+const line = (m) => `사실 ${m.triples.distinct.toLocaleString('en')}개${m.inference?.derived ? ` + 추론 ${m.inference.derived.toLocaleString('en')}개` : ''}, 기준 시각 ${m.asOf}`;
 
 export default async function loads(argv) {
   const [command = 'list', ...rest] = argv;
@@ -21,12 +21,14 @@ export default async function loads(argv) {
     const all = await listLoads(dir), now = await readCurrent(dir);
     if (rest.includes('--json')) { console.log(JSON.stringify({ current: now?.id ?? null, previous: now?.previous ?? null, loads: all }, null, 2)); return 0; }
     if (!all.length) console.log('적재본이 없습니다. `axioth load`로 만드세요.');
-    for (const m of all.reverse()) console.log(`${m.id === now?.id ? '*' : ' '} ${m.id}  ${line(m)}${m.limitRows ? `  표본(${m.limitRows}행)` : ''}${m.warnings.length ? `  주의 ${m.warnings.length}건` : ''}`);
+    for (const m of all.reverse()) console.log(`${m.id === now?.id ? '*' : ' '} ${m.id}  ${line(m)}${m.limitRows ? `  표본(${m.limitRows}행)` : ''}${m.inference?.capped ? '  추론 일부' : ''}${m.dataFrom ? `  원본: ${m.dataFrom}` : ''}${m.warnings.length ? `  주의 ${m.warnings.length}건` : ''}`);
     return 0;
   }
   if (command === 'use') {
-    if (rest.length !== 1) throw new Error('쓰는 법: axioth loads use <id>');
-    const now = await setCurrent(dir, rest[0]);
+    const allowPartial = rest.includes('--allow-partial');
+    const ids = rest.filter((a) => a !== '--allow-partial');
+    if (ids.length !== 1) throw new Error('쓰는 법: axioth loads use <id> [--allow-partial]');
+    const now = await setCurrent(dir, ids[0], { allowPartial });
     console.log(`지금 쓰는 적재본: ${now.id}${now.previous ? ` (이전: ${now.previous})` : ''}`);
     return 0;
   }
