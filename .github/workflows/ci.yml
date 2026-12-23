@@ -1,0 +1,51 @@
+# 공개 패키지(@axioth/core, axioth)와 사이트 코드의 검사. 사이트 빌드는 수집 데이터가 필요해 여기서 돌리지 않는다(배포 때 Vercel이 한다).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, prod, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # axioth db의 통합 테스트가 붙는 임시 PostgreSQL. 이 작업이 끝나면 사라지고, 비밀번호는 여기에서만 쓴다.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      AXIOTH_TEST_PG_URL: postgres://postgres:ci-only-not-a-secret@127.0.0.1:5432/postgres
+      AXIOTH_TEST_PG_REQUIRED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 의존성 라이선스
+        run: pnpm run licenses
+      - name: 타입 검사
+        run: pnpm exec tsc --noEmit
+      - name: 테스트 (core, CLI, PostgreSQL)
+        run: pnpm run test:cli
+      - name: 테스트 (스크립트)
+        run: pnpm run test:scripts

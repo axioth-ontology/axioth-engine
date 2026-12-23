@@ -3,41 +3,20 @@
 // Moved here from the Workspace app's sdk/axioth-workspace.mjs. Tokens are saved on this computer only
 // ($AXIOTH_CONFIG_DIR, else $XDG_CONFIG_HOME/axioth, else ~/.config/axioth) and sent to the Workspace alone.
 import { SKIP, isModelFile } from '@axioth/core/file-kinds';
+import { join } from 'node:path';
+import { configDir, readJson, writeSecret } from '../config.mjs';
+import { ask, tty } from '../prompt.mjs';
 import { DEFAULT_URL, Workspace, gitCommit, parseDsn } from './sdk.mjs';
 
 const TOKEN = /^ax[wp]_[0-9a-f]{64}$/;
-const tty = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Where the saved token lives: $AXIOTH_CONFIG_DIR, else $XDG_CONFIG_HOME/axioth, else ~/.config/axioth. */
-async function configDir() {
-  const { homedir } = await import('node:os');
-  const { join } = await import('node:path');
-  return process.env.AXIOTH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'axioth');
-}
-async function readJson(file) {
-  const { readFile } = await import('node:fs/promises');
-  try {
-    return JSON.parse(await readFile(file, 'utf8'));
-  } catch (e) {
-    if (e.code === 'ENOENT') return null;
-    throw new Error(`${file} is not valid JSON: ${e.message}`);
-  }
-}
 /** Saved tokens, one per Workspace address: { "<url>": { token, savedAt } }. */
 export async function loadCredentials() {
-  const { join } = await import('node:path');
-  return (await readJson(join(await configDir(), 'credentials.json'))) ?? {};
+  return (await readJson(join(configDir(), 'credentials.json'))) ?? {};
 }
-export async function saveCredentials(all) {
-  const { mkdir, writeFile, chmod } = await import('node:fs/promises');
-  const { join } = await import('node:path');
-  const dir = await configDir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, 'credentials.json');
-  await writeFile(file, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 });
-  await chmod(file, 0o600);
-  return file;
+export function saveCredentials(all) {
+  return writeSecret('credentials.json', all);
 }
 
 const targets = { dev: 'http://127.0.0.1:3178', prod: DEFAULT_URL };
@@ -169,41 +148,6 @@ export async function guessModelDir(root) {
   return { dir: n >= total * 0.6 ? best : '.', files: total };
 }
 
-async function ask(question, { hidden = false } = {}) {
-  const { stdin, stdout } = process;
-  if (!stdin.isTTY) {
-    let text = '';
-    for await (const chunk of stdin) text += chunk;
-    return text.trim();
-  }
-  stdout.write(question);
-  return new Promise((resolve, reject) => {
-    let value = '';
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.setEncoding('utf8');
-    const done = (err) => {
-      stdin.setRawMode(false);
-      stdin.pause();
-      stdin.off('data', onData);
-      stdout.write('\n');
-      err ? reject(err) : resolve(value.trim());
-    };
-    const onData = (chunk) => {
-      for (const ch of chunk) {
-        if (ch === '\r' || ch === '\n') return done();
-        if (ch === '\u0003') return done(new Error('Cancelled.'));
-        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
-        else if (ch >= ' ') {
-          value += ch;
-          if (!hidden) stdout.write(ch);
-        }
-      }
-    };
-    stdin.on('data', onData);
-  });
-}
-
 /** Open a page in the user's browser; false when no opener worked (the address is printed anyway). */
 async function openBrowser(url) {
   const { spawn } = await import('node:child_process');
@@ -326,6 +270,8 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
 
   axioth cq [options]          question board: which competency questions the ontology can answer
                                (reads local files only; axioth cq --help lists the options)
+  axioth db <command>          read your PostgreSQL read-only: add, test, schema, sample
+                               (the connection stays on this computer; axioth db --help)
 
   axioth connect <URL>         sign in, link a project and preview the file list (no upload)
                                use the project URL or Workspace address to pick a project
