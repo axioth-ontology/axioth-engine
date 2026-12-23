@@ -1,0 +1,327 @@
+// R2RML 실행 계획: 매핑 문서를 읽어, 실행할 SQL과 그 결과의 행에서 쿼드를 만드는 함수로 바꾼다.
+// 데이터베이스에 접속하지 않는 순수 로직이라 브라우저에서도 돈다(계획 미리보기). SQL을 실행하는 일은 axioth CLI가 한다.
+//
+// 다루는 범위(W3C R2RML 권고안): rr:tableName, rr:sqlQuery, 주어·술어·목적어·그래프 맵의 rr:constant·rr:column·rr:template,
+// rr:termType, rr:datatype, rr:language, rr:class, 줄임 속성(rr:subject, rr:predicate, rr:object, rr:graph),
+// 참조 목적어 맵(rr:parentTriplesMap, rr:joinCondition). NULL이 낀 용어는 만들지 않고, 그 용어가 든 트리플도 만들지 않는다.
+// 다루지 않는 것: rr:inverseExpression(결과에 영향이 없는 최적화 힌트라 읽지 않는다), rr:sqlVersion에 따른 분기, PostgreSQL 밖의 방언.
+import { Parser } from 'n3';
+import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, iriSafe, naturalLexical, toIri, wellTyped } from './r2rml-values.mjs';
+
+const RR = 'http://www.w3.org/ns/r2rml#';
+const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
+
+/** 매핑 문서가 권고안에 맞지 않는다. */
+export class R2rmlError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'R2rmlError';
+  }
+}
+
+const local = (iri) => iri.replace(/^.*[#/]/, '') || iri;
+
+// SQL 식별자 하나: "큰따옴표로 감싼 것"이거나 글자·숫자·밑줄. 매핑에 적힌 그대로 SQL에 넣으므로 이 꼴만 받는다.
+const IDENT = String.raw`(?:"(?:[^"\u0000]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
+const COLUMN = new RegExp(`^${IDENT}$`, 'u');
+const TABLE = new RegExp(`^${IDENT}(?:\\.${IDENT}){0,2}$`, 'u');
+// 유효한 언어 태그(BCP 47): 첫 부분은 등록된 언어 코드(두세 글자)이거나 사설(x)·옛 등록(i) 표시다. 다섯 글자 넘는 언어 코드는 등록된 것이 없다.
+const LANGUAGE = /^(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*|[xXiI](?:-[A-Za-z0-9]{1,8})+)$/;
+const SQL_VERSIONS = new Set([RR + 'SQL2008', RR + 'PostgreSQL']);
+
+/**
+ * rr:sqlQuery로 받을 수 있는 문장인가 살피고, 하위 질의로 쓸 수 있게 다듬는다.
+ * 읽는 문장(SELECT, WITH, VALUES, TABLE) 하나만 받는다. 끝의 세미콜론 하나는 뗀다.
+ */
+export function checkQuery(sql, where = 'rr:sqlQuery') {
+  // 주석과 글자 값 안의 세미콜론을 가려내려고 한 번 훑는다.
+  let bare = '', i = 0;
+  while (i < sql.length) {
+    const c = sql[i], n = sql[i + 1];
+    if (c === '-' && n === '-') { while (i < sql.length && sql[i] !== '\n') i++; continue; }
+    if (c === '/' && n === '*') { const end = sql.indexOf('*/', i + 2); if (end < 0) throw new R2rmlError(`${where}: 주석이 닫히지 않았습니다.`); bare += ' '; i = end + 2; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (; j < sql.length; j++) { if (sql[j] === c) { if (sql[j + 1] === c) j++; else break; } }
+      if (j >= sql.length) throw new R2rmlError(`${where}: 따옴표가 닫히지 않았습니다.`);
+      bare += c + 'x' + c;
+      i = j + 1;
+      continue;
+    }
+    if (c === '$' && /^\$[A-Za-z_]*\$/.test(sql.slice(i))) throw new R2rmlError(`${where}: 달러 따옴표($$)는 받지 않습니다.`);
+    bare += c;
+    i++;
+  }
+  const trimmed = bare.trim().replace(/;\s*$/, '');
+  if (trimmed.includes(';')) throw new R2rmlError(`${where}: 문장은 하나만 적습니다.`);
+  if (!/^\(*\s*(select|with|values|table)\b/i.test(trimmed)) throw new R2rmlError(`${where}: SELECT, WITH, VALUES, TABLE로 시작하는 읽기 문장만 받습니다.`);
+  // 주석은 그대로 두되 줄 주석이 닫는 괄호를 삼키지 않게 줄을 바꿔 감싼다(쓰는 쪽에서).
+  return sql.replace(/;\s*$/, '').trim();
+}
+
+/** 틀 문자열을 조각으로: 글자 조각과 { 열 }. \\, \{, \}는 그 글자다. */
+export function parseTemplate(template, where = 'rr:template') {
+  const parts = [];
+  let text = '';
+  for (let i = 0; i < template.length; i++) {
+    const c = template[i];
+    if (c === '\\' && i + 1 < template.length) { text += template[++i]; continue; }
+    if (c === '}') throw new R2rmlError(`${where}: 짝이 없는 } 가 있습니다: ${template}`);
+    if (c !== '{') { text += c; continue; }
+    let column = '';
+    for (i++; i < template.length && template[i] !== '}'; i++) column += template[i] === '\\' && i + 1 < template.length ? template[++i] : template[i];
+    if (i >= template.length) throw new R2rmlError(`${where}: { 가 닫히지 않았습니다: ${template}`);
+    if (text) parts.push(text);
+    text = '';
+    parts.push({ column: checkColumn(column, where) });
+  }
+  if (text) parts.push(text);
+  return parts;
+}
+
+function checkColumn(name, where) {
+  if (!COLUMN.test(name)) throw new R2rmlError(`${where}: 열 이름은 SQL 식별자 하나여야 합니다: ${name}`);
+  return name;
+}
+
+/**
+ * 매핑 문서들을 읽는다. 권고안에 맞지 않으면 R2rmlError를 던진다.
+ * @param {{ path: string, text: string }[]} files
+ * @returns {{ maps: TriplesMap[] }}
+ */
+export function readR2rml(files) {
+  const quads = [];
+  for (const f of files) {
+    try {
+      quads.push(...new Parser({ baseIRI: 'file:///' + f.path.replace(/^\/+/, ''), blankNodePrefix: `_:f${quads.length}_` }).parse(f.text));
+    } catch (e) {
+      throw new R2rmlError(`${f.path}: ${String(e.message).split('\n')[0]}`);
+    }
+  }
+  const out = (s, p) => quads.filter((q) => q.subject.equals(s) && q.predicate.value === RR + p).map((q) => q.object);
+  const atMostOne = (s, p, where) => { const v = out(s, p); if (v.length > 1) throw new R2rmlError(`${where}: rr:${p}는 하나만 적습니다.`); return v[0]; };
+  const constant = (node) => (node.termType === 'NamedNode' ? { type: 'iri', value: node.value }
+    : node.termType === 'Literal' ? { type: 'literal', value: node.value, language: node.language || null, datatype: node.language || node.datatype.value === 'http://www.w3.org/2001/XMLSchema#string' ? null : node.datatype.value }
+    : null);
+
+  /** 용어 맵 하나. position: subject | predicate | object | graph */
+  function termMap(node, position, where) {
+    const given = ['constant', 'column', 'template'].filter((k) => out(node, k).length);
+    if (given.length !== 1) throw new R2rmlError(`${where}: rr:constant, rr:column, rr:template 가운데 꼭 하나가 있어야 합니다.`);
+    const kind = given[0];
+    const value = atMostOne(node, kind, where);
+    const language = atMostOne(node, 'language', where)?.value ?? null;
+    const datatype = atMostOne(node, 'datatype', where)?.value ?? null;
+    const declared = atMostOne(node, 'termType', where)?.value ?? null;
+    if (declared && ![RR + 'IRI', RR + 'BlankNode', RR + 'Literal'].includes(declared)) throw new R2rmlError(`${where}: 모르는 rr:termType입니다: ${declared}`);
+    if (kind === 'constant') {
+      const term = constant(value);
+      if (!term) throw new R2rmlError(`${where}: rr:constant는 IRI나 리터럴이어야 합니다.`);
+      if (position !== 'object' && term.type !== 'iri') throw new R2rmlError(`${where}: ${position} 자리의 상수는 IRI여야 합니다.`);
+      return { kind, term };
+    }
+    if (value.termType !== 'Literal') throw new R2rmlError(`${where}: rr:${kind}의 값은 글자여야 합니다.`);
+    const termType = declared ? declared.slice(RR.length) : position === 'object' && (kind === 'column' || language || datatype) ? 'Literal' : 'IRI';
+    const allowed = { subject: ['IRI', 'BlankNode'], predicate: ['IRI'], graph: ['IRI'], object: ['IRI', 'BlankNode', 'Literal'] }[position];
+    if (!allowed.includes(termType)) throw new R2rmlError(`${where}: ${position} 자리에는 rr:${termType}을 만들 수 없습니다.`);
+    if (termType !== 'Literal' && (language || datatype)) throw new R2rmlError(`${where}: rr:language와 rr:datatype은 리터럴에만 붙입니다.`);
+    if (language && datatype) throw new R2rmlError(`${where}: rr:language와 rr:datatype을 함께 적을 수 없습니다.`);
+    if (language && !LANGUAGE.test(language)) throw new R2rmlError(`${where}: 유효한 언어 태그가 아닙니다: ${language}`);
+    return kind === 'column' ? { kind, column: checkColumn(value.value, where), termType, language, datatype } : { kind, parts: parseTemplate(value.value, where), termType, language, datatype };
+  }
+  // 줄임 속성(rr:subject 등)은 상수 용어 맵이다.
+  const shortcut = (node, position, where) => {
+    const term = constant(node);
+    if (!term || (position !== 'object' && term.type !== 'iri')) throw new R2rmlError(`${where}: ${position} 자리의 상수는 IRI여야 합니다.`);
+    return { kind: 'constant', term };
+  };
+  const graphs = (node, where) => [...out(node, 'graph').map((g) => shortcut(g, 'graph', where)), ...out(node, 'graphMap').map((g) => termMap(g, 'graph', where + '의 그래프 맵'))];
+
+  const subjects = new Map();
+  for (const q of quads) {
+    if ((q.predicate.value === RDF_TYPE && q.object.value === RR + 'TriplesMap') || [RR + 'logicalTable', RR + 'subjectMap', RR + 'subject', RR + 'predicateObjectMap'].includes(q.predicate.value)) subjects.set(q.subject.id, q.subject);
+  }
+  const maps = [...subjects.values()].map((tm) => {
+    const name = local(tm.value);
+    const lt = out(tm, 'logicalTable');
+    if (lt.length !== 1) throw new R2rmlError(`${name}: rr:logicalTable이 꼭 하나 있어야 합니다.`);
+    const tableName = atMostOne(lt[0], 'tableName', name);
+    const sqlQuery = atMostOne(lt[0], 'sqlQuery', name);
+    if (!tableName === !sqlQuery) throw new R2rmlError(`${name}: 논리 테이블에는 rr:tableName과 rr:sqlQuery 가운데 꼭 하나가 있어야 합니다.`);
+    if (tableName && !TABLE.test(tableName.value)) throw new R2rmlError(`${name}: rr:tableName은 SQL 식별자여야 합니다(스키마를 붙일 수 있다): ${tableName.value}`);
+    for (const v of out(lt[0], 'sqlVersion')) if (!SQL_VERSIONS.has(v.value)) throw new R2rmlError(`${name}: 지원하지 않는 rr:sqlVersion입니다: ${v.value}`);
+    const logical = tableName ? { table: tableName.value } : { sql: checkQuery(sqlQuery.value, `${name}의 rr:sqlQuery`) };
+
+    const subjectNodes = [...out(tm, 'subjectMap').map((n) => () => termMap(n, 'subject', `${name}의 주어 맵`)), ...out(tm, 'subject').map((n) => () => shortcut(n, 'subject', `${name}의 rr:subject`))];
+    if (subjectNodes.length !== 1) throw new R2rmlError(`${name}: 주어 맵이 꼭 하나 있어야 합니다(${subjectNodes.length}개).`);
+    const sm = out(tm, 'subjectMap')[0];
+    const subject = {
+      ...subjectNodes[0](),
+      classes: sm ? out(sm, 'class').map((c) => { if (c.termType !== 'NamedNode') throw new R2rmlError(`${name}: rr:class는 IRI여야 합니다.`); return c.value; }) : [],
+      graphs: sm ? graphs(sm, `${name}의 주어 맵`) : [],
+    };
+    const poms = out(tm, 'predicateObjectMap').map((pom, i) => {
+      const where = `${name}의 술어·목적어 맵 ${i + 1}`;
+      const predicates = [...out(pom, 'predicate').map((p) => shortcut(p, 'predicate', where)), ...out(pom, 'predicateMap').map((p) => termMap(p, 'predicate', where + '의 술어 맵'))];
+      const objects = [
+        ...out(pom, 'object').map((o) => shortcut(o, 'object', where)),
+        ...out(pom, 'objectMap').map((o) => {
+          const parent = atMostOne(o, 'parentTriplesMap', where);
+          if (!parent) return termMap(o, 'object', where + '의 목적어 맵');
+          const joins = out(o, 'joinCondition').map((j) => {
+            const child = atMostOne(j, 'child', where), parentColumn = atMostOne(j, 'parent', where);
+            if (!child || !parentColumn) throw new R2rmlError(`${where}: rr:joinCondition에는 rr:child와 rr:parent가 있어야 합니다.`);
+            return { child: checkColumn(child.value, where), parent: checkColumn(parentColumn.value, where) };
+          });
+          return { kind: 'ref', parent: parent.id, joins };
+        }),
+      ];
+      if (!predicates.length || !objects.length) throw new R2rmlError(`${where}: 술어와 목적어가 하나 이상 있어야 합니다.`);
+      return { predicates, objects, graphs: graphs(pom, where) };
+    });
+    return { id: tm.id, iri: tm.value, name, logical, subject, poms };
+  });
+  const byId = new Map(maps.map((m) => [m.id, m]));
+  for (const m of maps) for (const pom of m.poms) for (const o of pom.objects) if (o.kind === 'ref' && !byId.has(o.parent)) throw new R2rmlError(`${m.name}: rr:parentTriplesMap이 가리키는 TriplesMap이 없습니다: ${local(o.parent)}`);
+  return { maps };
+}
+
+const columnsOf = (map) => (map.kind === 'column' ? [map.column] : map.kind === 'template' ? map.parts.filter((p) => typeof p !== 'string').map((p) => p.column) : []);
+const from = (logical, alias) => ('table' in logical ? `${logical.table} AS ${alias}` : `(\n${logical.sql}\n) AS ${alias}`);
+
+/**
+ * 용어 맵을 "행 → 용어" 함수로. get(열)은 { text, kind }나 null(NULL)을 준다.
+ * @returns {(get: (column: string) => { text: string, kind: string } | null) => import('./r2rml-values.mjs').Term | null}
+ */
+function generator(map, base) {
+  if (map.kind === 'constant') return () => map.term;
+  const lexical = map.kind === 'column'
+    ? (get) => { const v = get(map.column); return v && naturalLexical(v.text, v.kind); }
+    : (get) => {
+      let text = '';
+      for (const part of map.parts) {
+        if (typeof part === 'string') { text += part; continue; }
+        const v = get(part.column);
+        if (!v) return null;
+        const value = naturalLexical(v.text, v.kind);
+        text += map.termType === 'IRI' ? iriSafe(value) : value;
+      }
+      return text;
+    };
+  if (map.termType === 'IRI') return (get) => { const text = lexical(get); return text === null ? null : { type: 'iri', value: toIri(text, base) }; };
+  if (map.termType === 'BlankNode') return (get) => { const text = lexical(get); return text === null ? null : { type: 'blank', value: blankLabel(text) }; };
+  if (map.language) return (get) => { const text = lexical(get); return text === null ? null : { type: 'literal', value: text, language: map.language }; };
+  if (map.datatype) {
+    return (get) => {
+      const text = lexical(get);
+      if (text === null) return null;
+      if (!wellTyped(text, map.datatype)) throw new R2rmlDataError(`"${text}"은 <${map.datatype}>의 값이 아닙니다.`);
+      return { type: 'literal', value: text, datatype: map.datatype };
+    };
+  }
+  // 열 하나에서 만드는 리터럴은 SQL 타입의 자연 매핑을 따른다. 틀에서 만든 리터럴은 타입 없는 글이다.
+  if (map.kind === 'column') return (get) => { const v = get(map.column); return v && { type: 'literal', value: naturalLexical(v.text, v.kind), datatype: NATURAL_DATATYPE[v.kind] ?? null }; };
+  return (get) => { const text = lexical(get); return text === null ? null : { type: 'literal', value: text }; };
+}
+
+const DEFAULT_GRAPH = RR + 'defaultGraph';
+
+/**
+ * 실행 계획. TriplesMap마다 질의 하나, 조인 조건이 있는 참조 목적어 맵마다 질의 하나가 나온다.
+ * @param {ReturnType<typeof readR2rml>} mapping
+ * @param {{ base: string, only?: string[] }} options base: 상대 IRI 앞에 붙일 기준 IRI. only: 실행할 TriplesMap의 이름이나 IRI.
+ * @returns {{ map: string, sql: string, columns: string[], quads: (row: (string | null)[], kinds: string[]) => { s: object, p: object, o: object, g: object | null }[] }[]}
+ *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
+ */
+export function planR2rml(mapping, { base, only = [] }) {
+  if (!base) throw new R2rmlError('기준 IRI(base)가 필요합니다.');
+  const byId = new Map(mapping.maps.map((m) => [m.id, m]));
+  const picked = only.length ? mapping.maps.filter((m) => only.includes(m.name) || only.includes(m.iri)) : mapping.maps;
+  for (const o of only) if (!mapping.maps.some((m) => m.name === o || m.iri === o)) throw new R2rmlError(`"${o}"이라는 TriplesMap이 없습니다. 있는 것: ${mapping.maps.map((m) => m.name).join(', ')}`);
+  const steps = [];
+  for (const tm of picked) {
+    // 그래프: 주어 맵의 그래프와 술어·목적어 맵의 그래프를 합친다. 하나도 없으면 기본 그래프다.
+    const graphsOf = (maps, read) => {
+      const out = [];
+      for (const g of maps) { const t = g(read); if (t) out.push(t.value === DEFAULT_GRAPH ? null : t); }
+      return out;
+    };
+    const emit = (quads, s, p, o, graphs) => { for (const g of graphs.length ? graphs : [null]) quads.push({ s, p, o, g }); };
+
+    // 질의 하나를 만드는 틀: 쓰는 열을 모아 SELECT 목록으로, 행을 받아 열 이름으로 값을 찾는 함수로.
+    const query = (fromClause, where) => {
+      const refs = [];
+      const ref = (alias, column) => { const key = alias + '.' + column; let i = refs.indexOf(key); if (i < 0) i = refs.push(key) - 1; return i; };
+      // 용어 맵의 열 참조를 이 질의의 결과 위치에 묶는다.
+      const bind = (map, alias) => {
+        const index = new Map(columnsOf(map).map((c) => [c, ref(alias, c)]));
+        const gen = generator(map, base);
+        return (read) => gen((column) => read(index.get(column)));
+      };
+      const sql = () => `SELECT ${refs.length ? refs.map((r, i) => `${r} AS c${i}`).join(', ') : '1 AS c0'}\nFROM ${fromClause}${where ? '\nWHERE ' + where : ''}`;
+      return { bind, sql, columns: () => (refs.length ? [...refs] : ['1']) };
+    };
+    const reader = (row, kinds) => (i) => (row[i] === null || row[i] === undefined ? null : { text: row[i], kind: kinds[i] });
+
+    // 1. TriplesMap 자신의 질의: 주어, 클래스, 참조가 아닌 목적어, 조인 조건 없는 참조(같은 행에서 부모의 주어를 만든다).
+    const main = query(from(tm.logical, 't'));
+    const subject = main.bind(tm.subject, 't');
+    const subjectGraphs = tm.subject.graphs.map((g) => main.bind(g, 't'));
+    const poms = tm.poms.map((pom) => ({
+      predicates: pom.predicates.map((p) => main.bind(p, 't')),
+      objects: pom.objects.filter((o) => o.kind !== 'ref' || !o.joins.length).map((o) => main.bind(o.kind === 'ref' ? stripGraphs(byId.get(o.parent).subject) : o, 't')),
+      graphs: pom.graphs.map((g) => main.bind(g, 't')),
+    }));
+    steps.push({
+      map: tm.name, sql: main.sql(), columns: main.columns(),
+      quads(row, kinds) {
+        const read = reader(row, kinds);
+        const quads = [];
+        const s = subject(read);
+        if (!s) return quads;
+        const sg = graphsOf(subjectGraphs, read);
+        for (const c of tm.subject.classes) emit(quads, s, { type: 'iri', value: RDF_TYPE }, { type: 'iri', value: c }, sg);
+        for (const pom of poms) {
+          const graphs = [...sg, ...graphsOf(pom.graphs, read)];
+          for (const predicate of pom.predicates) {
+            const p = predicate(read);
+            if (!p) continue;
+            for (const object of pom.objects) { const o = object(read); if (o) emit(quads, s, p, o, graphs); }
+          }
+        }
+        return quads;
+      },
+    });
+
+    // 2. 조인 조건이 있는 참조 목적어 맵마다: 자식과 부모의 논리 테이블을 조인 조건으로 잇는 질의.
+    for (const pom of tm.poms) {
+      for (const o of pom.objects) {
+        if (o.kind !== 'ref' || !o.joins.length) continue;
+        const parent = byId.get(o.parent);
+        const join = query(`${from(tm.logical, 'child')},\n     ${from(parent.logical, 'parent')}`, o.joins.map((j) => `child.${j.child} = parent.${j.parent}`).join(' AND '));
+        const childSubject = join.bind(tm.subject, 'child');
+        const childGraphs = [...tm.subject.graphs, ...pom.graphs].map((g) => join.bind(g, 'child'));
+        const predicates = pom.predicates.map((p) => join.bind(p, 'child'));
+        const object = join.bind(stripGraphs(parent.subject), 'parent');
+        steps.push({
+          map: tm.name, sql: join.sql(), columns: join.columns(),
+          quads(row, kinds) {
+            const read = reader(row, kinds);
+            const quads = [];
+            const s = childSubject(read), obj = object(read);
+            if (!s || !obj) return quads;
+            const graphs = graphsOf(childGraphs, read);
+            for (const predicate of predicates) { const p = predicate(read); if (p) emit(quads, s, p, obj, graphs); }
+            return quads;
+          },
+        });
+      }
+    }
+  }
+  return steps;
+}
+
+// 부모의 주어 맵을 목적어 자리에 쓸 때는 용어만 쓴다(클래스와 그래프는 부모의 것이다).
+const stripGraphs = ({ classes, graphs, ...term }) => term;
+
+export { R2rmlDataError };

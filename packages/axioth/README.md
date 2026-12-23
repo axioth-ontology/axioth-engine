@@ -1,14 +1,15 @@
 # axioth
 
-Axioth의 명령줄 도구다. 세 가지 일을 한다.
+Axioth의 명령줄 도구다. 네 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
 | `axioth cq` | 질문 보드: 역량 질문, 질의, 온톨로지를 읽어 답할 수 있는 질문과 아직 없는 개념을 알려 준다 | 쓰지 않는다(`--public`을 줬을 때만) |
 | `axioth db add`, `test`, `schema`, `sample` | 내 PostgreSQL에 읽기 전용으로 붙어 테이블, 열, 키, 주석과 표본 행을 읽는다 | 내 DB에만 접속한다. Axioth로는 아무것도 보내지 않는다 |
+| `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
-`axioth --help`가 전체 명령을, `axioth cq --help`와 `axioth db --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
+`axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
 
 아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
 
@@ -82,6 +83,41 @@ Workspace의 표 구조 화면은 DDL 10만 자, 열과 외래 키 합계 1,500�
 ```bash
 docker run -d --rm --name axioth-test-pg -e POSTGRES_PASSWORD=<임의의 값> -p 127.0.0.1:54329:5432 postgres:16-alpine
 AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm run test:cli
+```
+
+## axioth r2rml: 매핑 실행
+
+```bash
+axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --out shop.nq
+axioth r2rml mappings/*.ttl --base https://example.org/data/ --only Order    # TriplesMap 하나만
+axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan  # 접속하지 않고 실행할 SQL만 본다
+```
+
+[R2RML](https://www.w3.org/TR/r2rml/) 매핑을 `axioth db`의 연결에 실행해 N-Quads를 낸다. 데이터베이스는 읽기만 한다(위의 읽기 전용 세션을 쓴다). 실행기를 직접 써 보는 명령이고, 결과를 로컬 그래프에 넣는 일은 하지 않는다.
+
+- **계획과 실행을 나눴다.** 매핑을 읽어 SQL과 "행 → 쿼드" 함수로 바꾸는 일은 `@axioth/core/r2rml-plan`의 순수 함수가 하고(브라우저에서도 돈다), 이 패키지는 그 SQL을 실행한다. TriplesMap마다 질의 하나, 조인 조건이 있는 참조 목적어 맵마다 조인 질의 하나다.
+- **큰 테이블**: 커서(`DECLARE … CURSOR`, `FETCH`)로 2,000행씩 읽고 읽는 대로 쓴다. 20만 행과 200만 행(쿼드 800만 개, 884MB)에서 최대 메모리가 232MB와 238MB로 같았고 200만 행에 8.8초가 걸렸다(개발 장비, 2026-12-23).
+- **`rr:sqlQuery`**: `SELECT`, `WITH`, `VALUES`, `TABLE`로 시작하는 한 문장만 받는다. 하위 질의로 감싸 실행하므로 쓰는 문장이 숨어 있어도 PostgreSQL과 읽기 전용 트랜잭션이 막는다.
+- **이름**: 테이블과 열 이름은 매핑에 적힌 그대로 SQL에 들어간다. 큰따옴표 없는 이름은 PostgreSQL이 소문자로 읽고, 예약어나 대문자가 든 이름은 매핑에서 큰따옴표로 감싸야 한다(`rr:column "\"Name\""`).
+- **값**: SQL 타입의 자연 매핑을 따르고 XSD 정규형으로 적는다. 정수 → `xsd:integer`, `numeric` → `xsd:decimal`(`80.25`, `30.0`), `real`·`double precision` → `xsd:double`(`8.025E1`), `boolean`, `date`, `time`, `timestamp` → `xsd:dateTime`(`2009-10-10T12:12:22`), `timestamptz`는 UTC로(`…Z`), `bytea` → `xsd:hexBinary`. `char(n)`은 채움 공백까지 값이다. 그 밖의 타입(uuid, json, 배열, interval)은 데이터베이스가 적는 글 그대로의 리터럴이다. 세션의 날짜 형식과 시간대 설정에 영향받지 않는다.
+- **NULL**이 낀 용어는 만들지 않고 그 트리플도 만들지 않는다. 틀(`rr:template`)에 넣는 값은 IRI 안전하게 퍼센트 인코딩한다.
+- **오류**: 없는 테이블과 열, 잘못된 SQL은 첫 행을 쓰기 전에 드러난다. IRI가 될 수 없는 값이나 지정한 데이터타입에 맞지 않는 값을 만나면 그 행을 알리고 멈춘다. `--out`은 끝까지 성공했을 때만 파일을 만든다.
+- **같은 쿼드가 여러 번 나올 수 있다.** 행이 겹치거나 여러 맵이 같은 트리플을 만들면 그대로 낸다. RDF 데이터셋으로는 같다.
+- **하지 않는 것**: `rr:inverseExpression`(결과에 영향이 없는 힌트라 읽지 않는다), `rr:sqlVersion`에 따른 분기(`rr:SQL2008`과 `rr:PostgreSQL`만 받는다), PostgreSQL 밖의 데이터베이스.
+
+### W3C 테스트 케이스
+
+[W3C RDB2RDF 테스트 케이스](https://www.w3.org/2001/sw/rdb2rdf/test-cases/)의 R2RML 케이스 **63개 가운데 63개를 통과한다(실패 0, 제외 0)**. 결과를 기대하는 케이스가 50개, 오류가 나야 하는 케이스가 13개다. 케이스별 결과는 [`test/w3c/results.json`](test/w3c/results.json)에 있고, 테스트가 이 목록과 실제 결과가 같은지 본다.
+
+- 케이스마다 임시 DB를 만들어 `create.sql`을 넣고, 매핑을 실행해, 기대한 N-Quads와 RDF 데이터셋으로 같은지(빈 노드를 맞춰 보는 동형 비교) 본다. PostgreSQL 16에서 돌린다.
+- `create.sql`은 표준 SQL이라 한 곳만 PostgreSQL에 맞게 바꿔 넣는다: `VARBINARY(n)` → `BYTEA`, `X'…'` → `'\x…'::bytea`(D016). 기대 결과와 매핑은 바꾸지 않는다.
+- 오류 케이스 가운데 R2RMLTC0002h(같은 이름의 열이 둘인 질의)는 PostgreSQL에서 다른 이유(큰따옴표 없이 쓴 `ID`)로 먼저 실패한다. 같은 이름의 열을 가리키면 실패하는 것은 `test/r2rml.pg.test.mjs`에서 따로 확인한다.
+- `rr:inverseExpression`이 든 케이스(R2RMLTC0014a~c)는 그 속성을 읽지 않고도 기대 결과가 나온다.
+- 케이스 파일은 이 저장소에 없다. W3C 문서 이용 조건을 따르는 파일이고 테스트 묶음용 라이선스 표기를 찾지 못했다. 테스트를 돌릴 때 W3C에서 받아(`test/w3c/suite.mjs`) SHA-256이 확인해 둔 값과 같은지 본다. `AXIOTH_W3C_ZIP`에 파일 경로를 주면 받지 않고 그 파일을 쓴다.
+
+```bash
+AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs
+AXIOTH_W3C_WRITE=1 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs   # 결과 목록 다시 쓰기
 ```
 
 ## axioth cq: 질문 보드
