@@ -1,5 +1,6 @@
 // 적재 시점 추론을 내장 저장소에서 돌려 확인한다: 규칙마다 기대한 파생과 나오면 안 되는 것, 기존 브라우저 추론(infer)과의 동등성,
 // 순환과 상한에서의 끝남, 빈 노드, 파일로 내려 쓰고 다시 읽기, 설명, axioth infer·explain·query. 데이터베이스 없이 돈다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

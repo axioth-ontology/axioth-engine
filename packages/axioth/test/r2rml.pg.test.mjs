@@ -1,5 +1,6 @@
 // R2RML 실행기를 진짜 PostgreSQL에 대고 확인한다: 타입마다의 값 표기, 커서로 나눠 읽기, 받지 않는 SQL, 읽기 전용, 명령줄.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다(test/db.pg.test.mjs와 같다).
+import './helpers/guard.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

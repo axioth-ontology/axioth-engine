@@ -1,7 +1,7 @@
 // axioth 명령의 진입점. 첫 낱말로 명령을 고르고, 그 명령의 코드만 불러온다(짧게 자주 실행되므로 시작이 가벼워야 한다).
 //   내 컴퓨터에서 끝나는 명령: 아래 LOCAL 표에 더한다. cq(질문 보드), db(내 PostgreSQL 읽기), r2rml(매핑 실행), load·loads·infer(적재본과 추론), query·explain(로컬 그래프 질의와 사실의 근거), serve(브라우저가 붙는 로컬 API), llm(serve가 실행할 내 AI의 설정)이 있다.
 //   그 밖의 명령(connect, login, link, push, status, open, review, files, version …): Workspace 명령(workspace/cli.mjs).
-import { readFile } from 'node:fs/promises';
+import { INSTALL, version } from './build-info.mjs';
 
 /** 내 컴퓨터에서 끝나는 명령. 값은 `export default async (argv) => 종료 코드`를 내는 모듈이다. */
 const LOCAL = {
@@ -18,8 +18,12 @@ const LOCAL = {
   llm: () => import('./commands/llm.mjs'),
 };
 
-export async function version() {
-  return JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
+export { version };
+
+/** 모르는 명령이나 옵션으로 멈췄으면, 새 판에 있는 것일 수 있다고 한 줄로 알린다. */
+async function hint(e) {
+  if (['ERR_PARSE_ARGS_UNKNOWN_OPTION', 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL'].includes(e.code) || /모르는 명령입니다/.test(e.message)) e.message += `\n새 판에 있는 것일 수 있습니다(지금 ${await version()}). 새 판 받기: ${INSTALL}`;
+  throw e;
 }
 
 /** @param {string[]} argv 명령 이름부터의 인자 @returns {Promise<number>} 종료 코드 */
@@ -31,7 +35,7 @@ export async function run(argv) {
   }
   if (Object.hasOwn(LOCAL, first)) {
     try {
-      return await (await LOCAL[first]()).default(rest);
+      return await (await LOCAL[first]()).default(rest).catch(hint);
     } catch (e) {
       console.error(`axioth: ${e.message}`);
       return 1;

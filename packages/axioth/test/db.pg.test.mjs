@@ -2,6 +2,7 @@
 //   docker run -d --rm --name axioth-test-pg -e POSTGRES_PASSWORD=<임의의 값> -p 127.0.0.1:54329:5432 postgres:16-alpine
 //   AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm run test:cli
 // 테스트마다 쓰는 DB와 역할은 여기서 만들고 끝나면 지운다. 비밀번호는 실행할 때마다 새로 만든다.
+import './helpers/guard.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

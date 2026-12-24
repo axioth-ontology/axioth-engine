@@ -1,7 +1,8 @@
 // 프로젝트 폴더와 그 설정. 폴더는 .axioth/가 있는 가장 가까운 윗폴더이고, 없으면 지금 폴더다.
 // 설정은 .axioth/project.json에 둔다. 같은 파일에 Workspace 연결(url, project, name, dir …)도 들어 있다:
 // 서로의 항목을 지우지 않도록 읽어서 고친 뒤 다시 쓴다. 비밀값은 여기에 두지 않는다(DB는 연결의 이름만 적는다).
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
 import { readJson } from './config.mjs';
@@ -14,6 +15,20 @@ export async function findRoot(from = process.cwd()) {
     if (await stat(join(dir, '.axioth')).then((s) => s.isDirectory(), () => false)) return dir;
     if (dirname(dir) === dir) return resolve(from);
   }
+}
+
+const isFolder = (path) => stat(path).then((s) => s.isDirectory(), () => false);
+/** 홈 폴더인가. 옛 CLI로 홈에서 link를 했으면 홈에도 .axioth가 있고, 그러면 홈 아래 모든 폴더의 윗폴더가 프로젝트가 된다. */
+export const isHome = async (dir) => (await realpath(dir).catch(() => dir)) === (await realpath(homedir()).catch(() => homedir()));
+
+/**
+ * 명령이 쓸 프로젝트 폴더. findRoot와 같은 폴더를 고르되, 지금 폴더가 아니라 윗폴더의 것이면 어느 폴더인지 표준 오류로 말한다
+ * (적재, 질의, 서버가 뜻하지 않은 폴더의 설정과 자료를 쓰는 일을 알아채게 한다).
+ */
+export async function projectRoot(from = process.cwd()) {
+  const root = await findRoot(from);
+  if (root !== resolve(from)) console.error(`프로젝트 폴더: ${root} (지금 폴더가 아니라 윗폴더${await isHome(root) ? '인 홈 폴더' : ''}의 .axioth를 씁니다. 지금 폴더를 따로 쓰려면 axioth db add <이름> --project)`);
+  return root;
 }
 
 const settingsFile = (root) => join(root, '.axioth', 'project.json');
@@ -58,19 +73,36 @@ export async function writeSettings(root, changes) {
 /**
  * 기본 DB가 비어 있으면 연결의 이름을 적는다. 이미 있으면 그대로 둔다.
  * @param {string} name 저장한 연결의 이름(접속 정보는 여기에 쓰지 않는다)
- * @param {{ create?: boolean, from?: string }} [options] create: 프로젝트 폴더가 아니면 지금 폴더를 프로젝트 폴더로 만든다
- * @returns {Promise<{ state: 'written' | 'same' | 'kept' | 'no-project', file: string, db?: unknown }>} db: 이미 적혀 있던 것(kept)
+ * @param {{ create?: boolean, from?: string }} [options] create: 지금 폴더를 프로젝트 폴더로 만든다. 윗폴더가 프로젝트여도(홈 폴더일 수 있다) 지금 폴더에 적는다
+ * @returns {Promise<{ state: 'written' | 'same' | 'kept' | 'no-project', file: string, root: string, parent: boolean, home: boolean, db?: unknown, hides?: { root: string, home: boolean, links: { name: string, page: string }[], settings: string[] } }>}
+ *   db: 이미 적혀 있던 것(kept). parent: 지금 폴더가 아니라 윗폴더에 적었다. home: 적은 곳이 홈 폴더다.
+ *   hides: 새로 만들어서 여기서는 더 쓰이지 않게 된 윗폴더의 프로젝트(그 폴더의 파일은 그대로다)
  */
-export async function defaultDb(name, { create = false, from } = {}) {
-  const root = await findRoot(from);
+export async function defaultDb(name, { create = false, from = process.cwd() } = {}) {
+  const here = resolve(from), above = await findRoot(here);
+  const root = create ? here : above;
   const file = settingsFile(root);
-  if (!create && !(await stat(dirname(file)).then((s) => s.isDirectory(), () => false))) return { state: 'no-project', file };
+  const at = { file, root, parent: root !== here, home: await isHome(root) };
+  if (!create && !(await isFolder(dirname(file)))) return { state: 'no-project', ...at };
   const all = (await readJson(file)) ?? {};
   if (typeof all !== 'object' || Array.isArray(all)) throw new Error(`${file}의 내용이 설정({ … })이 아닙니다.`);
-  if (all.db === name) return { state: 'same', file };
-  if (all.db !== undefined && all.db !== null && all.db !== '') return { state: 'kept', file, db: all.db };
+  const hides = above === root ? {} : { hides: await projectAt(above) };
+  if (all.db === name) return { state: 'same', ...at };
+  if (all.db !== undefined && all.db !== null && all.db !== '') return { state: 'kept', ...at, db: all.db };
   await writeSettings(root, { db: name });
-  return { state: 'written', file };
+  return { state: 'written', ...at, ...hides };
+}
+
+/** 한 폴더의 프로젝트가 가진 것: Workspace 연결들과 로컬 설정의 이름. 읽을 수 없는 파일은 없는 것으로 본다(알리는 데만 쓴다). */
+async function projectAt(root) {
+  const links = [];
+  let settings = [];
+  for (const file of ['project.json', 'project.prod.json', 'project.dev.json']) {
+    const all = await readJson(join(root, '.axioth', file)).catch(() => null);
+    if (typeof all?.project === 'string' && typeof all.url === 'string') links.push({ name: String(all.name ?? all.project), page: `${all.url.replace(/\/+$/, '')}/projects/${all.project}` });
+    if (file === 'project.json') settings = SETTINGS.filter((k) => all?.[k] !== undefined);
+  }
+  return { root, home: await isHome(root), links, settings };
 }
 
 /**

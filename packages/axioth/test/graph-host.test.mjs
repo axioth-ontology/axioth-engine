@@ -1,4 +1,5 @@
 // 그래프 일꾼을 띄우고 내리는 일: 닫은 뒤에는 일꾼이 남지 않아야 한다(남으면 Ctrl+C 뒤에도 프로세스가 끝나지 않는다).
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

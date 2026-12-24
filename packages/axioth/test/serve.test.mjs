@@ -1,5 +1,6 @@
 // axioth serve: 이 컴퓨터의 브라우저에 여는 읽기 전용 API의 경계를 시험한다. Host, Origin, 짝짓기(사이에 낀 프로그램 포함), 토큰, 범위 각각이 막는 것과,
 // 질의의 읽기 전용·시간 제한·행 상한, 적재본을 갈아타는 동안의 질의, 포트. 데이터베이스 없이 돈다(DB 주소는 serve.pg.test.mjs).
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

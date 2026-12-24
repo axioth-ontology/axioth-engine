@@ -7,14 +7,14 @@ import { LIMITS, SAMPLE, rowsInsert, schemaDdl, schemaProblems, schemaSize, size
 import { SSL_MODES, checkName, defaultSsl, describe, fromUrl, loadConnections, removeConnection, resolveConnection, saveConnection, scrub } from '../db/connections.mjs';
 import { readSample, readSchema } from '../db/schema.mjs';
 import { TIMEOUTS, inspect, openReadOnly, readerRoleSql } from '../db/session.mjs';
-import { defaultDb } from '../project.mjs';
+import { defaultDb, isHome } from '../project.mjs';
 import { ask, tty } from '../prompt.mjs';
 
 export const HELP = `axioth db <명령> [옵션]
 
   axioth db add <이름>         연결을 저장한다. 호스트, DB, 사용자, 비밀번호를 묻고 접속해 본 뒤 저장한다
                                프로젝트 폴더(.axioth가 있는 폴더와 그 아래)에서 돌리면, 프로젝트 설정에 기본 DB가 없을 때 이 이름을 적는다
-      --project                프로젝트 폴더가 아니면 지금 폴더를 프로젝트 폴더로 만들고(.axioth/project.json) 이 이름을 적는다
+      --project                지금 폴더를 프로젝트 폴더로 만들고(.axioth/project.json) 이 이름을 적는다. 윗폴더가 이미 프로젝트여도 지금 폴더에 만들고, 가려지는 것을 알린다. 홈 폴더에서는 확인을 받는다
       --host --port --database --user   묻지 않고 정한다
       --url <주소>             postgres://사용자@호스트:포트/DB (AXIOTH_PG_URL 환경 변수로도 줄 수 있다)
       --ssl <방식>             disable | require(암호화만) | verify(인증서 확인). 기본: 내 컴퓨터는 disable, 그 밖은 verify
@@ -106,6 +106,12 @@ async function add(argv) {
   } });
   if (positionals.length !== 1) throw new Error('쓰는 법: axioth db add <이름>');
   const name = checkName(positionals[0]);
+  // 홈 폴더를 프로젝트로 만들면 홈 아래 모든 폴더가 그 프로젝트의 것이 된다. 연결을 저장하기 전에 확인받고, 물을 수 없으면 멈춘다.
+  if (values.project && await isHome(process.cwd())) {
+    const why = `여기는 홈 폴더(${process.cwd()})입니다. 홈 폴더를 프로젝트로 만들면 그 아래에서 돌리는 axioth가 모두 이 설정을 쓰게 됩니다.`;
+    if (!tty()) throw new Error(`${why} 프로젝트로 쓸 폴더로 옮겨 가서 다시 실행하세요. 아무것도 저장하지 않았습니다.`);
+    if (!/^(y|yes|예|네)$/i.test(await ask(`${why}\n그래도 홈 폴더를 프로젝트로 만들까요? (y/N): `))) { console.error('멈췄습니다. 아무것도 저장하지 않았습니다.'); return 1; }
+  }
   const urlText = values.url || process.env.AXIOTH_PG_URL;
   const fromAddress = urlText ? fromUrl(urlText) : {};
   if (values.url && fromAddress.password) console.error('주의: 명령줄에 적은 비밀번호는 셸 기록에 남습니다. 다음에는 --password-stdin이나 PGPASSWORD를 쓰세요.');
@@ -140,12 +146,19 @@ async function add(argv) {
     : '비밀번호는 저장하지 않았습니다. 쓸 때 PGPASSWORD로 주세요.');
   // 프로젝트의 기본 DB: 비어 있을 때만 적는다. 이름만 적고 접속 정보는 적지 않는다.
   const project = await defaultDb(name, { create: values.project }).catch((e) => { throw new Error(`연결은 저장했지만 프로젝트 설정을 고치지 못했습니다: ${e.message}`); });
+  // 윗폴더에 적었으면 어느 폴더인지부터 말한다. 홈 폴더의 .axioth(옛 CLI의 link가 만든다)에 뜻하지 않게 적는 일이 있었다.
+  if (project.parent && project.state !== 'no-project') console.log(`프로젝트 폴더는 지금 폴더가 아니라 윗폴더${project.home ? '인 홈 폴더' : ''}입니다: ${project.root}\n지금 폴더를 따로 프로젝트로 쓰려면 axioth db add ${name} --project 로 다시 실행하세요.`);
   console.log({
     written: `이 프로젝트의 기본 DB를 "${name}"으로 적었습니다: ${project.file}`,
     same: `이 프로젝트의 기본 DB는 이미 "${name}"입니다: ${project.file}`,
     kept: `이 프로젝트의 기본 DB는 ${JSON.stringify(project.db)}입니다. 바꾸지 않았습니다. "${name}"을 쓰려면 ${project.file}의 "db"를 고치세요.`,
     'no-project': `프로젝트 폴더가 아니어서 기본 DB는 적지 않았습니다. 이 폴더를 프로젝트로 쓰려면 axioth db add ${name} --project 로 다시 실행하세요.`,
   }[project.state]);
+  if (project.hides) {
+    const { root, home, links, settings } = project.hides;
+    const has = [...links.map((l) => `Workspace 연결 "${l.name}"`), ...(settings.length ? [`설정 ${settings.join(', ')}`] : [])];
+    console.log(`주의: 이제 이 폴더에서는 윗폴더${home ? '인 홈 폴더' : ''}의 프로젝트(${root}${has.length ? ': ' + has.join(', ') : ''})를 쓰지 않습니다.${links.length ? ` 이 폴더도 이으려면 ${links.map((l) => `axioth connect ${l.page}`).join(' 또는 ')}` : ''}`);
+  }
   return 0;
 }
 

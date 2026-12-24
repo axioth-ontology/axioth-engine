@@ -1,6 +1,6 @@
 {
   "name": "axioth",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Command line for Axioth: a question board for ontologies (which competency questions can be answered, what is missing) and the connection between a repository and an Axioth Workspace project.",
   "type": "module",
@@ -20,7 +20,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --import ./test/helpers/guard.mjs --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@axioth/core": "workspace:*",

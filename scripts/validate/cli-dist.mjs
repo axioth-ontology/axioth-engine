@@ -1,0 +1,267 @@
+// axioth CLI의 배포물을 사용자가 받은 것처럼 돌려 본다: 저장소 밖의 새 폴더, 빈 HOME, 저장소의 것이 하나도 없는 환경.
+//   node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz [--compare] [--keep]
+//
+//   놓기      docs/cli-distribution.md의 계약대로: sha256을 확인하고, versions/<판>/에 풀고, 실행 파일(sh 또는 .cmd)을 만든다. 경로에 빈칸과 한글을 넣는다
+//   DB 없이   판, 도움말, 모르는 옵션, 질문 보드, SDK, 홈 폴더의 옛 설정, MCP(stdio)
+//   DB까지    AXIOTH_TEST_PG_URL(DB를 만들 수 있는 주소)이 있으면: db add --project → schema → load → loads → query → explain → cq run → serve(짝짓기, 워커의 질의, /mcp의 질문 실행, LLM 드라이버 echo).
+//             AXIOTH_TEST_PG_REQUIRED가 있는데 주소가 없으면 실패한다
+//   --compare 같은 일을 저장소의 소스로도 하고, 답과 적재본과 보고서가 같은지 본다
+// Windows에서도 돈다. 임시 폴더와 임시 DB는 끝나면 지운다(--keep이면 폴더를 남긴다).
+import { STARTED_IN } from '../../packages/axioth/test/helpers/guard.mjs';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const WIN = process.platform === 'win32';
+const tarball = path.resolve(STARTED_IN, process.argv[2] ?? path.join(ROOT, 'dist/cli/axioth-cli.tar.gz'));
+const COMPARE = process.argv.includes('--compare'), KEEP = process.argv.includes('--keep');
+const PG = process.env.AXIOTH_TEST_PG_URL;
+if (process.env.AXIOTH_TEST_PG_REQUIRED && !PG) throw new Error('AXIOTH_TEST_PG_REQUIRED인데 AXIOTH_TEST_PG_URL이 없습니다.');
+
+const work = realpathSync(mkdtempSync(path.join(tmpdir(), 'axioth 시험 ')));
+const step = async (name, f) => { const at = performance.now(); const r = await f(); console.log(`ok  ${name} (${Math.round(performance.now() - at)}ms)`); return r; };
+const write = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
+const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
+/** 빈 환경: 운영체제가 필요로 하는 것과 PATH뿐이다. */
+const cleanEnv = (home) => ({
+  ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SystemDrive', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
+  HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'AppData', 'Local'), APPDATA: path.join(home, 'AppData', 'Roaming'),
+});
+
+/** 계약의 "놓기"를 그대로 한다. @returns {{ launcher: string, entry: string, about: object, home: string }} */
+function install() {
+  const about = json(path.join(path.dirname(tarball), 'axioth-cli.json'));
+  const bytes = readFileSync(tarball), sha = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(sha, about.sha256);
+  assert.equal(readFileSync(tarball + '.sha256', 'utf8'), `${sha}  axioth-cli.tar.gz\n`);
+  assert.equal(bytes.length, about.bytes);
+  const home = path.join(work, 'home');
+  const data = WIN ? path.join(home, 'AppData', 'Local', 'axioth') : path.join(home, '.local', 'share', 'axioth');
+  const bin = WIN ? data : path.join(home, '.local', 'bin');
+  const place = path.join(data, 'versions', about.version);
+  mkdirSync(place, { recursive: true }); mkdirSync(bin, { recursive: true });
+  // Windows 10부터 있는 System32의 tar.exe. PATH의 tar(Git Bash의 GNU tar)는 C:를 원격 주소로 읽는다.
+  const r = spawnSync(WIN ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar', ['-xzf', tarball, '-C', place, '--strip-components', '1'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const entry = path.join(place, 'bin', 'axioth.mjs');
+  const launcher = path.join(bin, WIN ? 'axioth.cmd' : 'axioth');
+  if (WIN) writeFileSync(launcher, `@node "%~dp0versions\\${about.version}\\bin\\axioth.mjs" %*\r\n`);
+  else { writeFileSync(launcher, `#!/bin/sh\nexec node '${entry.replaceAll("'", "'\\''")}' "$@"\n`); chmodSync(launcher, 0o755); }
+  return { launcher, entry, about, home };
+}
+
+/** 한 벌의 CLI(배포물이나 소스)를 자기 HOME에서 돌리는 것. */
+function runner(entry, home) {
+  const env = cleanEnv(home);
+  mkdirSync(home, { recursive: true });
+  const run = (cwd, args, { input = '', code = 0, extra = {} } = {}) => {
+    const r = spawnSync(process.execPath, [entry, ...args], { cwd, input, encoding: 'utf8', env: { ...env, ...extra }, timeout: 120_000 });
+    assert.equal(r.status, code, `axioth ${args.join(' ')}\n${r.error ?? ''}${r.stdout}${r.stderr}`);
+    return r;
+  };
+  return { entry, home, env, run };
+}
+
+const freePort = () => new Promise((done, fail) => { const s = createServer(); s.once('error', fail); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); }); });
+
+/** 오래 도는 명령(serve, mcp). 우리가 띄운 이 프로세스만 끝낸다. */
+function start(cli, cwd, args) {
+  const child = spawn(process.execPath, [cli.entry, ...args], { cwd, env: cli.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const out = { text: '', errors: '' };
+  child.stdout.setEncoding('utf8').on('data', (t) => { out.text += t; });
+  child.stderr.setEncoding('utf8').on('data', (t) => { out.errors += t; });
+  const gone = new Promise((r) => child.once('exit', (code) => r(code)));
+  const until = async (pattern, seconds = 30) => {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) { const m = pattern.exec(out.text); if (m) return m; if (child.exitCode !== null) break; }
+    throw new Error(`기다린 출력이 없습니다: ${pattern}\n${out.text}${out.errors}`);
+  };
+  return { child, out, until, gone, stop: async () => { child.kill(); return gone; } };
+}
+
+const T0 = performance.now();
+async function withoutDatabase(cli, about, launcher) {
+  const empty = path.join(work, 'empty');
+  mkdirSync(empty, { recursive: true });
+  await step('실행 파일: --version이 판과 커밋을 말한다', () => {
+    const r = WIN ? spawnSync('cmd.exe', ['/d', '/s', '/c', `""${launcher}" --version"`], { cwd: empty, env: cli.env, encoding: 'utf8', windowsVerbatimArguments: true }) : spawnSync(launcher, ['--version'], { cwd: empty, env: cli.env, encoding: 'utf8' });
+    assert.equal(r.stdout.trim(), 'axioth ' + about.version, r.stderr);
+    console.log('    ' + r.stdout.trim());
+  });
+  await step('도움말, 모르는 옵션과 명령', () => {
+    const help = cli.run(empty, ['--help']).stdout;
+    for (const word of ['axioth connect', 'axioth db', 'axioth serve']) assert.ok(help.includes(word), word);
+    for (const [args, code] of [[['serve', '--nope'], 1], [['nope'], 2]]) assert.match(cli.run(empty, args, { code }).stderr.trim().split('\n').at(-1), /workspace\.axioth\.com\/install\.(sh|ps1)/);
+    for (const c of ['cq', 'db', 'r2rml', 'load', 'loads', 'query', 'infer', 'explain', 'serve', 'mcp', 'llm']) assert.match(cli.run(empty, [c, '--help']).stdout, new RegExp('axioth ' + c));
+  });
+  await step('질문 보드(묶은 스타일과 스크립트)', () => {
+    const fixture = path.join(ROOT, 'packages/axioth/test/fixtures/library'), board = path.join(work, 'board.html');
+    const r = spawnSync(process.execPath, [cli.entry, 'cq', '--questions', path.join(fixture, 'questions.json'), '--queries', path.join(fixture, 'queries'), '--ontology', path.join(fixture, 'library.ttl'), '--shapes', path.join(fixture, 'shapes.ttl'), '--out', board], { cwd: empty, env: cli.env, encoding: 'utf8' });
+    assert.ok(existsSync(board), r.stderr);
+    const css = readFileSync(path.join(ROOT, 'packages/core/src/cq/board-tokens.css'), 'utf8').trim().split('\n').at(-2).trim();
+    assert.ok(readFileSync(board, 'utf8').includes(css));
+  });
+  await step('SDK로 가져오기', async () => {
+    const sdk = await import(pathToFileURL(path.join(path.dirname(cli.entry), '..', 'lib', 'index.mjs')).href);
+    assert.deepEqual(Object.keys(sdk).sort(), ['DEFAULT_URL', 'Workspace', 'WorkspaceError', 'gitCommit', 'isModelFile', 'parseDsn', 'sync']);
+    assert.deepEqual(await sdk.sync(empty, { dsn: '' }), { skipped: 'AXIOTH_DSN is not set' });
+  });
+  await step('홈에 옛 연결이 있을 때: --project는 지금 폴더에 적고, 가려진 연결을 말한다', () => {
+    const own = runner(cli.entry, path.join(work, 'home with link')), fresh = path.join(own.home, 'new');
+    const linked = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: '.' };
+    write(path.join(own.home, '.axioth', 'project.json'), JSON.stringify(linked));
+    mkdirSync(fresh);
+    const r = own.run(fresh, ['db', 'add', 'main', '--project', '--no-test', '--url', 'postgres://reader@db.example.com/shop']);
+    assert.deepEqual([json(path.join(fresh, '.axioth', 'project.json')), json(path.join(own.home, '.axioth', 'project.json'))], [{ db: 'main' }, linked]);
+    assert.match(r.stdout, /axioth connect https:\/\/workspace\.axioth\.com\/projects\/p1/);
+  });
+  await step('저장된 옛 로그인을 읽는다', () => {
+    const own = runner(cli.entry, path.join(work, 'home signed in'));
+    write(path.join(own.home, '.config', 'axioth', 'credentials.json'), JSON.stringify({ 'http://127.0.0.1:9': { token: 'axw_' + 'ab'.repeat(32), savedAt: '2026-01-01T00:00:00.000Z' } }));
+    assert.match(own.run(empty, ['status', '--url', 'http://127.0.0.1:9']).stdout, /Sign-in {4}saved login \(axw_…abab\)/);
+  });
+}
+
+const FILES = {
+  'mappings/library.r2rml.ttl': `@prefix rr: <http://www.w3.org/ns/r2rml#> . @prefix ex: <http://example.com/ns#> .
+<#Author> rr:logicalTable [ rr:tableName "author" ] ; rr:subjectMap [ rr:template "author/{id}" ; rr:class ex:Author ] ;
+  rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] .
+<#Book> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "book/{id}" ; rr:class ex:Novel ] ;
+  rr:predicateObjectMap [ rr:predicate ex:title ; rr:objectMap [ rr:column "title" ] ] ;
+  rr:predicateObjectMap [ rr:predicate ex:writtenBy ; rr:objectMap [ rr:parentTriplesMap <#Author> ; rr:joinCondition [ rr:child "author_id" ; rr:parent "id" ] ] ] .\n`,
+  'ontology/library.ttl': `@prefix ex: <http://example.com/ns#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Book a owl:Class . ex:Novel a owl:Class ; rdfs:subClassOf ex:Book . ex:Author a owl:Class .
+ex:writtenBy a owl:ObjectProperty ; rdfs:domain ex:Book ; rdfs:range ex:Author ; owl:inverseOf ex:wrote . ex:wrote a owl:ObjectProperty .
+ex:title a owl:DatatypeProperty . ex:name a owl:DatatypeProperty .\n`,
+  'ontology/shapes.ttl': `@prefix ex: <http://example.com/ns#> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+ex:BookAuthor a sh:NodeShape ; sh:targetClass ex:Book ; ex:code "S-01" ; sh:property [ sh:path ex:writtenBy ; sh:minCount 1 ] .\n`,
+  // RDF/XML은 필요할 때만 부르는 파서가 읽는다.
+  'ontology/more.rdf': `<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Class rdf:about="http://example.com/ns#Author"><rdfs:subClassOf rdf:resource="http://example.com/ns#Person"/></owl:Class>
+</rdf:RDF>\n`,
+  'queries/books.rq': 'PREFIX ex: <http://example.com/ns#>\nSELECT ?b WHERE { ?b a ex:Book }\n',
+  'queries/wrote.rq': 'PREFIX ex: <http://example.com/ns#>\nSELECT ?t WHERE { ?a ex:name "김" ; ex:wrote ?b . ?b ex:title ?t }\n',
+  'queries/manifest.json': JSON.stringify([
+    { id: 'CQ-01', question: '책은 무엇인가', file: 'books.rq', expected: { var: 'b', values: ['10', '11', '12', '13'].map((n) => 'https://example.org/data/book/' + n) } },
+    { id: 'CQ-02', question: '김이 쓴 책', file: 'wrote.rq', expected: { var: 't', values: ['하나', '셋'] } },
+    { id: 'CQ-03', question: '저자가 없는 책', shape: 'S-01', expected: { var: 'focus', values: ['https://example.org/data/book/12'] } },
+  ], null, 2) + '\n',
+};
+
+/** DB에서 답까지. 돌려주는 것은 실행마다 달라지는 값(적재본 ID, 시각, 걸린 시간, 폴더)을 뺀 결과다. */
+async function throughDatabase(label, cli, about, database) {
+  const project = path.join(work, 'work ' + label, 'library');
+  for (const [name, text] of Object.entries(FILES)) write(path.join(project, name), text);
+  const seen = {};
+  const conn = new URL(PG);
+  const url = `postgres://${conn.username}@${conn.host}/${database}`;
+  await step(`${label}: db add --project, db schema`, () => {
+    const r = cli.run(project, ['db', 'add', 'main', '--project', '--url', url, '--ssl', 'disable', '--password-stdin'], { input: decodeURIComponent(conn.password) });
+    assert.match(r.stdout, /접속 {6}/);
+    assert.deepEqual(json(path.join(project, '.axioth', 'project.json')), { db: 'main' });
+    seen.schema = cli.run(project, ['db', 'schema']).stdout;
+    assert.match(seen.schema, /CREATE TABLE "?book"?/i);
+  });
+  let id;
+  await step(`${label}: load(추론 포함), loads, query, explain`, () => {
+    const r = cli.run(project, ['load', '--base', 'https://example.org/data/', '--save']);
+    id = /적재본 (L-[0-9a-z-]+):/.exec(r.stdout)[1];
+    const { loads } = JSON.parse(cli.run(project, ['loads', 'list', '--json']).stdout);
+    assert.equal(loads.length, 1);
+    assert.equal(loads[0].executor, 'axioth ' + about.version);
+    const { triples, maps, warnings, model, mappings, inference } = loads[0];
+    seen.load = { triples, maps, warnings, model, mappings, inference: { ...inference, graph: null, seconds: 0 } };
+    assert.ok(triples.derived > 0);
+    assert.deepEqual(warnings, []);
+    assert.equal(model.files.length, 2);
+    seen.facts = cli.run(project, ['query', '-e', 'SELECT ?s ?p ?o WHERE { ?s ?p ?o FILTER(!isBlank(?s) && !isBlank(?o)) } ORDER BY ?s ?p ?o']).stdout;
+    assert.match(seen.facts, /example\.org\/data\/book\/10/);
+    assert.match(seen.facts, /data\/author\/1\b.*ns#Person/);
+    seen.explain = cli.run(project, ['explain', '<https://example.org/data/book/10>', 'a', '<http://example.com/ns#Book>'].map((x) => (x === 'a' ? '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>' : x))).stdout;
+    assert.match(seen.explain, /타입 상속 \(cax-sco\)/);
+    seen.r2rml = cli.run(project, ['r2rml', 'mappings/library.r2rml.ttl', '--base', 'https://example.org/data/']).stdout.split('\n').sort();
+  });
+  await step(`${label}: cq run`, () => {
+    const r = JSON.parse(cli.run(project, ['cq', 'run', '--json']).stdout);
+    seen.verdicts = r.results.map(({ ms, seconds, ...x }) => x);
+    assert.equal(seen.verdicts.length, 3);
+  });
+  await step(`${label}: mcp (stdio)`, async () => {
+    const s = start(cli, project, ['mcp']);
+    try {
+      const say = (m) => s.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+      say({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } } });
+      say({ method: 'notifications/initialized' });
+      say({ id: 2, method: 'tools/list' });
+      await s.until(/"id":2[\s\S]*\n/);
+      const [first, second] = s.out.text.trim().split('\n').map((l) => JSON.parse(l));
+      assert.equal(first.result.serverInfo.version, about.version);
+      seen.tools = second.result.tools.map((t) => t.name);
+    } finally { await s.stop(); }
+  });
+  await step(`${label}: serve (짝짓기, 워커의 질의, /mcp의 질문 실행, LLM 드라이버)`, async () => {
+    const { pairWithLocal } = await import('../../packages/core/src/pairing.mjs');
+    const port = await freePort(), origin = 'https://workspace.axioth.com';
+    const s = start(cli, project, ['serve', '--port', String(port), '--llm', '--llm-echo']);
+    try {
+      await s.until(/끝내려면/);
+      const page = (address, init = {}) => fetch(address, { ...init, headers: { ...init.headers, origin } });
+      const session = await pairWithLocal({ port, origin, scopes: ['graph:read', 'db:schema', 'llm:run'], fetch: page, readCode: async () => (await s.until(/코드 {3}(\S+)/))[1] });
+      const ask = async (method, at, body, headers = { authorization: 'Bearer ' + session.token, origin }) => {
+        const r = await fetch(`http://127.0.0.1:${port}${at}`, { method, headers: { ...headers, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        assert.equal(r.status, 200, `${at}: ${r.status} ${await r.clone().text()}`);
+        return r.json();
+      };
+      const status = await ask('GET', '/v1/status');
+      assert.equal(status.version, about.version);
+      seen.served = (await ask('POST', '/v1/query', { query: FILES['queries/wrote.rq'] })).rows;
+      seen.tables = await ask('GET', '/v1/db/schema').then((r) => JSON.stringify(r).includes('author_id'));
+      const llm = await ask('GET', '/v1/llm');
+      seen.drivers = llm.drivers.map((d) => d.id);
+      const answer = await ask('POST', '/v1/llm/run', { driver: 'echo', system: 's', user: 'u', schema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } });
+      assert.deepEqual(answer.data, { title: 'echo' });
+      const token = cli.run(project, ['mcp', 'token']).stdout.trim();
+      const cqs = await ask('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'axioth_run_cqs', arguments: {} } }, { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream' });
+      assert.ok(cqs.result && !cqs.result.isError, JSON.stringify(cqs));
+      assert.match(JSON.stringify(cqs.result), /CQ-02/);
+    } finally {
+      const code = await s.stop();
+      if (!WIN) assert.equal(code, 0, 'serve가 신호를 받고 차례로 닫히지 않았습니다');
+    }
+  });
+  const plain = (v) => JSON.parse(JSON.stringify(v).replaceAll(id, '<id>').replaceAll(id.replace(/[^A-Za-z0-9]/g, ''), '<id>').replaceAll(JSON.stringify(project).slice(1, -1), '<project>').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<시각>'));
+  return plain(seen);
+}
+
+let failed = null, drop = null;
+try {
+  const { launcher, entry, about, home } = await step('놓기: sha256, 풀기, 실행 파일', install);
+  console.log(`    ${process.platform} ${process.arch}, Node ${process.version}, ${(about.bytes / 1e6).toFixed(2)} MB, 파일 ${readdirSync(path.join(path.dirname(entry), '..', 'lib')).length}개(lib)`);
+  const cli = runner(entry, home);
+  await withoutDatabase(cli, about, launcher);
+  if (PG) {
+    const { sql, tempDatabase } = await import('../../packages/axioth/test/helpers/pg.mjs');
+    const db = await tempDatabase('dist');
+    drop = db.drop;
+    await sql(`CREATE TABLE author (id integer PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE book (id integer PRIMARY KEY, title text NOT NULL, author_id integer REFERENCES author (id));
+      INSERT INTO author VALUES (1, '김'), (2, 'Lee'); INSERT INTO book VALUES (10, '하나', 1), (11, 'Two', 2), (12, '셋', NULL), (13, '셋', 1);`, db.name);
+    // 두 벌은 폴더와 HOME이 따로이고 DB는 읽기만 하므로 함께 돌린다.
+    const source = runner(path.join(ROOT, 'packages/axioth/bin/axioth.mjs'), path.join(work, 'home source'));
+    const [got, want] = await Promise.all([
+      throughDatabase('배포물', cli, about, db.name),
+      COMPARE ? throughDatabase('소스', source, { version: source.run(work, ['--version']).stdout.trim().slice('axioth '.length) }, db.name) : null,
+    ]);
+    if (COMPARE) await step(`배포물과 소스의 결과가 같다: ${Object.keys(got).join(', ')}`, () => assert.deepEqual(got, want));
+  } else console.log('건너뜀  DB까지의 길 (AXIOTH_TEST_PG_URL이 없습니다)');
+} catch (e) { failed = e; } finally {
+  await drop?.();
+  if (KEEP) console.log(`남긴 폴더: ${work}`); else rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+}
+if (failed) { console.error(failed); process.exitCode = 1; } else console.log(`배포물 검사를 모두 통과했습니다. (${Math.round(performance.now() - T0)}ms)`);

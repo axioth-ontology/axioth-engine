@@ -1,5 +1,6 @@
 // Workspace 명령이 dev와 prod를 섞지 않는지 확인한다. Axioth Workspace의 tests/cli-env.test.js를 옮겨 왔다.
 // 네트워크는 쓰지 않는다: fetch를 가짜로 바꾸고, 토큰은 시험용으로 지어낸 값이다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';

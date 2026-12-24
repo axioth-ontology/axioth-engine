@@ -2,6 +2,7 @@
 // 시험용 드라이버가 띄우는 node 프로세스(프로그램을 실행하는 드라이버의 자리)만 쓴다.
 // 보는 것: 꺼진 상태(404), 범위(llm:run 없는 토큰 거부), 요청의 꼴(정해진 한 가지만), 한도(동시 1, 시간당 상한, 본문 크기), 취소와 시간 초과가 프로세스를 끝내는지,
 // 키가 응답과 기록에 나오지 않는지, 글과 답이 기록에 남지 않는지.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

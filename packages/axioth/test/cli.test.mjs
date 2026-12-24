@@ -1,8 +1,9 @@
 // 명령 고르기: 첫 낱말이 cq면 질문 보드, 그 밖은 Workspace 명령. 종료 코드가 섞이지 않는지 본다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,11 +18,14 @@ function axioth(t, ...args) {
   return spawnSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') } });
 }
 
-test('--version prints the package version', (t) => {
+test('--version prints the package version and the commit it was built from', (t) => {
   for (const flag of ['--version', '-V']) {
     const r = axioth(t, flag);
     assert.equal(r.status, 0);
-    assert.equal(r.stdout.trim(), 'axioth ' + pkg.version);
+    const [, version, commit] = /^axioth ([^+\s]+)(?:\+([0-9a-f]{12}(?:-dirty)?))?$/.exec(r.stdout.trim()) ?? [];
+    assert.equal(version, pkg.version);
+    assert.notEqual(version, '0.0.0');
+    if (existsSync(new URL('../../../.git', import.meta.url))) assert.ok(commit, r.stdout);
   }
 });
 
@@ -39,6 +43,23 @@ test('an unknown command or option fails with exit code 2 and makes no request',
   const option = axioth(t, 'push', '--frobnicate');
   assert.equal(option.status, 2);
   assert.match(option.stderr, /Unknown option: --frobnicate/);
+});
+
+test('an unknown command or option says in one line how to get a newer version', (t) => {
+  const how = process.platform === 'win32' ? 'irm https://workspace.axioth.com/install.ps1 | iex' : 'curl -fsSL https://workspace.axioth.com/install.sh | sh';
+  for (const [args, status, said] of [
+    [['frobnicate'], 2, 'Unknown command: frobnicate'], [['push', '--frobnicate'], 2, 'Unknown option: --frobnicate'],
+    [['serve', '--frobnicate'], 1, '--frobnicate'], [['db', 'add', 'main', '--frobnicate'], 1, '--frobnicate'], [['db', 'frobnicate'], 1, 'db frobnicate'],
+    [['loads', 'frobnicate'], 1, 'loads frobnicate'], [['cq', 'frobnicate'], 1, 'frobnicate'],
+  ]) {
+    const r = axioth(t, ...args);
+    const lines = r.stderr.trim().split('\n');
+    assert.equal(r.status, status, r.stderr);
+    assert.ok(r.stderr.includes(said), r.stderr);
+    assert.ok(lines.at(-1).includes(how) && lines.at(-1).includes(pkg.version), lines.at(-1));
+  }
+  // 다른 실패에는 붙지 않는다.
+  assert.doesNotMatch(axioth(t, 'db', 'add').stderr, /install\.(sh|ps1)/);
 });
 
 test('cq keeps its own help, options and exit code 1', (t) => {

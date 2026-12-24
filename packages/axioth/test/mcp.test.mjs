@@ -1,6 +1,7 @@
 // axioth의 MCP: 에이전트가 붙는 길. 공식 SDK의 클라이언트로 실제로 왕복해 본다(표준 입출력과 HTTP).
 // 도구의 약속(이름, 읽기 표시, 응답의 꼴), 행 값이 꺼져 있을 때 어떤 경로로도 값이 나가지 않는 것(오류와 설명의 글 포함),
 // 켰을 때의 행 상한과 가리기, 감사 기록에 값이 없는 것, HTTP 전송의 토큰과 출처 거부. 데이터베이스 없이 돈다(DB 도구는 mcp.pg.test.mjs).
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

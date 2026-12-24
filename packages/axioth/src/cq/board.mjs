@@ -3,8 +3,10 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { boardDocument } from '@axioth/core/cq/board-html.mjs';
+import { BUILD } from '../build-info.mjs';
 
-const asset = (name) => fileURLToPath(import.meta.resolve('@axioth/core/cq/' + name));
+// 배포물에서는 묶은 코드 옆에 놓는다(scripts/build/cli-dist.mjs).
+const asset = (name) => fileURLToPath(BUILD ? new URL(name, import.meta.url) : import.meta.resolve('@axioth/core/cq/' + name));
 
 /** @param {Parameters<typeof boardDocument>[0]} result @param {Omit<Parameters<typeof boardDocument>[1], 'css' | 'client'>} [options] */
 export async function boardHtml(result, options = {}) {

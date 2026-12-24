@@ -1,6 +1,7 @@
 // "모델이 무엇을 시켜도 이 컴퓨터의 파일이 답에 들어올 수 없다"를 진짜 codex로 본다. 진짜 모델은 부르지 않는다:
 // 이 파일이 띄운 가짜 모델 서버가 도구를 차례로 부르게 하고, 도구가 낸 것을 전부 답에 옮겨 적는다(가장 나쁜 모델). 답에 카나리아가 있으면 구멍이다.
 // codex의 새 판을 VERIFIED에 더하려면 이 파일을 그 판으로 돌려 통과해야 한다: AXIOTH_TEST_CODEX=<codex의 경로>. 로그인 파일은 가짜이고, 사용자의 ~/.codex는 읽지 않는다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

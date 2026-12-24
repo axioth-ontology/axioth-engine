@@ -1,4 +1,5 @@
 // 적재본 보관, 내장 저장소, 프로젝트 설정, loads와 query 명령. 데이터베이스 없이 돈다(적재본 파일을 손으로 만들어 쓴다).
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

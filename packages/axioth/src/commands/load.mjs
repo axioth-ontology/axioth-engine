@@ -13,7 +13,7 @@ import { version } from '../cli.mjs';
 import { describe, resolveConnection, scrub } from '../db/connections.mjs';
 import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent, storeDir } from '../loads.mjs';
-import { findRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
+import { projectRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
 import { dataGraph, modelGraph, openStore } from '../store/graph-store.mjs';
@@ -59,7 +59,7 @@ export default async function load(argv) {
   };
   const limitRows = number('limit-rows', 1, 1e9), timeout = number('timeout', 1, 3600), keepOption = number('keep', 0, 1000);
 
-  const root = await findRoot();
+  const root = await projectRoot();
   const settings = await readSettings(root);
   const base = values.base ?? settings.base;
   if (!base) throw new Error('기준 IRI가 없습니다. --base <IRI>를 주세요(예: https://example.org/data/). --save를 함께 주면 프로젝트 설정에 적어 둡니다.');

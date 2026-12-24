@@ -1,4 +1,5 @@
 // 질문 보드 계산의 테스트. 도서관 예제(test/fixtures/library)로 확인한다.
+import './helpers/guard.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';

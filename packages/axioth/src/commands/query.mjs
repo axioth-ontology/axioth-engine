@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkQuery } from '@axioth/core/sparql-read';
 import { filesOf, graphsOf, readCurrent, readManifest, storeDir } from '../loads.mjs';
-import { findRoot } from '../project.mjs';
+import { projectRoot } from '../project.mjs';
 import { openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth query <파일.rq> [옵션]
@@ -41,7 +41,7 @@ export default async function query(argv) {
   const refused = checkQuery(sparql, { forms: FORMS, maxLength: 100_000 });
   if (refused) throw new Error(REASON[refused]);
 
-  const dir = await storeDir(await findRoot());
+  const dir = await storeDir(await projectRoot());
   const id = values.load ?? (await readCurrent(dir))?.id;
   if (!id) throw new Error('적재본이 없습니다. `axioth load`로 만드세요.');
   const manifest = await readManifest(dir, id);

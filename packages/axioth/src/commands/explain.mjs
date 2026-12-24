@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { explainTriple, termSparql } from '@axioth/core/inference';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { readJson } from '../config.mjs';
-import { findRoot } from '../project.mjs';
+import { projectRoot } from '../project.mjs';
 import { openStore } from '../store/graph-store.mjs';
 import { join } from 'node:path';
 
@@ -41,7 +41,7 @@ export default async function explain(argv) {
   const [s, p, o] = positionals.map(parseTerm);
   if (s.type !== 'uri' || p.type !== 'uri') throw new Error('주어와 술어는 IRI여야 합니다.');
 
-  const dir = await storeDir(await findRoot());
+  const dir = await storeDir(await projectRoot());
   const id = values.load ?? (await readCurrent(dir))?.id;
   if (!id) throw new Error('적재본이 없습니다. `axioth load`로 만드세요.');
   const manifest = await readManifest(dir, id);

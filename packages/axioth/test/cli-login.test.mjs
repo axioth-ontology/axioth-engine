@@ -1,5 +1,6 @@
 // axioth login의 CLI 쪽 약속과 모델 폴더 찾기. Axioth Workspace의 tests/cli-login.test.js 가운데 CLI에 해당하는 부분을 옮겼다.
 // (승인 화면의 주소 검증과 토큰 이름 붙이기는 Workspace 서버의 일이라 그쪽 테스트에 남는다.)
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

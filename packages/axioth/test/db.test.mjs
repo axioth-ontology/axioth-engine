@@ -1,4 +1,5 @@
 // axioth db에서 데이터베이스 없이 확인할 수 있는 것: 연결 저장과 고르기, 주소 읽기, CHECK 읽기, 잘못 쓴 명령.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -160,11 +161,13 @@ test('db add names the connection as the default DB of the project, once, withou
   for (const more of [[], ['--project']]) assert.match(add(project, 'other', ...more).stdout, /기본 DB는 "main"입니다\. 바꾸지 않았습니다\. "other"을 쓰려면/);
   assert.equal(readFileSync(file, 'utf8'), before);
 
-  // 비어 있으면 다른 설정과 Workspace 연결을 두고 이름만 더한다. 아래 폴더에서 돌려도 그 프로젝트의 것이고, --project가 새 프로젝트를 만들지 않는다.
+  // 비어 있으면 다른 설정과 Workspace 연결을 두고 이름만 더한다. 아래 폴더에서 돌려도(--project 없이) 그 프로젝트의 것이고, 어느 폴더에 적었는지 말한다.
   const rest = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: 'models', base: 'https://example.org/data/', keep: 5, inference: { profile: 'rdfs' }, mcp: { maxRows: 10 }, later: { unknown: true } };
-  for (const [empty, cwd, more] of [[{}, project, []], [{ db: '' }, join(project, 'models', 'deep'), []], [{ db: null }, join(project, 'models', 'deep'), ['--project']]]) {
+  for (const [empty, cwd, more] of [[{}, project, []], [{ db: '' }, join(project, 'models', 'deep'), []], [{ db: null }, project, ['--project']]]) {
     writeFileSync(file, JSON.stringify({ ...rest, ...empty }));
-    assert.equal(add(cwd, 'main', ...more).status, 0);
+    const r = add(cwd, 'main', ...more);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout.includes(`지금 폴더가 아니라 윗폴더입니다: ${project}\n`), cwd !== project, r.stdout);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...rest, db: 'main' });
     for (const hidden of [SECRET, encodeURIComponent(SECRET), 'db.example.com', 'reader']) assert.ok(!readFileSync(file, 'utf8').includes(hidden), hidden);
   }
@@ -178,4 +181,48 @@ test('db add names the connection as the default DB of the project, once, withou
     assert.match(r.stderr, /연결은 저장했지만 프로젝트 설정을 고치지 못했습니다: /);
     assert.equal(readFileSync(file, 'utf8'), broken);
   }
+});
+
+// 옛 CLI로 홈에서 link를 하면 홈에 .axioth/project.json이 생기고, 홈 아래 모든 폴더의 윗폴더가 프로젝트가 된다.
+test('with a project in the home folder, --project makes this folder the project and says what it hides; without it the parent is named', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'axioth-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const run = (cwd, ...args) => spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AXIOTH_CONFIG_DIR: join(home, 'cfg'), AXIOTH_DATA_DIR: join(home, 'data') } });
+  const add = (cwd, ...more) => run(cwd, 'db', 'add', 'main', '--url', 'postgres://reader@db.example.com/shop', '--no-test', ...more);
+  const settings = (dir) => JSON.parse(readFileSync(join(dir, '.axioth', 'project.json'), 'utf8'));
+  const linked = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: '.', base: 'https://example.org/data/' };
+  const fresh = join(home, 'fresh'), other = join(home, 'other');
+  for (const d of [join(home, '.axioth'), fresh, other]) mkdirSync(d);
+  writeFileSync(join(home, '.axioth', 'project.json'), JSON.stringify(linked));
+
+  // 지금 폴더에 만든다. 홈의 설정은 한 글자도 바뀌지 않고, 가려진 연결과 다시 잇는 명령을 말한다.
+  const made = add(fresh, '--project');
+  assert.equal(made.status, 0, made.stderr);
+  assert.deepEqual([settings(fresh), settings(home)], [{ db: 'main' }, linked]);
+  assert.ok(made.stdout.includes(join(fresh, '.axioth', 'project.json')), made.stdout);
+  assert.match(made.stdout, /^주의: 이제 이 폴더에서는 윗폴더인 홈 폴더의 프로젝트\(.*: Workspace 연결 "Shop", 설정 base\)를 쓰지 않습니다\. .*axioth connect https:\/\/workspace\.axioth\.com\/projects\/p1$/m);
+  assert.match(run(fresh, 'status').stdout, /not linked/);
+  // 다시 돌리면 같은 폴더이고, 가린다는 말은 되풀이하지 않는다.
+  assert.doesNotMatch(add(fresh, '--project').stdout, /윗폴더/);
+
+  // 홈 폴더 자체에서는 만들지 않는다: 물을 수 없으면 연결도 저장하지 않고 멈춘다.
+  const before = readFileSync(join(home, 'cfg', 'connections.json'), 'utf8');
+  const inHome = run(home, 'db', 'add', 'second', '--url', 'postgres://reader@db.example.com/shop', '--no-test', '--project');
+  assert.equal(inHome.status, 1);
+  assert.match(inHome.stderr, /여기는 홈 폴더\(.*아무것도 저장하지 않았습니다/);
+  assert.deepEqual([settings(home), readFileSync(join(home, 'cfg', 'connections.json'), 'utf8')], [linked, before]);
+
+  // --project 없이는 홈의 설정에 적되, 어느 폴더인지와 따로 쓰는 법을 말한다.
+  const above = add(other);
+  assert.match(above.stdout, /지금 폴더가 아니라 윗폴더인 홈 폴더입니다: .*\n.*axioth db add main --project/);
+  assert.deepEqual([settings(home), existsSync(join(other, '.axioth'))], [{ ...linked, db: 'main' }, false]);
+
+  // 윗폴더의 것을 읽는 명령도 말한다. 표준 출력에는 섞지 않는다. 제 폴더의 것이면 말하지 않는다.
+  const said = /^프로젝트 폴더: .* \(지금 폴더가 아니라 윗폴더인 홈 폴더의 \.axioth를 씁니다/m;
+  for (const args of [['loads', 'list', '--json'], ['load', '--base', 'x'], ['query', '-e', 'ASK {}'], ['infer'], ['explain', '<urn:a>', '<urn:b>', '<urn:c>'], ['cq', 'run'], ['mcp', 'rows', 'status']]) {
+    const [up, own] = [run(other, ...args), run(fresh, ...args)];
+    assert.match(up.stderr, said, args.join(' '));
+    assert.doesNotMatch(up.stdout + own.stdout + own.stderr, /프로젝트 폴더: /, args.join(' '));
+  }
+  for (const args of [['status'], ['push', '--dry-run'], ['unlink']]) assert.match(run(other, ...args).stderr, /Using the link of a parent folder: .*project\.json/, args.join(' '));
 });

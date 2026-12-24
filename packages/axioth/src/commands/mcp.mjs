@@ -8,7 +8,7 @@ import { createMcp, serveStdio } from '../mcp/protocol.mjs';
 import { rowsSwitch, setRowsSwitch } from '../cq-record.mjs';
 import { localToken, tokenPath } from '../mcp/token.mjs';
 import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
-import { findRoot, readSettings } from '../project.mjs';
+import { projectRoot, readSettings } from '../project.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
 
 export const HELP = `axioth mcp [옵션]
@@ -56,7 +56,7 @@ export default async function mcp(argv) {
     return 0;
   }
   if (argv[0] === 'rows') {
-    const root = await findRoot(), dir = await storeDir(root);
+    const root = await projectRoot(), dir = await storeDir(root);
     const want = argv[1];
     if (!['on', 'off', 'status'].includes(want) || argv.length > 2) throw new Error('쓰는 법: axioth mcp rows on | off | status');
     if (want !== 'status') await setRowsSwitch(dir, want === 'on');
@@ -70,7 +70,7 @@ export default async function mcp(argv) {
   if (values.help) { console.log(HELP); return 0; }
   const queryTimeout = values['query-timeout'] === undefined ? 10 : Number(values['query-timeout']);
   if (!(queryTimeout >= 1 && queryTimeout <= 600)) throw new Error('--query-timeout은 1에서 600 사이의 초입니다.');
-  const root = await findRoot(values.project);
+  const root = await projectRoot(values.project);
   if (values.project && !(await stat(root).then((x) => x.isDirectory(), () => false))) throw new Error(`프로젝트 폴더가 없습니다: ${values.project}`);
   const dir = await storeDir(root);
   // 설정이 틀렸으면 띄우기 전에 말한다.

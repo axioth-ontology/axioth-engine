@@ -1,5 +1,6 @@
 // axioth load를 진짜 PostgreSQL에 대고 확인한다: manifest, 그래프와 빈 노드 이름, 표본 적재, 실패와 강제 종료 뒤에도 그대로인 포인터, 되돌리기, 보존.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다.
+import './helpers/guard.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -82,7 +83,7 @@ test('a load writes every fact into its one graph, records what it was made from
   assert.deepEqual([m.format, m.id, m.base, m.graph, m.store], ['axioth.load/1', id, 'https://example.org/data/', `urn:axioth:load:${id}:data`, 'oxigraph (wasm)']);
   assert.match(m.asOf, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   assert.ok(m.asOf <= m.createdAt);
-  assert.match(m.executor, /^axioth \d+\.\d+\.\d+$/);
+  assert.match(m.executor, /^axioth \d+\.\d+\.\d+(\+[0-9a-f]{12}(-dirty)?)?$/);
   // 원천: 어느 DB인지의 지문과 연결의 이름뿐이다. 주소와 비밀번호는 없다.
   assert.deepEqual(m.source, { kind: 'postgres', connection: 'AXIOTH_PG_URL', fingerprint: 'sha256:' + createHash('sha256').update(`postgres://${admin.host}:${admin.port}/${db.name}`).digest('hex') });
   const sha = (path) => createHash('sha256').update(readFileSync(join(project, path))).digest('hex');

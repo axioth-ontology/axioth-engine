@@ -7,7 +7,7 @@ import { inferenceSettings } from '@axioth/core/inference';
 import { version } from '../cli.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference } from '../inference.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, filesOf, listLoads, lock, newId, prune, readCurrent, readManifest, setCurrent, storeDir } from '../loads.mjs';
-import { findRoot, modelFiles, readSettings } from '../project.mjs';
+import { projectRoot, modelFiles, readSettings } from '../project.mjs';
 import { modelGraph, openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth infer [옵션]
@@ -27,7 +27,7 @@ export default async function infer(argv) {
   if (values.help) { console.log(HELP); return 0; }
   const keepOption = values.keep === undefined ? undefined : Number(values.keep);
   if (keepOption !== undefined && !(Number.isInteger(keepOption) && keepOption >= 0 && keepOption <= 1000)) throw new Error('--keep은 0에서 1000 사이의 정수입니다.');
-  const root = await findRoot();
+  const root = await projectRoot();
   const settings = await readSettings(root);
   const inferring = inferenceSettings(settings.inference, values.inference);
   const keep = keepOption ?? (Number.isInteger(settings.keep) && settings.keep >= 0 ? settings.keep : KEEP);

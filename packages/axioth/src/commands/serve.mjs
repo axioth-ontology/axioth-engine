@@ -5,7 +5,7 @@ import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { version } from '../cli.mjs';
 import { storeDir } from '../loads.mjs';
-import { findRoot, readSettings } from '../project.mjs';
+import { projectRoot, readSettings } from '../project.mjs';
 import { MAX_BODY, createApp } from '../serve/app.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
 import { createMcp } from '../mcp/protocol.mjs';
@@ -150,7 +150,7 @@ export default async function serve(argv) {
   if (!(Number.isInteger(perHour) && perHour >= 1 && perHour <= LLM_LIMITS.perHour.max)) throw new Error(`--llm-hourly는 1에서 ${LLM_LIMITS.perHour.max} 사이의 수입니다.`);
   if (!values.llm && (values['llm-hourly'] !== undefined || values['llm-echo'])) throw new Error('--llm-hourly와 --llm-echo는 --llm과 함께 씁니다.');
   const origins = (values['allow-origin'] ?? []).map(checkOrigin);
-  const root = await findRoot();
+  const root = await projectRoot();
 
   // 짝짓기에서 사람에게 알릴 일. 코드는 여기, 이 터미널에만 나온다.
   const notify = (e) => {

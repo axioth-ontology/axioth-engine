@@ -4,6 +4,7 @@
 //   - 상태 조회가 함께 와도 감지는 하나
 //   - 프로젝트가 가져온 가짜 실행 파일
 //   - 답의 크기 상한과 가짜 드라이버의 크기 상한
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';

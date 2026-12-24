@@ -1,6 +1,6 @@
 // axioth loads: 적재본 목록, 지금 쓸 적재본 고르기, 되돌리기, 지우기. 모두 포인터와 파일만 다루고 데이터베이스에는 접속하지 않는다.
 import { listLoads, readCurrent, removeLoad, rollback, setCurrent, storeDir } from '../loads.mjs';
-import { findRoot } from '../project.mjs';
+import { projectRoot } from '../project.mjs';
 
 export const HELP = `axioth loads <명령>
 
@@ -16,7 +16,7 @@ const line = (m) => `사실 ${m.triples.distinct.toLocaleString('en')}개${m.inf
 export default async function loads(argv) {
   const [command = 'list', ...rest] = argv;
   if (command === '--help' || command === '-h' || rest.includes('--help')) { console.log(HELP); return 0; }
-  const dir = await storeDir(await findRoot());
+  const dir = await storeDir(await projectRoot());
   if (command === 'list' || command === 'ls') {
     const all = await listLoads(dir), now = await readCurrent(dir);
     if (rest.includes('--json')) { console.log(JSON.stringify({ current: now?.id ?? null, previous: now?.previous ?? null, loads: all }, null, 2)); return 0; }

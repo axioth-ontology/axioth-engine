@@ -5,6 +5,7 @@
 import { SKIP, isModelFile } from '@axioth/core/file-kinds';
 import { join } from 'node:path';
 import { configDir, readJson, writeSecret } from '../config.mjs';
+import { INSTALL, version } from '../build-info.mjs';
 import { ask, tty } from '../prompt.mjs';
 import { DEFAULT_URL, Workspace, gitCommit, parseDsn } from './sdk.mjs';
 
@@ -331,6 +332,9 @@ function summary(r) {
   );
 }
 
+const COMMANDS = ['connect', 'login', 'link', 'logout', 'unlink', 'status', 'open', 'projects', 'push', 'review', 'files', 'version'];
+const newer = async () => `A newer axioth may have it (this is ${await version()}). To update: ${INSTALL}`;
+
 export async function main(argv) {
   const flags = {};
   const rest = [];
@@ -349,13 +353,17 @@ export async function main(argv) {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) throw new Error('Missing value for ' + a);
       flags[a.slice(2)] = value;
-    } else if (a.startsWith('--')) throw new Error('Unknown option: ' + a);
+    } else if (a.startsWith('--')) throw new Error('Unknown option: ' + a + '\n' + (await newer()));
     else rest.push(a);
   }
   const [command, ...args] = rest;
   if (!command || flags.help || command === 'help') {
     console.log(USAGE);
     return command || flags.help ? 0 : 2;
+  }
+  if (!COMMANDS.includes(command)) {
+    console.error(`${USAGE}\n\nUnknown command: ${command}\n${await newer()}`);
+    return 2;
   }
   let destination;
   if (command === 'connect') {
@@ -378,7 +386,12 @@ export async function main(argv) {
     }
     return new Workspace({ token: ctx.token, url: ctx.url });
   };
+  // A link found in a folder above this one (an earlier `axioth link` in the home folder, for example) is used, and said.
+  const above = () => {
+    if (ctx.link?.file && ctx.link.root !== process.cwd()) console.error(`Using the link of a parent folder: ${ctx.link.file}`);
+  };
   const linked = async () => {
+    above();
     if (!ctx.link?.project) {
       if (flags.env) throw new Error(`Not linked. Run axioth link <project>${suffix}.`);
       if (!tty()) throw new Error('This folder is not linked to a project. Run `axioth link <project>`.');
@@ -428,12 +441,14 @@ export async function main(argv) {
     return 0;
   }
   if (command === 'unlink') {
+    above();
     if (!ctx.link?.file) return console.log('This folder is not linked.'), 0;
     await removeLink(ctx.link.file);
     console.log(`Removed ${ctx.link.file}.`);
     return 0;
   }
   if (command === 'status') {
+    above();
     console.log(`Workspace  ${ctx.url}`);
     let ok = false;
     if (!ctx.token) console.log('Sign-in    no (run axioth login' + suffix + ')');
@@ -528,6 +543,4 @@ export async function main(argv) {
     console.log(`v${v.number}`);
     return 0;
   }
-  console.error(USAGE);
-  return 2;
 }

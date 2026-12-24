@@ -11,7 +11,7 @@ import { readJson } from '../config.mjs';
 import { inputFingerprint, recordRun } from '../cq-record.mjs';
 import { modelPartsOf, sha256 } from '../inference.mjs';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
-import { findRoot, projectFiles, readSettings, uploadPrefix } from '../project.mjs';
+import { projectRoot, projectFiles, readSettings, uploadPrefix } from '../project.mjs';
 import { openStore, shaclGraph } from '../store/graph-store.mjs';
 
 export const HELP = `axioth cq run [옵션]
@@ -65,7 +65,7 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   } });
   if (values.help) { console.log(HELP); return { code: 0 }; }
   const say = values.json ? console.error : console.log;
-  const root = await findRoot();
+  const root = await projectRoot();
   const settings = await readSettings(root);
   const folder = resolve(root, settings.dir ?? '.');
   const files = (await projectFiles(folder, MODEL_KINDS).catch((e) => { if (e.code === 'ENOENT') return []; throw e; })).map((f) => ({ ...f, sha256: sha256(f.text) }));

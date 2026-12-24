@@ -3,6 +3,7 @@
 // 보는 것: 인자가 코드에 적힌 그대로인지, 페이지의 글이 인자에 섞이지 않는지(Claude Code의 스키마는 값 하나로 들어가는 예외다),
 // 없음·로그아웃·한도·없는 모델·깨진 출력·시간 초과가 올바른 이름이 되는지, 임시 폴더가 지워지는지.
 // 가짜의 출력은 실측(experiments/byo-llm)에서 본 꼴이다. 한도와 로그아웃의 꼴은 재지 못해 어림이다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';

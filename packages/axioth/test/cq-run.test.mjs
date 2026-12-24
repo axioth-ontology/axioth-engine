@@ -1,6 +1,7 @@
 // axioth cq run: 적재본에 질문을 실행한 판정이 브라우저의 길(파일을 한 저장소에 넣고 infer()로 추론한 뒤 같은 함수로 판정)과 같은지,
 // 보고서에 추론 설정이 적히고 설정이 다르면 basis가 달라지는지, 추론에 기대는 질문을 가려내는지, SHACL이 정의역·치역으로 얻은 타입을 보지 않는지,
 // 그리고 쓴 보고서를 axioth push가 올리는 파일로 보는지 확인한다. 데이터베이스 없이 돈다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
