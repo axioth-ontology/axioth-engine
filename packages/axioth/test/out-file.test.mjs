@@ -1,4 +1,5 @@
 // 파일로 내려 쓰다 실패했을 때: 스트림이 닫힌 뒤에 실패를 알려야, 부른 쪽이 파일을 지울 수 있다. 데이터베이스 없이 돈다.
+import './helpers/guard.mjs';
 import './helpers/slow-open.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,5 +1,5 @@
-// 테스트가 이 컴퓨터의 진짜 홈(~/.axioth, ~/.config/axioth, 로그인, 연결)을 읽거나 쓰지 못하게 막는다. 테스트보다 먼저 불러온다:
-//   node --import ./packages/axioth/test/helpers/guard.mjs --test …      (pnpm run test:cli가 이렇게 한다)
+// 테스트가 이 컴퓨터의 진짜 홈(~/.axioth, ~/.config/axioth, 로그인, 연결)을 읽거나 쓰지 못하게 막는다.
+// 테스트 파일마다 맨 먼저 불러온다(import './helpers/guard.mjs'). 빠진 파일이 있으면 guard.test.mjs가 실패한다.
 // HOME을 임시 폴더로 바꾸는 것만으로는 모자란다. 프로젝트 폴더는 실행한 폴더에서 위로 올라가며 찾으므로, 진짜 홈 아래에서 띄우면
 // HOME이 무엇이든 ~/.axioth에 닿는다(실제로 그렇게 오너의 설정에 적힌 일이 있었다). 그래서 셋을 한다.
 //   1. 이 프로세스의 HOME과 설정 변수를 빈 임시 폴더의 것으로 바꾼다. 로그인 토큰과 접속 주소의 환경 변수는 지운다.
@@ -32,7 +32,7 @@ export function touchesRealHome({ cwd = process.cwd(), env = process.env, comman
 /** 이 파일을 불러오기 전의 실행 폴더. 명령줄에서 받은 상대 경로를 푸는 데 쓴다. */
 export const STARTED_IN = process.cwd();
 
-// 워커 스레드도 --import를 물려받는다. HOME과 실행 폴더는 프로세스의 것이라 이미 바뀌어 있고, 워커에서는 바꿀 수 없다.
+// HOME과 실행 폴더는 프로세스의 것이라 워커에서는 바꿀 수 없다.
 if (isMainThread) {
   const box = mkdtempSync(join(tmpdir(), 'axioth-test-home-'));
   Object.assign(process.env, { HOME: box, USERPROFILE: box });

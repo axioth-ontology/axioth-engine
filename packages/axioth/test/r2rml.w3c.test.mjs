@@ -5,6 +5,7 @@
 // 결과는 test/w3c/results.json에 적어 둔 것과 같아야 한다. 통과하던 케이스가 실패해도, 실패로 적어 둔 케이스가 통과해도 이 테스트가 실패한다.
 // 목록을 다시 쓰려면: AXIOTH_W3C_WRITE=1 AXIOTH_TEST_PG_URL=… node --test packages/axioth/test/r2rml.w3c.test.mjs
 // 케이스 파일은 저장소에 없다. 처음 돌릴 때 W3C에서 받는다(test/w3c/suite.mjs).
+import './helpers/guard.mjs';
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';

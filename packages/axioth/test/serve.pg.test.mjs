@@ -1,6 +1,7 @@
 // axioth serve의 DB 주소를 진짜 PostgreSQL에 대고 확인한다: 범위마다 열리는 것, 표본의 한도와 가리기, 응답 크기와 동시 세션의 한도,
 // 프로젝트 설정이 가리킨 연결만 여는 것, 오류에 주소와 비밀번호가 없는 것.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다.
+import './helpers/guard.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';

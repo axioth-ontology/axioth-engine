@@ -3,7 +3,7 @@ import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configDir } from '../src/config.mjs';
@@ -26,4 +26,12 @@ test('tests run with an empty home and cannot start a process that would reach t
   const r = spawnSync(process.execPath, [file], { cwd: tmpdir(), encoding: 'utf8', env: { PATH: process.env.PATH, HOME: tmpdir(), AXIOTH_TEST_REAL_HOME: home } });
   assert.deepEqual(JSON.parse(r.stdout || 'null'), ['blocked', 'ran', 'ran'], r.stderr);
   assert.ok(existsSync(home));
+});
+
+test('every test file of the CLI loads the guard before anything else', () => {
+  const here = new URL('.', import.meta.url);
+  for (const name of readdirSync(here).filter((n) => n.endsWith('.test.mjs'))) {
+    const first = readFileSync(new URL(name, here), 'utf8').split('\n').find((l) => l.startsWith('import '));
+    assert.equal(first, "import './helpers/guard.mjs';", name);
+  }
 });

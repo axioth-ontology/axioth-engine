@@ -1,5 +1,6 @@
 // MCP의 DB 도구를 진짜 PostgreSQL에 대고 확인한다: 구조에는 행의 값이 없고, 표본은 켜야 나오며, 켜도 상한과 가리기가 걸린다.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다.
+import './helpers/guard.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

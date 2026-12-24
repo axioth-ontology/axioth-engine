@@ -66,3 +66,84 @@ jobs:
         run: pnpm run test:cli
       - name: 테스트 (스크립트)
         run: pnpm run test:scripts
+
+  # axioth CLI의 배포물(docs/cli-distribution.md): 한 번 만들고, 같은 파일을 세 운영체제에서 저장소 밖의 빈 폴더와 빈 HOME으로 돌린다.
+  cli-dist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # PR에서도 합친 임시 커밋이 아니라 PR의 커밋을 쓴다. 배포물의 판에 그 커밋이 들어간다.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:cli
+      - name: 다른 폴더에서 다시 만들어도 같은 바이트인가
+        run: |
+          git clone -q . "$RUNNER_TEMP/again"
+          cd "$RUNNER_TEMP/again"
+          pnpm install --frozen-lockfile
+          pnpm run build:cli
+          diff -r dist/cli "$GITHUB_WORKSPACE/dist/cli"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: axioth-cli
+          path: dist/cli/
+          if-no-files-found: error
+
+  cli-dist-run:
+    needs: cli-dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 24 }
+          - { os: ubuntu-latest, node: 22.0.0 }
+          - { os: macos-latest, node: 24 }
+          - { os: windows-latest, node: 24 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # 검사하는 쪽이 쓰는 것(표를 만드는 pg, 짝짓기). 배포물은 이것을 쓰지 않는다.
+      - run: pnpm install --frozen-lockfile --filter axioth...
+      - uses: actions/download-artifact@v4
+        with:
+          name: axioth-cli
+          path: dist/cli
+      # 이 작업에서만 쓰는 PostgreSQL. 비밀번호도 여기에서만 쓴다.
+      - name: PostgreSQL 띄우기
+        run: |
+          case "$RUNNER_OS" in
+            Linux) bin=$(ls -d /usr/lib/postgresql/*/bin | tail -1) ;;
+            macOS) brew install --quiet postgresql@16 && bin=$(brew --prefix postgresql@16)/bin ;;
+            Windows) bin=$(cygpath -u "$PGBIN") ;;
+          esac
+          printf 'ci-only-not-a-secret' > "$RUNNER_TEMP/pw"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U postgres -A scram-sha-256 --pwfile="$RUNNER_TEMP/pw" -E UTF8 --locale=C > /dev/null
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 54329 -c unix_socket_directories=''" -l "$RUNNER_TEMP/pg.log" -w start > /dev/null 2>&1 || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
+      - name: 배포물로 끝까지 돌리기
+        env:
+          AXIOTH_TEST_PG_URL: postgres://postgres:ci-only-not-a-secret@127.0.0.1:54329/postgres
+          AXIOTH_TEST_PG_REQUIRED: '1'
+        run: node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz
+      - name: Node 20에서는 무엇이 필요한지 말하고 멈춘다
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: |
+          mkdir "$RUNNER_TEMP/old" && tar -xzf dist/cli/axioth-cli.tar.gz -C "$RUNNER_TEMP/old"
+          code=0; npx --yes node@20 "$RUNNER_TEMP/old/axioth/bin/axioth.mjs" --version 2> "$RUNNER_TEMP/said" || code=$?
+          cat "$RUNNER_TEMP/said"; test "$code" = 1; grep -q 'needs Node.js 22 or later' "$RUNNER_TEMP/said"

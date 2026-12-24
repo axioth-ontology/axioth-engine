@@ -20,7 +20,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --import ./test/helpers/guard.mjs --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@axioth/core": "workspace:*",

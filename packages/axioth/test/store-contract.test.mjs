@@ -3,6 +3,7 @@
 //   SERVICE   실행하지 않는다. 바깥으로 요청이 나가지 않는다.
 //   FROM      질의가 볼 데이터셋은 저장소가 정한다. 질의의 FROM, FROM NAMED, GRAPH로 그 밖의 그래프를 읽지 못한다.
 //   갱신      질의의 길로는 들어오지 않는다.
+import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
