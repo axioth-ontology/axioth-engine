@@ -1,0 +1,69 @@
+// 그래프 일꾼: 적재본 하나를 내장 저장소에 넣어 두고 질의에 답한다. axioth serve가 워커 스레드로 띄운다.
+// 내장 저장소의 질의는 끝날 때까지 스레드를 잡고 있고 중간에 끊을 수 없다. 그래서 따로 두고, 너무 오래 걸리면 이 스레드를 통째로 끝낸다.
+import { parentPort, workerData } from 'node:worker_threads';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { explainTriple } from '@axioth/core/inference';
+import { filesOf, graphsOf, loadDir, readManifest } from '../loads.mjs';
+import { openStore } from '../store/graph-store.mjs';
+
+const { dir, id } = workerData;
+const RDFS = 'http://www.w3.org/2000/01/rdf-schema#', OWL = 'http://www.w3.org/2002/07/owl#', RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+const manifest = await readManifest(dir, id);
+const graphs = graphsOf(manifest);
+const store = await openStore();
+await store.put(id, filesOf(dir, id, manifest));
+const rules = manifest.inference?.derived ? JSON.parse(await readFile(join(loadDir(dir, id), 'rules.json'), 'utf8')).rules : [];
+const scoped = (scope) => (scope === 'asserted' ? { graphs: graphs.asserted } : {});
+let model = null;
+
+const ops = {
+  async query({ sparql, scope, limit }) {
+    // 행 상한은 저장소가 결과를 만드는 동안에 건다(SELECT). 다 만든 뒤에 자르면 그동안 메모리가 든다.
+    const r = await store.query(id, sparql, { ...scoped(scope), maxRows: limit });
+    if (r.form === 'SELECT') return { form: r.form, variables: r.variables, rows: r.rows.slice(0, limit), truncated: r.truncated ?? r.rows.length > limit };
+    if (r.form === 'ASK') return r;
+    const lines = r.ntriples.split('\n').filter(Boolean);
+    return { form: r.form, ntriples: lines.slice(0, limit).join('\n') + (lines.length ? '\n' : ''), truncated: lines.length > limit };
+  },
+  explain({ triple }) {
+    return explainTriple(rules, triple, {
+      ask: async (pattern, scope) => (scope === 'derived' && !graphs.derived ? false : (await store.query(id, `ASK { ${pattern} }`, { graphs: scope === 'derived' ? [graphs.derived] : graphs.asserted })).value),
+      select: async (sparql) => (await store.query(id, sparql)).rows,
+    });
+  },
+  /** 모델의 요약: 클래스(라벨, 객체 수)와 속성(종류, 라벨, 정의역, 치역). 값은 들어 있지 않다. 한 번 만들어 둔다. */
+  async model() {
+    if (model) return model;
+    const select = async (sparql) => (await store.query(id, sparql)).rows;
+    const counts = new Map((await select(`SELECT ?c (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x <${RDF}type> ?c FILTER(isIRI(?c)) } GROUP BY ?c`)).map((r) => [r.c.value, Number(r.n.value)]));
+    const labels = new Map();
+    for (const r of await select(`SELECT ?t ?l WHERE { ?t <${RDFS}label> ?l FILTER(isIRI(?t)) }`)) if (!labels.has(r.t.value) || r.l['xml:lang'] === 'en') labels.set(r.t.value, r.l.value);
+    const declared = await select(`SELECT DISTINCT ?c WHERE { { ?c a <${OWL}Class> } UNION { ?c a <${RDFS}Class> } FILTER(isIRI(?c)) }`);
+    const meta = new Set([OWL, RDFS, RDF].flatMap((ns) => ['Class', 'ObjectProperty', 'DatatypeProperty', 'Property', 'TransitiveProperty', 'SymmetricProperty', 'Ontology', 'Restriction', 'NamedIndividual', 'AnnotationProperty', 'FunctionalProperty'].map((n) => ns + n)));
+    const classes = [...new Set([...declared.map((r) => r.c.value), ...counts.keys()])].filter((c) => !meta.has(c)).sort()
+      .map((iri) => ({ iri, label: labels.get(iri) ?? null, instances: counts.get(iri) ?? 0, declared: declared.some((r) => r.c.value === iri) }));
+    const props = new Map();
+    for (const r of await select(`SELECT ?p ?k WHERE { VALUES ?k { <${OWL}ObjectProperty> <${OWL}DatatypeProperty> <${RDF}Property> } ?p a ?k FILTER(isIRI(?p)) }`)) {
+      const kind = r.k.value === OWL + 'ObjectProperty' ? 'object' : r.k.value === OWL + 'DatatypeProperty' ? 'datatype' : 'property';
+      if (!props.has(r.p.value) || kind !== 'property') props.set(r.p.value, { iri: r.p.value, kind, label: labels.get(r.p.value) ?? null, domain: [], range: [] });
+    }
+    for (const [key, predicate] of [['domain', RDFS + 'domain'], ['range', RDFS + 'range']]) {
+      for (const r of await select(`SELECT ?p ?c WHERE { ?p <${predicate}> ?c FILTER(isIRI(?p) && isIRI(?c)) }`)) {
+        if (!props.has(r.p.value)) props.set(r.p.value, { iri: r.p.value, kind: 'property', label: labels.get(r.p.value) ?? null, domain: [], range: [] });
+        props.get(r.p.value)[key].push(r.c.value);
+      }
+    }
+    model = { classes, properties: [...props.values()].sort((a, b) => (a.iri < b.iri ? -1 : 1)) };
+    return model;
+  },
+};
+
+parentPort.on('message', async ({ seq, op, args }) => {
+  try {
+    parentPort.postMessage({ seq, ok: true, result: await ops[op](args ?? {}) });
+  } catch (e) {
+    parentPort.postMessage({ seq, ok: false, error: String(e?.message ?? e).split('\n')[0] });
+  }
+});
+parentPort.postMessage({ ready: true });

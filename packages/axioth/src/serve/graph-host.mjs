@@ -1,0 +1,119 @@
+// 지금 쓰는 적재본을 일꾼(워커 스레드) 하나에 넣어 두고 질의를 넘긴다.
+//   한 번만 넣는다       요청마다 파일을 다시 읽지 않는다.
+//   포인터가 바뀌면      새 일꾼에 새 적재본을 다 넣은 뒤에 갈아탄다. 그동안의 질의는 옛 일꾼이 답한다(잠깐 두 벌이 메모리에 있다).
+//   시간 제한            한 번에 하나씩 일을 주고, 정한 시간을 넘기면 일꾼을 끝내고 새로 띄운다(내장 저장소의 질의는 달리 끊을 수 없다).
+import { Worker } from 'node:worker_threads';
+import { isPartial, readCurrent, readManifest } from '../loads.mjs';
+
+export class Timeout extends Error {}
+export class NoLoad extends Error {}
+
+/** @param {string} dir 적재본 보관 폴더 @param {{ timeoutSeconds: number, startSeconds?: number }} options */
+export function graphHost(dir, { timeoutSeconds, startSeconds = 600 }) {
+  /** @type {{ id: string, manifest: object, worker: Worker, busy: boolean, queue: Function[], dead: boolean, pending: Map<number, { resolve: Function, reject: Function }>, seq: number } | null} */
+  let active = null;
+  let switching = null; // 갈아타는 중이면 그 약속
+  let closed = false;
+
+  function spawn(id) {
+    return new Promise((resolve, reject) => {
+      (async () => {
+        const manifest = await readManifest(dir, id);
+        const worker = new Worker(new URL('./graph-worker.mjs', import.meta.url), { workerData: { dir, id } });
+        const slot = { id, manifest, worker, busy: false, queue: [], dead: false, pending: new Map(), seq: 0 };
+        const start = setTimeout(() => { worker.terminate(); reject(new Error(`적재본 ${id}를 ${startSeconds}초 안에 넣지 못했습니다.`)); }, startSeconds * 1000);
+        worker.on('message', (m) => {
+          if (m.ready) { clearTimeout(start); return resolve(slot); }
+          const p = slot.pending.get(m.seq);
+          if (!p) return;
+          slot.pending.delete(m.seq);
+          m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
+        });
+        const gone = (e) => {
+          clearTimeout(start);
+          slot.dead = true;
+          for (const p of slot.pending.values()) p.reject(e);
+          slot.pending.clear();
+          reject(e);
+        };
+        worker.on('error', (e) => gone(new Error(`그래프 일꾼이 멈췄습니다: ${String(e.message).split('\n')[0]}`)));
+        worker.on('exit', () => gone(new Error('그래프 일꾼이 끝났습니다.')));
+      })().catch(reject);
+    });
+  }
+
+  /** 포인터를 읽어, 넣어 둔 것과 다르면 갈아탄다. 넣어 둔 것이 없으면 기다리고, 있으면 뒤에서 갈아탄다. */
+  async function sync() {
+    if (closed) throw new Error('닫혔습니다.');
+    const pointer = await readCurrent(dir);
+    if (!pointer?.id) { if (active && !active.dead) return active; throw new NoLoad('적재본이 없습니다. axioth load로 만드세요.'); }
+    if (active && !active.dead && active.id === pointer.id) return active;
+    switching ??= spawn(pointer.id).then((slot) => {
+      const old = active;
+      active = slot;
+      // 옛 일꾼은 하던 일을 마치면 끝낸다.
+      if (old && !old.dead) { const finish = () => old.worker.terminate(); old.busy || old.queue.length ? old.queue.push(() => { finish(); }) : finish(); }
+      return slot;
+    }).finally(() => { switching = null; });
+    if (active && !active.dead) { switching.catch(() => {}); return active; }
+    return switching;
+  }
+
+  /** 일꾼에 일을 하나 준다. 한 번에 하나씩 하고, 시간은 그 일이 시작될 때부터 잰다. */
+  function run(slot, op, args) {
+    return new Promise((resolve, reject) => {
+      const start = () => {
+        if (slot.dead) return reject(new Error('그래프 일꾼이 끝났습니다.'));
+        slot.busy = true;
+        const seq = ++slot.seq;
+        const timer = setTimeout(() => {
+          // 끊을 수 없으니 통째로 끝낸다. 다음 요청이 새 일꾼을 띄운다.
+          slot.dead = true;
+          slot.worker.terminate();
+          if (active === slot) active = null;
+          slot.pending.delete(seq);
+          const waiting = slot.queue.splice(0);
+          reject(new Timeout(`질의가 ${timeoutSeconds}초를 넘겨 멈췄습니다.`));
+          for (const next of waiting) next();
+        }, timeoutSeconds * 1000);
+        const done = (settle) => (value) => { clearTimeout(timer); slot.busy = false; settle(value); const next = slot.queue.shift(); if (next) next(); };
+        slot.pending.set(seq, { resolve: done(resolve), reject: done(reject) });
+        slot.worker.postMessage({ seq, op, args });
+      };
+      slot.busy ? slot.queue.push(start) : start();
+    });
+  }
+
+  return {
+    /** 지금 답하는 적재본의 manifest와 표시(일부만 추론됨, 표본). 적재본이 없으면 NoLoad. */
+    async current() {
+      const slot = await sync();
+      return describe(slot.manifest);
+    },
+    /** @returns {Promise<{ result: any, load: ReturnType<typeof describe> }>} */
+    async ask(op, args) {
+      const slot = await sync();
+      return { result: await run(slot, op, args), load: describe(slot.manifest) };
+    },
+    /** 포인터가 바뀌었는지 보고 미리 갈아탄다(요청이 없을 때도). */
+    refresh: () => sync().then(() => {}, () => {}),
+    async close() {
+      closed = true;
+      await switching?.then((s) => s.worker.terminate(), () => {});
+      if (active && !active.dead) await active.worker.terminate();
+      active = null;
+    },
+  };
+}
+
+/** 응답에 싣는 적재본의 요약: 어느 적재본이, 언제 기준으로, 온전한지. */
+export function describe(m) {
+  return {
+    id: m.id, asOf: m.asOf, createdAt: m.createdAt, ...(m.dataFrom ? { dataFrom: m.dataFrom } : {}),
+    triples: m.triples, store: m.store,
+    // 일부만 추론된 적재본과 표본 적재본은 답이 전체와 다를 수 있다.
+    partial: isPartial(m), sample: Boolean(m.limitRows), ...(m.limitRows ? { limitRows: m.limitRows } : {}),
+    inference: m.inference ? { profile: m.inference.profile, derived: m.inference.derived, ruleSetHash: m.inference.ruleSetHash ?? null, capped: m.inference.capped ?? null } : null,
+    warnings: m.warnings ?? [],
+  };
+}

@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { Parser } from 'n3';
 import oxigraph from 'oxigraph';
 import { ruleAsk, ruleUpdate } from '@axioth/core/inference';
-import { queryForm } from '@axioth/core/sparql-read';
+import { cappedSelect, queryForm } from '@axioth/core/sparql-read';
 
 /** 한 번에 파서에 넘기는 글의 크기(글자). 파일 전체를 문자열 하나로 만들지 않는다. */
 const CHUNK = 8 * 1024 * 1024;
@@ -52,6 +52,21 @@ function outOfMemory(e) {
 }
 const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, f]) => [name, typeof f !== 'function' || name === 'has' ? f : async (...args) => { try { return await f(...args); } catch (e) { throw outOfMemory(e); } }]));
 
+/**
+ * 질의가 볼 데이터셋을 저장소 쪽에서 못박는다: 기본 그래프는 graphs의 합(안 주면 이 적재본의 모든 그래프의 합)이고, GRAPH로 이름을 불러 읽을 수 있는 것도 그 그래프들뿐이다.
+ * 엔진은 이 옵션을 질의의 FROM, FROM NAMED보다 앞세운다. 그래서 질의 글이 무엇이든 정한 범위 밖의 그래프는 읽히지 않는다(읽기 전용 글 검사가 놓쳐도).
+ * SERVICE는 이 엔진에 처리기가 없어 실행되지 않는다(오류로 끝나거나, SILENT면 빈 결과). 네트워크로 나가는 길이 없다.
+ */
+/** 질의가 내는 열의 차례를 물어볼 빈 저장소. */
+const EMPTY = new oxigraph.Store();
+const graphNames = new WeakMap(); // Store → 그 안의 그래프 이름들(한 번 세어 둔다. 파생 그래프가 생기면 다시 센다)
+function dataset(store, graphs) {
+  if (!graphs && !graphNames.has(store)) graphNames.set(store, store.query('SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }').map((row) => row.get('g').value));
+  const names = graphs ?? graphNames.get(store);
+  const nodes = names.map((g) => oxigraph.namedNode(g));
+  return { default_graph: nodes, named_graphs: nodes };
+}
+
 /** @param {{ chunk?: number }} [options] chunk: 한 번에 파서에 넘기는 글의 크기(시험용) */
 export function wasmStore(options = {}) {
   return guarded(rawStore(options));
@@ -72,11 +87,25 @@ function rawStore({ chunk } = {}) {
     },
     has: (id) => loads.has(id),
     async count(id, graph) { return countOf(get(id), graph); },
-    async query(id, sparql, { graphs } = {}) {
+    async query(id, sparql, { graphs, maxRows } = {}) {
       const form = queryForm(sparql);
       if (!form) throw new Error('SELECT, ASK, CONSTRUCT, DESCRIBE 질의가 아닙니다.');
-      // 기본 데이터셋: graphs를 주면 그 그래프들의 합, 안 주면 이 적재본의 모든 그래프의 합(이 Store에는 이 적재본의 그래프뿐이다).
-      const options = graphs ? { default_graph: graphs.map((g) => oxigraph.namedNode(g)) } : { use_default_graph_as_union: true };
+      const options = dataset(get(id), graphs);
+      if (maxRows && form === 'SELECT') {
+        // 행 상한을 엔진 안에서 건다: 상한보다 하나 더까지만 만들게 감싸서 실행한다. 열의 차례는 빈 저장소에 원래 질의를 물어 얻는다.
+        // 감싼 질의가 문법에 맞지 않으면(감쌀 수 없는 꼴이면) 아래에서 원래 질의를 그대로 실행한다.
+        try {
+          const variables = JSON.parse(EMPTY.query(sparql, { results_format: 'json' })).head.vars;
+          const wrapped = cappedSelect(sparql, maxRows + 1, variables);
+          if (wrapped) {
+            const json = JSON.parse(get(id).query(wrapped, { ...options, results_format: 'json' }));
+            const rows = json.results.bindings;
+            return { form, variables, rows: rows.slice(0, maxRows), truncated: rows.length > maxRows };
+          }
+        } catch (e) {
+          if (!/^error at \d+:\d+/.test(String(e?.message))) throw e;
+        }
+      }
       if (form === 'CONSTRUCT' || form === 'DESCRIBE') return { form, ntriples: get(id).query(sparql, { ...options, results_format: 'application/n-triples' }) };
       const json = JSON.parse(get(id).query(sparql, { ...options, results_format: 'json' }));
       return form === 'ASK' ? { form, value: json.boolean } : { form, variables: json.head.vars, rows: json.results.bindings };
@@ -126,6 +155,7 @@ function rawStore({ chunk } = {}) {
         if (!loop || changed === 0) break;
         if (pass + 1 >= limits.rounds) { capped = { by: 'rounds', rule: null }; break; }
       }
+      graphNames.delete(store);
       return { derived: total, rounds, capped, seconds: Math.round((Date.now() - started) / 100) / 10, perRule: [...perRule].map(([rule, derived]) => ({ rule, derived })) };
     },
     /**
