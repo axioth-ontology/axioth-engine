@@ -13,6 +13,7 @@ import { graphHost } from '../src/serve/graph-host.mjs';
 import { enginePath } from '../src/store/engine.mjs';
 import { openStore } from '../src/store/graph-store.mjs';
 import { INDEX } from '../src/store/native.mjs';
+import { MEMORY, runEngine } from '../src/store/native-process.mjs';
 import { makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
 import { install, skip } from './helpers/native.mjs';
 
@@ -177,6 +178,20 @@ native('an engine that dies in the middle fails that query alone, and the next o
   process.kill(pid, 'SIGKILL');
   await running;
   assert.equal((await store.query(load.id, 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }')).rows[0].n.value, '360');
+});
+
+native('a query that takes too much memory is stopped, and CONSTRUCT stops at the row limit', { skip: LINUX }, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { data: MANY, store: 'native' });
+  // 곱의 정렬: 모든 행을 쌓는다. 상한을 작게 주어 본다.
+  const sort = { cwd: join(loadDir(load.dir, load.id), INDEX), input: 'SELECT * WHERE { GRAPH ?g { ?a ?b ?c . ?d ?e ?f . ?h ?i ?j } } ORDER BY ?c ?f ?j LIMIT 1' };
+  await assert.rejects(runEngine(enginePath(), ['query', '--location', 'db', '--results-format', 'json'], { ...sort, memory: 100 * 1024 ** 2 }), /메모리를 0\.1GB 넘게 써서 멈췄습니다/);
+  assert.ok(MEMORY >= 4 * 1024 ** 3);
+  const store = await openStore('native');
+  t.after(() => store.close());
+  await store.put(load.id, load.files);
+  const r = await store.query(load.id, 'CONSTRUCT { ?a ?b ?f } WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i }', { maxRows: 5 });
+  assert.ok(r.ntriples.split('\n').length >= 6);
 });
 
 native('serve stops a query at its time limit together with the engine, then answers the next', { skip: LINUX }, async (t) => {
