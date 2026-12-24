@@ -294,6 +294,7 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
   axioth query <file.rq>       read-only SPARQL on the current load
   axioth infer                 re-run inference on a load's facts with the model as it is now
   axioth explain <s> <p> <o>   is this fact asserted or inferred, and from what
+  axioth serve                 open a read-only API on 127.0.0.1 for the Workspace pages in your browser
 
   axioth connect <URL>         sign in, link a project and preview the file list (no upload)
                                use the project URL or Workspace address to pick a project

@@ -1,6 +1,6 @@
 # axioth
 
-Axioth의 명령줄 도구다. 다섯 가지 일을 한다.
+Axioth의 명령줄 도구다. 여섯 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Axioth의 명령줄 도구다. 다섯 가지 일을 한다.
 | `axioth db add`, `test`, `schema`, `sample` | 내 PostgreSQL에 읽기 전용으로 붙어 테이블, 열, 키, 주석과 표본 행을 읽는다 | 내 DB에만 접속한다. Axioth로는 아무것도 보내지 않는다 |
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
+| `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
@@ -222,6 +223,77 @@ axioth infer                                                    # 모델만 바�
 - `query`는 `SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`만 받는다. 바꾸는 질의(`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `WITH`)와 바깥을 읽는 질의(`SERVICE`, `FROM`)는 실행하지 않는다. 검사는 `@axioth/core/sparql-read`가 하고, 저장소에는 갱신을 실행하는 길 자체가 없다.
 - 내장 저장소의 질의는 중간에 멈출 수 없다(시간 제한이 없다). 빈 노드는 질의 결과에서 저장소가 붙인 이름으로 나온다.
 - 추론으로 얻은 사실은 따로 둔다(아래 "추론"). `--scope asserted`는 원본 사실과 모델 사실만 본다.
+
+## axioth serve: 브라우저가 붙는 로컬 API
+
+```bash
+axioth serve                                         # http://127.0.0.1:17880 에 연다
+axioth serve --allow-origin http://127.0.0.1:3178    # 개발 중인 페이지의 출처를 더한다
+```
+
+Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth serve`를 직접 부른다. 그래프와 DB는 이 컴퓨터를 떠나지 않고, Axioth의 서버는 이 주소에 닿지 않는다. **읽기만 한다**: 적재를 시작하거나 적재본을 지우는 주소가 없다. 그 일은 터미널의 `axioth load`, `loads`로만 한다.
+
+### 누가 무엇을 읽을 수 있나
+
+요청은 아래를 차례로 지나야 한다.
+
+1. **주소**: `127.0.0.1`에만 연다. 다른 컴퓨터에서는 닿지 않는다. `--host 0.0.0.0` 같은 주소는 받지 않는다.
+2. **Host**: 요청의 Host가 `127.0.0.1:<포트>`나 `localhost:<포트>`가 아니면 421로 거절한다. 다른 이름이 이 주소를 가리키게 하는 공격(DNS 리바인딩)을 막는다.
+3. **Origin**: 허용 목록에 글자 그대로 있는 출처에만 CORS 머리를 준다. 기본은 `https://workspace.axioth.com`과 `https://studio.axioth.com`이고 `--allow-origin`으로 더한다. 와일드카드가 없고, 쿠키를 쓰지 않는다(`Access-Control-Allow-Credentials`를 내지 않는다). 목록에 없는 출처는 403이다.
+4. **짝짓기**: 페이지가 임의의 값을 만들어 그 SHA-256만 보낸다(`POST /v1/pair`). 터미널에 출처, 코드(그 해시의 앞 여덟 글자), 범위가 뜬다. 페이지에 보이는 코드와 같은지 보고 `y`를 눌러야 한다. 페이지는 처음 만든 값을 내고 토큰을 한 번 받아 간다(`POST /v1/pair/token`). 승인은 2분 안에 해야 하고, 터미널이 아니면(입력이 닫혀 있으면) 아무것도 승인하지 않는다.
+5. **토큰**: 256비트 임의의 값. 서버는 해시만 기억한다. 내준 출처에서만, 12시간 동안, `axioth serve`가 떠 있는 동안만 통한다. 비교는 일정 시간에 한다. 페이지는 토큰을 메모리에만 두고 Workspace 서버로 보내지 않아야 한다.
+6. **범위**: 승인할 때 본 범위만 열린다.
+
+| 범위 | 열리는 것 |
+| --- | --- |
+| `graph:read` | `GET /v1/loads`, `POST /v1/query`, `POST /v1/explain`, `GET /v1/model` |
+| `db:schema` | `GET /v1/db/schema` (테이블, 열, 키, 주석. 행의 값은 없다) |
+| `db:sample` | `POST /v1/db/sample` (표본 행. **행의 값이 페이지로 간다**) |
+
+`GET /v1/status`는 토큰 없이도 이름과 버전을 준다(페이지가 프로그램이 떠 있는지 알아보는 데 쓴다). 토큰이 있으면 프로젝트 이름, 지금 쓰는 적재본, 내 범위와 만료 시각을 더 준다.
+
+**알아 둘 한계**: Origin은 브라우저가 붙이는 머리다. 이 컴퓨터에서 도는 다른 프로그램은 그것을 꾸며 짝짓기를 청할 수 있다. 그래서 승인 전에 **터미널의 코드와 페이지의 코드가 같은지** 꼭 본다. 코드가 다르면 내 페이지가 청한 것이 아니다. 같은 사용자로 도는 프로그램은 어차피 적재본 파일을 직접 읽을 수 있으므로, 이 문이 지키는 것은 웹 페이지와 다른 사용자다.
+
+### 주소
+
+| 주소 | 받는 것 | 돌려주는 것 |
+| --- | --- | --- |
+| `POST /v1/query` | `{ query, scope?, limit? }` | SELECT: `{ form, variables, rows, truncated }`(SPARQL JSON의 bindings 꼴). ASK: `{ form, value }`. CONSTRUCT·DESCRIBE: `{ form, ntriples, truncated }` |
+| `POST /v1/explain` | `{ s, p, o }`(SPARQL JSON 꼴의 용어) | `{ asserted, derived, derivations }`(`axioth explain --json`과 같다) |
+| `GET /v1/model` | | `{ classes: [{ iri, label, instances, declared }], properties: [{ iri, kind, label, domain, range }] }` |
+| `GET /v1/loads` | | `{ current, previous, loads }` |
+| `GET /v1/db/schema` | `?schema=`, `?table=` (여러 번) | `{ schema, ddl, problems, limits }` |
+| `POST /v1/db/sample` | `{ table, rows?, mask? }` | `{ table, asOf, columns, rows }`(가린 열과 이진 열은 `null`) |
+
+- **질의는 읽기만**: `SELECT`, `ASK`, `CONSTRUCT`, `DESCRIBE`. 바꾸는 질의와 바깥을 읽는 질의(`SERVICE`, `FROM`)는 저장소에 가기 전에 거른다(400, `reason`에 이유).
+- **행 상한**: 기본 1,000, 최대 10,000(`limit`). 더 있었으면 `truncated: true`.
+- **시간 제한**: 질의 하나에 10초(`--query-timeout`). 내장 저장소의 질의는 중간에 끊을 수 없어서, 넘기면 그래프를 든 워커 스레드를 끝내고 새로 띄운다(504). 그 뒤에 줄 서 있던 질의는 503을 받고 다시 청하면 된다. 새 워커는 적재본을 다시 읽는다.
+- **`scope`**: `all`(기본)은 추론으로 얻은 사실까지, `asserted`는 원본과 모델만.
+- **어느 적재본이 답했나**: 그래프의 답에는 `load`가 붙는다: `{ id, asOf, partial, sample, inference, warnings, … }`. `partial`은 추론이 상한에 걸려 일부만 된 적재본, `sample`은 표본 적재본이다. 둘 다 답이 전체와 다를 수 있으므로 페이지가 그렇게 보여 줘야 한다.
+- **적재본을 한 번만 넣는다**: 지금 쓰는 적재본을 워커에 넣어 두고, 포인터가 바뀌면(`axioth load`, `loads use`, `rollback`) 새 워커에 새 적재본을 다 넣은 뒤 갈아탄다. 그동안의 질의는 옛 적재본이 답한다. 잠깐 두 벌이 메모리에 있다.
+- **요청**: 본문은 JSON(`content-type: application/json`), 256KB까지.
+- **기록**: 요청마다 시각, 메서드, 경로, 상태, 출처, 걸린 시간만 터미널에 낸다. 토큰, 질의 글, 본문, 행의 값은 내지 않는다. 오류 응답에는 DB의 주소와 비밀번호가 없다.
+- **포트**: 기본 17880. 쓰이고 있으면 17899까지 다음 번호로 옮긴다. `--port`로 준 포트가 쓰이고 있으면 옮기지 않고 그만둔다.
+
+HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 하나로 썼다. 주소가 열 개 남짓이라 프레임워크를 들이지 않았다(의존성이 늘지 않는다).
+
+### 브라우저에서 (실측, 2026-12-24)
+
+공개 https 페이지(`https://example.com`)의 맥락에서 `http://127.0.0.1`의 `axioth serve`를 불러 보았다. 브라우저는 모두 화면 없는(headless) 방식으로 몰았다.
+
+| 브라우저 | https 페이지 → `http://127.0.0.1` | 권한 |
+| --- | --- | --- |
+| Chrome 159 (Windows) | 혼합 콘텐츠로 막지 않는다. 다만 **로컬 네트워크 접근 권한**이 필요하다 | `loopback-network` 권한의 상태가 처음에 `prompt`다. 허락하기 전에는 요청이 막히고(`LocalNetworkAccessPermissionDenied`), 허락하면 짝짓기부터 질의까지 통한다 |
+| Edge 159 (Windows) | 같다 | 같다 |
+| Chromium 160 (Linux, headless shell) | 같다 | 같다 |
+| Firefox | 재지 못했다(이 환경에 없다) | |
+| Safari | 재지 못했다(macOS가 없다) | |
+
+- 권한 창 자체가 사용자에게 어떻게 보이는지는 보지 못했다(화면 없는 방식이라 창이 뜨지 않고 거절로 처리된다). 권한의 상태가 `prompt`라는 것과, 허락된 상태에서 통한다는 것까지 확인했다.
+- 필요한 권한은 `loopback-network`다. `local-network-access`만 허락해서는 통하지 않았다. 페이지는 `navigator.permissions.query({ name: 'loopback-network' })`로 상태를 볼 수 있다.
+- 이 브라우저들은 사전 요청에 `Access-Control-Request-Private-Network`를 보내지 않았다(권한 창으로 바뀌었다). 그 머리를 보내는 브라우저에는 `Access-Control-Allow-Private-Network: true`로 답한다.
+- 허용 목록에 없는 출처(`https://example.org`)의 페이지는 권한을 허락해도 CORS에서 막힌다.
+- `http://localhost:<포트>`로 불러도 된다.
 
 ## axioth cq: 질문 보드
 

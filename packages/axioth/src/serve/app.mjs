@@ -1,0 +1,161 @@
+// axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
+// 이 컴퓨터의 브라우저가, 허락받은 출처의 페이지에서, 승인받은 범위만 읽는다. 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없다.
+//
+//   POST /v1/pair            짝짓기를 청한다 { challenge, scopes } → 202 { request, code }
+//   POST /v1/pair/token      승인됐으면 토큰을 받는다 { request, verifier } → 202 대기 | 200 { token, scopes, expiresAt } | 403 거절
+//   POST /v1/pair/revoke     토큰을 버린다
+//   GET  /v1/status          무엇이 떠 있는가. 토큰이 없으면 이름과 버전만
+//   GET  /v1/loads           적재본 목록                                  graph:read
+//   POST /v1/query           읽기 전용 SPARQL { query, scope?, limit? }   graph:read
+//   POST /v1/explain         사실 하나의 근거 { s, p, o }                 graph:read
+//   GET  /v1/model           클래스와 속성의 요약, 클래스별 객체 수        graph:read
+//   GET  /v1/db/schema       테이블, 열, 키, 주석                          db:schema
+//   POST /v1/db/sample       표본 행 { table, rows?, mask? }              db:sample
+import { LIMITS as DDL_LIMITS, SAMPLE, schemaDdl, schemaProblems } from '@axioth/core/db-schema';
+import { checkQuery } from '@axioth/core/sparql-read';
+import { resolveConnection, scrub } from '../db/connections.mjs';
+import { readSample, readSchema } from '../db/schema.mjs';
+import { openReadOnly } from '../db/session.mjs';
+import { listLoads, readCurrent } from '../loads.mjs';
+import { NoLoad, Timeout, describe } from './graph-host.mjs';
+import { hostAllowed } from './security.mjs';
+
+/** 질의 결과의 행 수: 기본값과 상한. 요청 본문의 크기 상한(바이트). */
+export const ROWS = { default: 1000, max: 10_000 };
+export const MAX_BODY = 256 * 1024;
+const FORMS = ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE'];
+const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.type) && typeof t.value === 'string' && t.value.length <= 10_000
+  && (t.datatype === undefined || typeof t.datatype === 'string') && (t['xml:lang'] === undefined || /^[A-Za-z0-9-]{1,40}$/.test(t['xml:lang']));
+
+/**
+ * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
+ *   dir: string, project: string, db: string | undefined, log?: (line: string) => void }} context
+ *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름.
+ * @returns {(request: Request) => Promise<Response>}
+ */
+export function createApp({ port, version, gate, graph, dir, project, db, log = () => {} }) {
+  const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
+
+  async function body(request) {
+    if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) throw { status: 415, error: 'json' };
+    const text = await request.text();
+    if (Buffer.byteLength(text) > MAX_BODY) throw { status: 413, error: 'too_large' };
+    try { const v = JSON.parse(text); if (!v || typeof v !== 'object' || Array.isArray(v)) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
+  }
+
+  // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
+  async function withDb(work) {
+    let conn;
+    try { conn = await resolveConnection(db); } catch { throw { status: 409, error: 'no_db', detail: 'axioth db add로 연결을 저장하고 프로젝트 설정의 db에 그 이름을 적으세요.' }; }
+    let session;
+    try { session = await openReadOnly(conn); } catch { throw { status: 502, error: 'db_unreachable' }; }
+    try { return await work(session); } catch (e) {
+      if (e?.status) throw e;
+      throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: scrub(String(e.message).split('\n')[0], conn.password) };
+    } finally { await session.close(); }
+  }
+
+  const routes = {
+    'GET /v1/loads': { scope: 'graph:read', async run() {
+      const pointer = await readCurrent(dir);
+      return { current: pointer?.id ?? null, previous: pointer?.previous ?? null, loads: (await listLoads(dir)).reverse().map(describe) };
+    } },
+    'POST /v1/query': { scope: 'graph:read', async run(input) {
+      const scope = input.scope ?? 'all';
+      if (!['all', 'asserted'].includes(scope)) throw { status: 400, error: 'scope' };
+      const limit = input.limit ?? ROWS.default;
+      if (!Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
+      // 읽는 질의만: 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)는 저장소에 가기 전에 거른다.
+      const refused = checkQuery(input.query, { forms: FORMS, maxLength: 100_000 });
+      if (refused) throw { status: 400, error: 'query', reason: refused };
+      const { result, load } = await graph.ask('query', { sparql: input.query, scope, limit });
+      return { ...result, scope, load };
+    } },
+    'POST /v1/explain': { scope: 'graph:read', async run(input) {
+      if (!TERM(input.s) || !TERM(input.p) || !TERM(input.o) || input.s.type !== 'uri' || input.p.type !== 'uri') throw { status: 400, error: 'triple', detail: '주어와 술어는 IRI, 목적어는 IRI나 리터럴입니다(빈 노드는 물을 수 없습니다).' };
+      const { result, load } = await graph.ask('explain', { triple: { s: input.s, p: input.p, o: input.o } });
+      return { ...result, load };
+    } },
+    'GET /v1/model': { scope: 'graph:read', async run() {
+      const { result, load } = await graph.ask('model');
+      return { ...result, load };
+    } },
+    'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url) => withDb(async (session) => {
+      const schema = await readSchema(session, { schemas: url.searchParams.getAll('schema'), tables: url.searchParams.getAll('table') });
+      const ddl = schemaDdl(schema);
+      // 표 구조 화면이 받는 한도를 넘는지도 함께 알려 준다. 넘으면 페이지가 스키마나 테이블을 고르게 한다.
+      return { schema, ddl, problems: schemaProblems(schema, ddl), limits: DDL_LIMITS };
+    }) },
+    'POST /v1/db/sample': { scope: 'db:sample', run: (input) => withDb(async (session) => {
+      const rows = input.rows ?? SAMPLE.rows;
+      if (typeof input.table !== 'string' || !input.table || input.table.length > 200) throw { status: 400, error: 'table' };
+      if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw { status: 400, error: 'rows', max: SAMPLE.max };
+      const mask = input.mask ?? [];
+      if (!Array.isArray(mask) || mask.some((m) => typeof m !== 'string')) throw { status: 400, error: 'mask' };
+      const s = await readSample(session, input.table, { rows, mask });
+      let i;
+      return { table: `${s.schema}.${s.name}`, asOf: s.asOf, columns: s.columns.map(({ name, type, hidden }) => ({ name, type, ...(hidden ? { hidden } : {}) })),
+        rows: s.rows.map((r) => (i = 0, s.columns.map((c) => (c.hidden ? null : r[i++])))) };
+    }) },
+  };
+
+  return async function handle(request) {
+    const started = Date.now();
+    const url = new URL(request.url);
+    const origin = request.headers.get('origin');
+    let status = 500;
+    const done = (response) => { status = response.status; return response; };
+    // 기록에는 주소의 경로까지만 남긴다. 질의 글, 토큰, 본문, 행 값은 남기지 않는다.
+    const finish = () => log(`${new Date().toISOString()} ${request.method} ${url.pathname} ${status} ${origin ?? '-'} ${Date.now() - started}ms`);
+    try {
+      // 1. Host: 우리가 연 주소로 온 요청만.
+      if (!hostAllowed(request.headers.get('host') ?? '', port)) return done(json(421, { error: 'host' }));
+      // 2. Origin: 허용 목록에 글자 그대로 있는 출처만. 출처가 없는 요청(브라우저가 아닌 것)은 CORS 머리 없이 받되, 토큰이 출처에 묶여 있어 읽을 수 있는 것이 없다.
+      const known = origin !== null && gate.originAllowed(origin);
+      if (origin !== null && !known) return done(json(403, { error: 'origin' }));
+      const cors = known ? { 'access-control-allow-origin': origin, vary: 'Origin' } : { vary: 'Origin' };
+      if (request.method === 'OPTIONS') {
+        if (!known) return done(json(403, { error: 'origin' }));
+        return done(new Response(null, { status: 204, headers: {
+          ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600',
+          // 공개 사이트의 페이지가 이 컴퓨터의 주소를 부를 때 브라우저가 먼저 묻는다(Private Network Access).
+          ...(request.headers.get('access-control-request-private-network') === 'true' ? { 'access-control-allow-private-network': 'true' } : {}),
+        } }));
+      }
+      const reply = (s, b) => done(json(s, b, cors));
+      try {
+        const key = `${request.method} ${url.pathname}`;
+        const session = origin === null ? null : gate.session(origin, request.headers.get('authorization'));
+        if (key === 'GET /v1/status') {
+          const base = { name: 'axioth', version, api: 1 };
+          if (!session) return reply(200, base);
+          const load = await graph.current().catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
+          return reply(200, { ...base, project, load, db: db ?? null, scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
+        }
+        if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
+          if (!known) return reply(403, { error: 'origin' });
+          const input = await body(request);
+          const r = key === 'POST /v1/pair' ? gate.request(origin, input) : gate.redeem(origin, input);
+          return reply(r.status, r.body);
+        }
+        if (key === 'POST /v1/pair/revoke') return reply(gate.revoke(origin, request.headers.get('authorization')) ? 200 : 401, {});
+        const route = routes[key];
+        if (!route) return reply(Object.keys(routes).some((k) => k.endsWith(' ' + url.pathname)) || ['/v1/status', '/v1/pair', '/v1/pair/token', '/v1/pair/revoke'].includes(url.pathname) ? 405 : 404, { error: 'not_found' });
+        // 3. 토큰: 이 출처에 내준, 아직 살아 있는 토큰. 4. 범위: 승인받은 것만.
+        if (!session) return reply(401, { error: 'token' });
+        if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });
+        const input = request.method === 'POST' ? await body(request) : {};
+        return reply(200, await route.run(input, url));
+      } catch (e) {
+        if (e instanceof Timeout) return reply(504, { error: 'timeout', detail: e.message });
+        if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: e.message });
+        if (e && typeof e === 'object' && e.status) { const { status: s, ...rest } = e; return reply(s, rest); }
+        // 질의가 틀렸거나 일꾼이 다시 뜨는 중이다. 오류 글은 첫 줄만, 값은 싣지 않는다.
+        const text = String(e?.message ?? e).split('\n')[0].slice(0, 300);
+        return reply(/일꾼/.test(text) ? 503 : 400, { error: /일꾼/.test(text) ? 'restarting' : 'failed', detail: text });
+      }
+    } finally {
+      finish();
+    }
+  };
+}
