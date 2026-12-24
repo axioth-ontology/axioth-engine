@@ -133,7 +133,7 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   const tools = createTools({ root, dir, graph, version: await version(), transport: 'http', allowRows: mcpAllowRows });
   // 토큰은 요청마다 파일에서 확인한다: axioth mcp token --rotate로 바꾸면 떠 있는 서버에서도 옛 토큰이 바로 죽는다.
   const mcp = { token: tokenWatcher({ onTightened: (file) => log(`주의: 토큰 파일 ${file}의 권한이 넓혀져 있어 되돌렸습니다(0600).`) }), handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
-  handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, mcp, log });
+  handle = createApp({ port: bound, version: await version(), gate, graph, dir, root, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, mcp, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).
   const timer = setInterval(() => { graph.refresh(); gate.counts(); gate.checkMemories().catch(() => {}); }, 2000);

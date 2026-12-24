@@ -24,6 +24,7 @@ import { openReadOnly } from '../db/session.mjs';
 import { inputFingerprint, lastRun, rowsSwitch } from '../cq-record.mjs';
 import { sha256 } from '../inference.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
+import { withoutPaths } from '../outward.mjs';
 import { projectFiles, readSettings, uploadPrefix } from '../project.mjs';
 import { NoLoad, Timeout, describe } from '../serve/graph-host.mjs';
 
@@ -155,7 +156,8 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
   const settings = async () => { const s = await readSettings(root); return { ...mcpSettings(s.mcp, { allowRows: allowRows === true || await rowsSwitch(dir) }), project: s }; };
   const folderOf = (s) => resolve(root, s.dir ?? '.');
   const answer = (data, guidance = []) => { const body = { notice: NOTICE, guidance, data }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body }; };
-  const problem = (message, guidance = [], detail) => { const body = { notice: NOTICE, guidance: [message, ...guidance], data: detail ? { error: detail } : null }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body, isError: true }; };
+  // 에이전트로 나가는 오류는 모두 여기를 지난다: 파일이나 엔진이 낸 글에서 이 컴퓨터의 경로를 떼고, 길이를 묶는다(먼저 자르면 잘린 경로가 남는다).
+  const problem = (message, guidance = [], detail) => { const body = { notice: NOTICE, guidance: [message, ...guidance], data: detail ? { error: withoutPaths(detail, [root, dir]).slice(0, 300) } : null }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body, isError: true }; };
   /** 감사 기록: 언제, 어느 전송으로, 무슨 도구가, 몇 행을 돌려줬는가. 인자와 값은 적지 않는다. */
   const audit = (entry) => appendFile(join(dir, 'mcp-audit.jsonl'), JSON.stringify({ at: now().toISOString(), transport, ...entry }) + '\n', { mode: 0o600 }).catch(() => {});
 
@@ -187,7 +189,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
         if (e instanceof ToolProblem) throw e;
         // DB가 낸 오류 글에는 식별자가 들어 있을 수 있다. 비밀번호는 지우고 첫 줄만 쓴다.
         // 값이 꺼져 있으면 그 글도 싣지 않는다(오류 글에 행의 값이 섞여 나오는 일이 없게).
-        throw new ToolProblem('The database refused the request.', [s.allowRows ? 'The database\'s own message is in data.error: it may quote values from the data.' : 'The user can run the matching "axioth db" command in a terminal to see the reason.'], s.allowRows ? scrub(String(e.message).split('\n')[0].slice(0, 300), conn.password) : undefined);
+        throw new ToolProblem('The database refused the request.', [s.allowRows ? 'The database\'s own message is in data.error: it may quote values from the data.' : 'The user can run the matching "axioth db" command in a terminal to see the reason.'], s.allowRows ? scrub(String(e.message).split('\n')[0], conn.password) : undefined);
       } finally { await session.close(); }
     } finally { dbBusy = false; }
   }
@@ -218,7 +220,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
         clearTimeout(timer);
         try { done(JSON.parse(out)); } catch {
           // 명령이 쓴 오류 글에는 파일의 글이나 엔진의 글이 섞일 수 있다: 안내에 넣지 않고, 행 값이 켜져 있을 때만 자료 자리에 싣는다.
-          const said = (err.split('\n').find((l) => l.startsWith('axioth: ')) ?? '').slice(8, 300);
+          const said = (err.split('\n').find((l) => l.startsWith('axioth: ')) ?? '').slice(8);
           fail(new ToolProblem('The questions could not be run.', [s.allowRows && said ? 'The command\'s own message is in data.error.' : 'The user can run "axioth cq run" in a terminal to see the reason.'], s.allowRows ? said : undefined));
         }
       });
@@ -289,7 +291,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const mappings = files.filter((f) => f.kind === 'mapping');
       if (!mappings.length) return { data: { maps: [] }, guidance: ['The project has no R2RML mapping file.'] };
       let read;
-      try { read = readR2rml(mappings.map((f) => ({ path: f.path, text: f.text }))); } catch (e) { throw new ToolProblem('The mapping files could not be read.', ['The reader\'s message is in data.error; it quotes names from the mapping file.'], String(e.message).split('\n')[0].slice(0, 300)); }
+      try { read = readR2rml(mappings.map((f) => ({ path: f.path, text: f.text }))); } catch (e) { throw new ToolProblem('The mapping files could not be read.', ['The reader\'s message is in data.error; it quotes names from the mapping file.'], String(e.message).split('\n')[0]); }
       const term = (m) => (m.kind === 'constant' ? { constant: m.term.value } : m.kind === 'column' ? { column: m.column, ...(m.datatype ? { datatype: m.datatype } : {}), ...(m.language ? { language: m.language } : {}) }
         : m.kind === 'template' ? { template: m.parts.map((x) => (typeof x === 'string' ? x : `{${x.column}}`)).join(''), termType: m.termType } : m.kind === 'ref' ? { joinTo: read.maps.find((x) => x.id === m.parent)?.name ?? m.parent, on: m.joins.map((j) => `${j.child} = ${j.parent}`) } : { kind: m.kind });
       return { data: { maps: read.maps.map((m) => ({
@@ -396,7 +398,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       let got;
       try { got = await ask('query', { sparql: args.query, scope, limit }); } catch (e) {
         if (e instanceof ToolProblem) throw e;
-        throw new ToolProblem('The query could not be run.', ['The engine\'s message is in data.error.'], String(e?.message ?? e).split('\n')[0].slice(0, 300));
+        throw new ToolProblem('The query could not be run.', ['The engine\'s message is in data.error.'], String(e?.message ?? e).split('\n')[0]);
       }
       const { result, load } = got;
       const rows = result.form === 'SELECT' ? result.rows.length : result.form === 'ASK' ? 1 : result.ntriples.split('\n').filter(Boolean).length;
