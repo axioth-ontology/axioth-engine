@@ -195,7 +195,7 @@ test('project settings live in .axioth/project.json beside the Workspace link, a
   assert.match(ws('status').stdout, /Project    Library/);
   // 설정을 고쳐 써도 연결이 남고, 연결된 폴더를 설정이 알려 준다.
   await writeSettings(project, { keep: 5 });
-  assert.deepEqual(await readSettings(project), { base: 'https://example.org/data/', db: 'main', keep: 5, dir: '.' });
+  assert.deepEqual(await readSettings(project), { base: 'https://example.org/data/', db: 'main', keep: 5, dir: '.', link: { as: 'lib' } });
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).project, 'p1');
   // 연결을 끊으면 연결 항목만 사라진다.
   assert.equal(ws('unlink').status, 0);

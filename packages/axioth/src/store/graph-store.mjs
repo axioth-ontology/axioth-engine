@@ -11,6 +11,8 @@
 //                         SERVICE는 실행하지 않는다(바깥으로 요청이 나가지 않는다). 새 엔진을 붙일 때 이 두 가지는 test/store-contract.test.mjs가 지킨다
 //   derive(id, plan)      컴파일된 추론 규칙(@axioth/core/inference)을 실행해 파생 사실을 파생 그래프에만 쓴다 → { derived, rounds, capped, seconds, perRule }
 //                         저장소를 바꾸는 길은 이것 하나다. 규칙은 우리가 모델에서 만든 것만 받고, 질의의 길로는 갱신이 들어오지 않는다
+//   view(id, { graphs? }) 그 적재본을 읽기만 하는 창 { query(sparql), dump() }. 기다리지 않고 답한다(CQ 실행이 브라우저의 저장소처럼 쓴다).
+//                         기본 데이터셋은 query와 같다. 저장소가 같은 프로세스 안에 있을 때만 줄 수 있는 것이라, 바깥 엔진을 붙일 때는 CQ 실행 쪽을 기다리는 꼴로 바꿔야 한다
 //   dump(id, graph, write) 그래프 하나의 사실을 N-Quads 글로 넘긴다(파생 사실을 파일로 내려 쓸 때)
 //   remove(id)            적재본을 저장소에서 뺀다
 //   close()               저장소를 닫는다
@@ -22,6 +24,8 @@
 export const dataGraph = (id) => `urn:axioth:load:${id}:data`;
 export const modelGraph = (hash) => `urn:axioth:model:${hash}`;
 export const derivedGraph = (id) => `urn:axioth:load:${id}:derived`;
+/** SHACL 검증에만 쓰는 임시 그래프: 계층 규칙만으로 얻은 사실. 파일로 남기지 않는다. */
+export const shaclGraph = (id) => `urn:axioth:load:${id}:shacl`;
 
 /** @param {'wasm'} [kind] */
 export async function openStore(kind = 'wasm') {

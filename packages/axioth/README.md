@@ -1,6 +1,6 @@
 # axioth
 
-Axioth의 명령줄 도구다. 여섯 가지 일을 한다.
+Axioth의 명령줄 도구다. 일곱 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Axioth의 명령줄 도구다. 여섯 가지 일을 한다.
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
+| `axioth cq run` | 프로젝트의 역량 질문을 지금 쓰는 적재본에 실행해 판정하고 판정 보고서를 쓴다 | 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
@@ -20,7 +21,7 @@ pnpm install
 node packages/axioth/bin/axioth.mjs --help
 ```
 
-계산과 판정(질문 보드의 분석, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. 사이트의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
+계산과 판정(질문 보드의 분석, 역량 질문의 실행과 판정, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. 사이트의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
 
 ## Workspace 명령
 
@@ -339,6 +340,90 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 - 이 브라우저들은 사전 요청에 `Access-Control-Request-Private-Network`를 보내지 않았다(권한 창으로 바뀌었다). 그 머리를 보내는 브라우저에는 `Access-Control-Allow-Private-Network: true`로 답한다.
 - 허용 목록에 없는 출처(`https://example.org`)의 페이지는 권한을 허락해도 CORS에서 막힌다.
 - 이 실측은 짝짓기의 방향을 바꾸기 전의 것이다(브라우저의 권한과 CORS는 그대로다). 실측 때는 `http://localhost:<포트>`로도 불렸지만, 지금은 `127.0.0.1`만 받는다. 새 짝짓기의 계산을 브라우저에서 돌려 보지는 않았다: Node의 WebCrypto로 같은 계산을 하는 본보기(`test/helpers/pairing.mjs`)로 확인했다.
+## axioth cq run: 질문을 적재본에 실행해 판정하기
+
+```bash
+axioth cq run                        # 지금 쓰는 적재본에 실행하고 reports/cq-verification.local.json을 쓴다
+axioth cq run --compare-inference    # 추론 없이도 한 번 더 실행해, 추론에 기대는 질문을 가려낸다
+axioth cq run --json --no-save       # 보고서를 쓰지 않고 표준 출력으로 낸다
+axioth cq run --include-values       # 보고서에 답의 값까지 넣는다(기본은 넣지 않는다)
+```
+
+프로젝트 폴더의 `queries/manifest.json`이 질문을 나열한다. 질문마다 질의 파일(`file`)을 기본 입력값(`defaults`)으로 실행해 기대한 답(`expected`)과 견주거나, SHACL 셰이프의 코드(`shape`)로 검사한다. Workspace의 실행 탭이 브라우저에서 하던 일이고, **같은 코드**(`@axioth/core/cq/run.mjs`)가 한다. 다른 것은 자료다: 브라우저는 프로젝트의 데이터 파일을 읽고, 여기서는 `axioth load`가 데이터베이스에서 만든 적재본을 읽는다.
+
+```
+통과  CQ-01  사람은 누구인가
+실패  CQ-05  쓴 것은 책이어야 한다
+보류  CQ-08  아직 만들지 않은 질문
+
+질문 9개: 통과 6, 실패 1, 오류 1, 보류 1. 적재본 L-20261224-034810114-48b7, 기준 시각 2026-12-23T00:00:00.000Z, 추론 rdfs-plus(얻은 사실 7개)
+```
+
+판정은 넷이다: 통과, 실패, 오류(질의나 셰이프를 실행하지 못함), 보류(`implemented: false`이거나 견줄 기대값이 없음). 실패나 오류가 있으면 종료 코드 1이다.
+
+### 보고서
+
+Workspace가 읽는 판정 보고서와 같은 꼴(`checkedAt`, `results` …)에 다음을 더한다.
+
+| 항목 | 내용 |
+| --- | --- |
+| `engine` | `axioth-local`. 브라우저가 쓴 보고서는 `workspace-browser`다 |
+| `inference` | 그 적재본의 추론 프로필, 규칙 집합의 해시(`ruleSetHash`), 켜진 규칙, 얻은 사실의 수. 추론이 일부만 됐으면 `partial` |
+| `loaded.load` | 어느 적재본에 실행했는지: ID, 기준 시각, 모델의 해시, 표본인지(`sample`), 지금의 모델 파일이 그 적재본의 모델과 같은지(`modelCurrent`) |
+| `shacl` | SHACL이 본 범위(`asserted` 또는 `hierarchy`)와 그때 더한 사실의 수 |
+| `basis` | 판정이 기대는 파일(질문 목록, 질의, 셰이프)의 경로 → sha256, 그리고 `urn:axioth:inference` → 규칙 집합의 해시(추론하지 않았으면 `none`) |
+| `inputs` | 프로젝트 파일 전체의 [경로, 종류, sha256] |
+| `inferenceCompare` | `--compare-inference`를 줬을 때: 추론 없이 낸 판정과, 추론에 기대는 질문의 목록 |
+| `values` | `omitted`(기본) 또는 `included`. 자료의 값이 들어 있는 보고서인지 |
+
+**추론 설정이 다르면 다른 판정이다.** 같은 파일로도 추론 규칙이 다르면 답이 달라지므로, 규칙 집합의 해시를 `basis`에 넣는다. `@axioth/core/cq/verdict.mjs`의 `changedSince(보고서, 파일들, { inference })`가 지금의 추론 설정과 다른 보고서를 이전 판정으로 가려낸다. 프로필의 이름이 아니라 실제로 만들어진 규칙으로 견주므로, 스위치나 제외할 용어나 모델의 공리가 바뀌어도 달라진다.
+
+**보고서에는 기본으로 자료의 값을 넣지 않는다.** 질문마다 나온 답은 데이터베이스에서 읽은 값이고, 보고서는 프로젝트 폴더에 쓰여 커밋되거나 `axioth push`로 Workspace 서버에 올라갈 수 있다. 그래서 기본 보고서(`values: "omitted"`)의 행에는 다음만 있다.
+
+| 행의 항목 | 내용 |
+| --- | --- |
+| `ok`, `implemented`, `unverified` | 판정 |
+| `expected` | 기대한 답. 질문 목록에 적힌 것이다(자료에서 오지 않는다) |
+| `count` | 나온 답의 수(ASK는 `null`) |
+| `differenceCount` | 기대한 답과 견준 수: `{ mode, found, missing, extra, judged }` |
+| `shape`, `targets` | 셰이프의 코드와 검사한 대상의 수 |
+| `error`, `errorKind` | 오류. 글은 자료에서 오지 않는 것만 남긴다: 파일이나 셰이프가 없음, 질의의 문법 오류, SHACL을 돌리지 못함. 그 밖의 실행 오류는 종류만 남는다 |
+
+답(`actual`)과 견준 값(`difference`의 `found`, `missing`, `extra`)은 없다. `inferenceCompare`의 판정도 같다. 판정의 기준(`basis`, `inputs`), 추론에 기대는 질문, 올리기는 값이 없어도 그대로 된다.
+
+`--include-values`를 주면 Workspace의 실행 탭이 쓰는 것과 같은 행(`actual`, `difference`, 오류 글 전체)을 쓴다(`values: "included"`). 그 파일을 커밋하거나 `axioth push`로 올리면 **데이터베이스의 값이 함께 나간다.** 명령이 쓸 때마다 그렇게 알린다. 폴더 밖에 쓰려면 `--out`, 쓰지 않으려면 `--no-save`.
+
+### 추론에 기대는 질문
+
+`--compare-inference`는 추론으로 얻은 사실을 빼고 한 번 더 실행해, 판정이나 답이나 셰이프가 검사한 대상의 수가 달라진 질문을 낸다.
+
+```
+추론 없이: 통과 4, 실패 3, 오류 1, 보류 1
+추론에 기대는 질문 4개: CQ-01(실패 → 통과), CQ-02(실패 → 통과), CQ-06(통과 → 통과, 답이나 검사 대상이 달라짐), CQ-07(통과 → 통과, 답이나 검사 대상이 달라짐)
+```
+
+질문 보드(`axioth cq`)가 글에서 계산하는 "추론으로 닿는 용어"와 대조할 수 있다. 추론 없이 만든 적재본에는 견줄 것이 없으므로 `axioth infer`로 추론한 적재본을 만든 뒤 실행한다.
+
+### SHACL이 보는 범위
+
+SHACL 검증(셰이프로 검사하는 질문)은 **원본 사실에 계층으로 얻은 사실만 더해서** 본다: 하위 클래스와 하위 속성의 전이(동치 포함), 타입 상속, 상위 속성으로의 전파. 정의역·치역으로 얻은 타입은 넣지 않는다. 치역이 "책"인 속성에 책이 아닌 것이 잘못 이어져 있으면 치역 추론이 그것을 책으로 만들고, 그러면 "쓴 것은 책이어야 한다"는 셰이프가 틀린 자료를 통과시킨다. 역관계·대칭·이행·연쇄로 얻은 사실도 넣지 않는다. 질의로 답하는 질문은 추론으로 얻은 사실을 모두 본다.
+
+계층 사실은 실행할 때 그 적재본의 규칙 가운데 계층 규칙만 다시 돌려 임시 그래프에 만든다. 파일로 남기지 않는다.
+
+이 점에서 브라우저의 실행 탭과 판정이 갈릴 수 있다: 브라우저는 추론을 켜면 SHACL도 추론한 그래프 전체를 본다. 추론을 끄면 둘은 같다.
+
+### Workspace에 올리기
+
+보고서의 종류는 판정 보고서(`verification`)로 잡히고, `axioth push`가 올리는 파일에 든다. 서버 쪽에 바꿀 것이 없다. Workspace에 연결된 폴더면 `basis`와 `inputs`의 경로에 `push`가 붙이는 말(폴더 이름이나 `--as`)을 붙여, Workspace가 올라온 파일로 계산하는 값과 같게 한다.
+
+다만 지금의 Workspace는 이 보고서의 판정을 아직 쓰지 않는다. 실행기 이름이 `workspace-browser`인 보고서만 판정으로 세고, `basis`의 추론 항목을 모르는 쪽은 그것을 바뀐 파일로 보아 이전 판정으로 다룬다. Workspace가 `axioth-local` 보고서를 받아들이는 일은 Workspace 쪽의 변경이다.
+
+### 한계
+
+- 이름공간: 답에서 프로젝트의 이름공간을 떼고 기대한 값과 견준다. 기본은 온톨로지에서 클래스와 속성이 가장 많이 선언된 이름공간이다(실행 탭과 같은 규칙). 자료의 IRI가 다른 이름공간(매핑의 기준 IRI)에 있으면 `--ns`로 준다.
+- 프로젝트 폴더의 데이터 파일(`data/*.ttl`)은 읽지 않는다. 자료는 적재본이다.
+- SPARQL 제약이 없는 셰이프는 SHACL Core 검증기(`rdf-validate-shacl`)가 그래프 전체를 받아 검사한다. 큰 적재본에서는 메모리를 많이 쓴다. 그런 셰이프를 쓰는 질문이 없으면 검증기를 돌리지 않는다.
+- 내장 저장소의 질의는 중간에 끊을 수 없다. 질의 하나의 시간 제한이 없다.
 
 ## axioth cq: 질문 보드
 

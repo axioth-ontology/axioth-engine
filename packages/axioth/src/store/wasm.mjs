@@ -50,7 +50,7 @@ function outOfMemory(e) {
   if (!(e instanceof WebAssembly.RuntimeError) && !/^unreachable$|out of memory|memory access out of bounds|Invalid string length|Array buffer allocation failed/i.test(String(e?.message))) return e;
   return new Error('내장 저장소의 메모리 한계(32비트 WASM, 4GB)를 넘었습니다. 자료를 줄이거나(--only, --limit-rows), 추론의 범위를 줄이세요(--inference rdfs 또는 none, 설정의 inference.exclude와 maxDerived). 이 크기의 자료는 뒤에 더할 네이티브 저장소의 몫입니다.');
 }
-const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, f]) => [name, typeof f !== 'function' || name === 'has' ? f : async (...args) => { try { return await f(...args); } catch (e) { throw outOfMemory(e); } }]));
+const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, f]) => [name, typeof f !== 'function' || name === 'has' || name === 'view' ? f : async (...args) => { try { return await f(...args); } catch (e) { throw outOfMemory(e); } }]));
 
 /**
  * 질의가 볼 데이터셋을 저장소 쪽에서 못박는다: 기본 그래프는 graphs의 합(안 주면 이 적재본의 모든 그래프의 합)이고, GRAPH로 이름을 불러 읽을 수 있는 것도 그 그래프들뿐이다.
@@ -157,6 +157,21 @@ function rawStore({ chunk } = {}) {
       }
       graphNames.delete(store);
       return { derived: total, rounds, capped, seconds: Math.round((Date.now() - started) / 100) / 10, perRule: [...perRule].map(([rule, derived]) => ({ rule, derived })) };
+    },
+    /**
+     * 적재본을 읽기만 하는 창. 기다리지 않고 답하는 질의가 필요한 곳(CQ 실행: @axioth/core/cq/run.mjs)이 브라우저의 Oxigraph Store처럼 쓴다.
+     * 기본 그래프는 graphs의 합이고, 안 주면 이 적재본의 모든 그래프의 합이다. graphs를 주면 그 밖의 그래프는 GRAPH로도 읽히지 않는다. 갱신하는 길은 없다.
+     */
+    view(id, { graphs } = {}) {
+      const store = get(id);
+      // 볼 그래프는 query와 같은 방식으로 저장소가 못박는다(dataset).
+      const options = dataset(store, graphs);
+      const safely = (f) => { try { return f(); } catch (e) { throw outOfMemory(e); } };
+      return {
+        query: (sparql) => safely(() => store.query(sparql, options)),
+        /** 이 창이 보는 사실 전부를 N-Triples 글로(SHACL 검증기에 넘길 때). 큰 적재본에서는 메모리를 많이 쓴다. */
+        dump: () => safely(() => store.query('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', { ...options, results_format: 'application/n-triples' })),
+      };
     },
     /**
      * 그래프 하나의 사실을 N-Quads 글로 넘긴다(write에 여러 번). 술어마다 나눠 내어 큰 그래프도 문자열 하나에 담지 않는다.

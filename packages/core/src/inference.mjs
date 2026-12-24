@@ -248,6 +248,18 @@ export function compileRules(axioms, settings) {
   return { rules, loop, skipped };
 }
 
+/**
+ * 컴파일된 규칙 가운데 계층만 닫는 것: 하위 클래스·하위 속성의 전이(동치 포함), 타입 상속, 상위 속성으로 전파.
+ * SHACL 검증은 원본에 이것만 더한 사실을 본다. 정의역·치역으로 얻은 타입은 잘못 이어진 자료를 맞는 클래스로 만들어
+ * 검증을 통과시키므로 넣지 않고, 역관계·대칭·이행·연쇄로 얻은 사실도 넣지 않는다.
+ * @param {Rule[]} rules @returns {{ rules: Rule[], loop: boolean }}
+ */
+export function hierarchyRules(rules) {
+  const kept = rules.filter((r) => ['scm-sco', 'scm-spo', 'prp-spo1', 'cax-sco'].includes(r.rule));
+  // rdf:type의 하위 속성이 있으면 타입 상속의 결과가 다시 속성 전파를 움직인다.
+  return { rules: kept, loop: kept.some((r) => r.rule === 'prp-spo1' && (r.head.p === `<${RDF_TYPE}>` || r.values?.iris.includes(RDF_TYPE))) };
+}
+
 const pattern = (t) => `${t.s} ${t.p} ${t.o}`;
 
 /**
