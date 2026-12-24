@@ -1,0 +1,5 @@
+# 들고 다니는 장비. 표에는 노트북, 태블릿이라고만 적혀 있다.
+PREFIX ex: <https://example.com/company#>
+SELECT ?name WHERE {
+  ?device a ex:PortableDevice ; ex:name ?name .
+} ORDER BY ?name

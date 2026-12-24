@@ -1,0 +1,6 @@
+# 쓰는 사람이 없는 노트북.
+PREFIX ex: <https://example.com/company#>
+SELECT ?name WHERE {
+  ?device a ex:Laptop ; ex:name ?name .
+  FILTER NOT EXISTS { ?device ex:usedBy ?person }
+} ORDER BY ?name

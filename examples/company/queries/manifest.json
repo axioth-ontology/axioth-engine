@@ -1,0 +1,20 @@
+[
+  {
+    "id": "CQ-01",
+    "question": "쓰는 사람이 없는 노트북은?",
+    "file": "unused-laptops.rq",
+    "expected": { "var": "name", "values": ["N-03"] }
+  },
+  {
+    "id": "CQ-02",
+    "question": "제품본부에서 일하는 사람은 모두 누구인가?",
+    "file": "division-people.rq",
+    "expected": { "var": "name", "values": ["가람", "나래", "다온", "라온"] }
+  },
+  {
+    "id": "CQ-03",
+    "question": "들고 다니는 장비는 무엇인가?",
+    "file": "portable-devices.rq",
+    "expected": { "var": "name", "values": ["N-01", "N-02", "N-03", "T-01"] }
+  }
+]

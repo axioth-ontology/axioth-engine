@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "licenses": "node scripts/validate/licenses.mjs",
     "build:cli": "node scripts/build/cli-dist.mjs",
-    "check:cli": "node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz"
+    "check:cli": "node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz",
+    "check:tutorial": "node scripts/validate/tutorial.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",
