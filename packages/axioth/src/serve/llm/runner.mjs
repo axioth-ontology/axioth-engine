@@ -83,7 +83,7 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
   /** 이 출처에서 본 상태. 실행할 수 없는 출처에는 준비됐다고도, 고를 모델이 있다고도 하지 않는다. */
   async function statusFor(driver, origin) {
     const s = await status(driver);
-    return barred(driver, origin) ? { ...s, models: [], defaultModel: null, ready: false, reason: 'origin_not_allowed', detail: driver.origins.detail } : s;
+    return barred(driver, origin) ? { ...s, models: [], defaultModel: null, ready: false, reason: 'origin_not_allowed', detail: driver.origins.detail(origin) } : s;
   }
 
   return {
@@ -141,7 +141,7 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         signal?.addEventListener('abort', onGone, { once: true });
         const stopped = new Promise((_, reject) => { control.signal.addEventListener('abort', () => reject(control.signal.reason), { once: true }); });
         stopped.catch(() => {});
-        if (barred(driver, origin)) throw new LlmError('not_installed', { reason: 'origin_not_allowed', detail: driver.origins.detail });
+        if (barred(driver, origin)) throw new LlmError('not_installed', { reason: 'origin_not_allowed', detail: driver.origins.detail(origin) });
         // 3. 드라이버가 준비됐는가, 모델이 그 드라이버가 알려 준 목록에 있는가.
         const s = await Promise.race([status(driver), stopped]);
         const lack = { ...(s.reason ? { reason: s.reason } : {}), ...(s.detail ? { detail: s.detail } : {}) };
@@ -171,6 +171,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         // 끊은 것이 우리면(취소, 시간 초과) 드라이버가 무엇을 던졌든 그 이름으로 답한다. 모르는 예외의 내용은 밖에 내지 않는다.
         const err = why ? new LlmError(why) : e instanceof LlmError && Object.hasOwn(LLM_ERRORS, e.code) ? e : new LlmError('upstream_error');
         outcome = err.code;
+        // 실행하다 로그인이 풀린 것을 알았다: 기억해 둔 '준비됨'을 버려, 바로 다음 목록부터 그렇게 보이게 한다.
+        if (outcome === 'signed_out') cache.delete(driver.id);
         const { detail, upstreamStatus, retryAfter, resetsAt, path } = err.extra;
         const reason = err.code === 'signed_out' ? 'signed_out' : err.code === 'not_installed' && REASONS.includes(err.extra.reason) ? err.extra.reason : null;
         return refuse(LLM_ERRORS[err.code], err.code, { ...(reason ? { reason } : {}), ...(typeof detail === 'string' ? { detail: detail.slice(0, 300) } : {}), ...(Number.isInteger(upstreamStatus) ? { upstreamStatus } : {}),

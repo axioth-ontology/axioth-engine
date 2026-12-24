@@ -207,8 +207,8 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   // 준비되지 않은 드라이버: 이름으로 알린다.
   const none = await call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { ...ASK, driver: 'anthropic' } });
   assert.deepEqual([none.status, none.json.ok, none.json.error, none.json.reason], [409, false, 'signed_out', 'signed_out']);
-  // 준비되지 않은 이유의 이름은 준비되지 않은 것에만 붙는다.
-  assert.deepEqual(list.json.drivers.map((d) => d.reason), ['not_found', 'not_found', ...Array(5).fill('signed_out'), 'not_running', undefined]);
+  // 준비되지 않은 이유의 이름은 준비되지 않은 것에만 붙는다. chatgpt는 이 컴퓨터의 화면에 따로 켜야 한다(--llm-chatgpt-origin).
+  assert.deepEqual(list.json.drivers.map((d) => d.reason), ['not_found', 'not_found', 'origin_not_allowed', ...Array(4).fill('signed_out'), 'not_running', undefined]);
   // 기록에는 글도 답도 없다. 드라이버와 결과와 걸린 시간만.
   const text = s.logs.join('\n');
   assert.match(text, /llm http:\/\/127\.0\.0\.1:3178 echo echo ok \d+ms/);
@@ -612,6 +612,7 @@ test('the commands: axioth llm keeps the key out of the screen, and axioth serve
   const on = start(['--port', String(22000 + Math.floor(Math.random() * 2000)), '--allow-origin', DEV, '--llm', '--llm-echo', '--llm-hourly', '5']);
   const port = Number((await on.until(/axioth serve: http:\/\/127\.0\.0\.1:(\d+)/))[1]);
   await on.until(/LLM 실행   켜짐 \(한 번에 하나, 한 시간에 5번까지, 가짜 드라이버 echo 포함\)/);
+  await on.until(/chatgpt +http:\/\/127\.0\.0\.1:3178에서는 쓸 수 없습니다.*--llm-chatgpt-origin http:\/\/127\.0\.0\.1:3178로 켭니다/);
   const asked = await call(port, 'POST', '/v1/pair', { origin: DEV, body: { scopes: ['llm:run'], client: 'c'.repeat(43) } });
   assert.equal(asked.status, 202);
   await on.until(/범위   llm:run  내 AI에 요청 보내기\(이 페이지가 보낸 글이 내 AI로 가고, 내 계정의 사용량을 씁니다\)/);

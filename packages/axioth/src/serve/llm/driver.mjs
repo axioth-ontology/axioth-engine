@@ -41,7 +41,7 @@
  * @property {boolean} [experimental]  약관 확인 전인 길(화면이 따로 동의를 받는다)
  * @property {string} [notice]         연결 화면에 보일 한 줄: 누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유 같은 것
  * @property {boolean} [needsModel]    모델 목록이 비면 쓸 수 없는가
- * @property {{ allowed: (origin: string) => boolean, detail: string }} [origins]  약관이 쓰는 곳을 정한 드라이버: 이 출처의 글을 실행해도 되는가, 안 되면 보일 한 줄. 목록과 실행 모두 runner가 이것으로 막는다
+ * @property {{ allowed: (origin: string) => boolean, detail: (origin: string) => string, hint?: string }} [origins]  약관이 쓰는 곳을 정한 드라이버: 이 출처의 글을 실행해도 되는가, 안 되면 보일 한 줄. hint는 터미널(axioth llm)에만 보인다. 목록과 실행 모두 runner가 이것으로 막는다
  * @property {string | null} [file]    실행할 파일의 절대 경로(시작할 때 정한다. 없으면 null). 터미널에만 보이고 페이지에는 가지 않는다
  * @property {(context?: { signal?: AbortSignal }) => Promise<DriverStatus>} detect  signal: 시간이 넘거나 서버를 닫으면 꺼진다. 띄운 프로세스를 끝내야 한다
  * @property {(run: DriverRun) => Promise<DriverResult>} run

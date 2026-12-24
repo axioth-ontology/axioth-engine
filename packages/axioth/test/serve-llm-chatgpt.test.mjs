@@ -5,14 +5,14 @@ import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import llmCommand from '../src/commands/llm.mjs';
-import { startServer } from '../src/commands/serve.mjs';
+import serveCommand, { startServer } from '../src/commands/serve.mjs';
 import { CHATGPT_ENDPOINTS, ISSUER, SCOPE, chatgptAuth, checkIdToken, readChatgpt } from '../src/serve/llm/chatgpt-auth.mjs';
-import { chatgptDriver, originAllowed } from '../src/serve/llm/drivers/chatgpt.mjs';
+import { chatgptDriver, originAllowed, readStream } from '../src/serve/llm/drivers/chatgpt.mjs';
 import { createLlm } from '../src/serve/llm/runner.mjs';
 import { sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
@@ -86,6 +86,8 @@ async function fakeOpenAI(t) {
   f.options = { endpoints: f.endpoints, limits: { retryMs: 1 } };
   /** 사용자의 브라우저: 주소를 열어 허락하고, 127.0.0.1의 콜백으로 돌아온다. change로 돌아오는 값을 바꾼다. */
   f.browser = (change = (q) => q) => async (url) => {
+    // axioth의 로컬 주소로 열렸으면 브라우저처럼 옮겨 간다.
+    if (new URL(url).pathname === '/start') url = (await fetch(url, { redirect: 'manual' })).headers.get('location');
     f.asked = new URL(url);
     const q = Object.fromEntries(f.asked.searchParams), first = q.client_id === 'dynamic_agent_client';
     const clientId = first ? `oaiapp_${++f.n}` : q.client_id, code = `CODE-SECRET-${++f.n}`;
@@ -303,8 +305,12 @@ test('a run: one text out, one JSON back, no tools, and failures by name', async
 });
 
 test('only Axioth\'s own pages may use the plan', async (t) => {
-  for (const ok of ['https://workspace.axioth.com', 'https://studio.axioth.com', 'http://127.0.0.1:3178', 'http://localhost:3000', 'axioth-llm-test']) assert.ok(originAllowed(ok), ok);
-  for (const no of ['https://evil.example', 'https://workspace.axioth.com.evil.example', 'http://127.0.0.1.evil.example', 'http://10.0.0.1', '-', undefined]) assert.equal(originAllowed(no), false, String(no));
+  for (const ok of ['https://workspace.axioth.com', 'https://studio.axioth.com', 'axioth-llm-test']) assert.ok(originAllowed(ok), ok);
+  // 이 컴퓨터의 화면은 적어 준 그 출처만 된다. 이 컴퓨터의 것이 아니면 적어도 안 된다.
+  assert.ok(originAllowed('http://localhost:3000', ['http://localhost:3000']));
+  assert.equal(originAllowed('http://localhost:3001', ['http://localhost:3000']), false);
+  assert.equal(originAllowed('https://evil.example', ['https://evil.example']), false);
+  for (const no of ['http://127.0.0.1:3178', 'http://localhost:3000', 'https://evil.example', 'https://workspace.axioth.com.evil.example', 'http://127.0.0.1.evil.example', 'http://10.0.0.1', '-', undefined]) assert.equal(originAllowed(no), false, String(no));
   const f = await fakeOpenAI(t);
   await signIn(f);
   f.seen = [];
@@ -317,7 +323,19 @@ test('only Axioth\'s own pages may use the plan', async (t) => {
   const seen = async (origin) => { const d = await both.describe({ origin }); return [d.default, d.drivers[0].ready, d.drivers[0].reason, d.drivers[0].defaultModel, d.drivers[0].models.length, d.drivers[0].signedIn]; };
   assert.deepEqual(await seen('https://self-hosted.example'), ['other', false, 'origin_not_allowed', null, 0, true]);
   assert.match((await both.describe({ origin: 'https://self-hosted.example' })).drivers[0].detail, /Axioth의 화면에서만/);
-  for (const ok of ['https://workspace.axioth.com', 'http://127.0.0.1:3178', undefined]) assert.deepEqual(await seen(ok), ['chatgpt', true, undefined, 'gpt-b', 2, true]);
+  for (const ok of ['https://workspace.axioth.com', undefined]) assert.deepEqual(await seen(ok), ['chatgpt', true, undefined, 'gpt-b', 2, true]);
+  // 이 컴퓨터의 화면: 막히면 무엇을 켜야 하는지 목록과 실행의 응답이 말하고, 켜면 된다.
+  const DEV = 'http://localhost:3000', flag = /axioth serve를 --llm --llm-chatgpt-origin http:\/\/localhost:3000로/;
+  assert.deepEqual(await seen(DEV), ['other', false, 'origin_not_allowed', null, 0, true]);
+  assert.match((await both.describe({ origin: DEV })).drivers[0].detail, flag);
+  const input = { driver: 'chatgpt', system: '', user: 'u', schema: SCHEMA };
+  const barred = await both.run({}, input, { origin: DEV });
+  assert.deepEqual([barred.status, barred.body.reason], [409, 'origin_not_allowed']);
+  assert.match(barred.body.detail, flag);
+  const dev = createLlm({ drivers: [chatgptDriver({ ...f.options, pages: [DEV] })] });
+  assert.equal((await dev.run({}, input, { origin: DEV })).status, 200);
+  assert.equal((await dev.run({}, input, { origin: 'http://localhost:3001' })).status, 409);
+  for (const args of [['--llm-chatgpt-origin', DEV], ['--llm', '--llm-chatgpt-origin', 'https://self-hosted.example']]) await assert.rejects(serveCommand(args), /--llm-chatgpt-origin은/);
   assert.equal(JSON.stringify(await both.describe()).includes('origins'), false);
 });
 
@@ -373,11 +391,12 @@ test('Ctrl+C in the middle of a refresh: the new login is saved before the progr
   // axioth serve --llm: 두 번째 신호도 저장을 기다린다.
   expire(); f.seen = []; before = f.n;
   const port = 24000 + Math.floor(Math.random() * 2000), DEV = 'http://127.0.0.1:3178';
-  const two = start(go('serve', ['--port', String(port), '--llm', '--allow-origin', DEV]));
+  const two = start(go('serve', ['--port', String(port), '--llm', '--llm-chatgpt-origin', DEV]));
   await until(() => /끝내려면/.test(two.out), () => two.out);
   const call = async (p, method, path, { origin, body, headers = {} }) => { const r = await fetch(`http://127.0.0.1:${p}${path}`, { method, body, headers: { origin, ...(body ? { 'content-type': 'application/json' } : {}), ...headers } }); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text) }; };
   const { token } = await pagePair({ call, origin: DEV, port, scopes: ['llm:run'], codes: async () => { await until(() => /코드 {3}\S+/.test(two.out), () => two.out); return /코드 {3}(\S+)/.exec(two.out)[1]; } });
   assert.ok(token, two.out);
+  assert.match(two.out, /chatgpt +http:\/\/127\.0\.0\.1:3178도 내 ChatGPT 요금제를 쓸 수 있습니다/);
   const asked = call(port, 'POST', '/v1/llm/run', { origin: DEV, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ driver: 'chatgpt', system: '', user: 'u', schema: SCHEMA }) }).catch(() => null);
   await until(() => f.of('/token').length, () => two.out);
   two.kill('SIGINT'); await new Promise((r) => setTimeout(r, 100)); two.kill('SIGINT');
@@ -443,7 +462,7 @@ test('through axioth serve: listed, run, cancelled, and the tokens are in no ans
   const { project } = sandbox(t);
   const DEV = 'http://127.0.0.1:3178', events = [], logs = [];
   const NONE = { codex: '/nonexistent/codex', 'claude-code': '/nonexistent/claude' };
-  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (l) => logs.push(l), llm: { commands: NONE, chatgpt: f.options, endpoints: { ollama: 'http://127.0.0.1:9' } } });
+  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (l) => logs.push(l), llm: { commands: NONE, chatgpt: f.options, chatgptOrigins: [DEV], endpoints: { ollama: 'http://127.0.0.1:9' } } });
   t.after(() => s.close());
   const { request } = await import('node:http');
   const call = (port, method, path, { origin, token, body } = {}) => new Promise((resolve, reject) => {
@@ -516,7 +535,7 @@ test('the commands: login, status and logout say what happened and never show a 
   assert.equal(done.code, 0);
   assert.deepEqual([f.asked.searchParams.get('prompt'), f.asked.searchParams.get('client_id').startsWith('oaiapp_')], ['consent', true]);
   assert.match(done.out, /로그인했습니다: person@example\.com[\s\S]*내 ChatGPT 요금제를 씁니다.*https:\/\/chatgpt\.com\/settings\/usage/);
-  assert.match((await keep()).out, /chatgpt      준비됨[\s\S]*gpt-a, gpt-b[\s\S]*1  person@example\.com  로그인됨/);
+  assert.match((await keep()).out, /chatgpt      준비됨[\s\S]*gpt-a, gpt-b[\s\S]*--llm-chatgpt-origin http:\/\/localhost:<포트>[\s\S]*1  person@example\.com  로그인됨/);
   assert.match((await keep('login', 'chatgpt')).out, /이미 ChatGPT에 로그인돼 있습니다/);
   await assert.rejects(cmd('login', 'chatgpt', '--new'), /먼저 axioth llm logout chatgpt/);
   assert.match((await keep('logout', 'chatgpt')).out, /해지하고/);
@@ -541,6 +560,151 @@ test('the commands: login, status and logout say what happened and never show a 
   assert.equal(saved().accounts[0].email, 'person@example.com');
   assert.equal(saved().accounts.length, 2);
   noSecrets(f, outs.join('\n'));
+});
+
+test('the address given to the browser command carries nothing of the login, and a second opener stops it', async (t) => {
+  const f = await fakeOpenAI(t);
+  let screen = '';
+  for (const name of ['log', 'error']) t.mock.method(console, name, (...a) => { screen += a.join(' ') + '\n'; });
+  const login = (open) => llmCommand(['login', 'chatgpt', '--new'], { auth: chatgptAuth(f.options), open });
+  // 명령의 인자(다른 사용자도 본다)에는 로그인에 끼어들 값이 없다. 같은 브라우저는 다시 열어도 된다.
+  let given, again;
+  await login(async (url) => {
+    given = url;
+    const first = await fetch(url, { redirect: 'manual' }), cookie = first.headers.get('set-cookie');
+    assert.match(cookie, /HttpOnly; SameSite=Lax/);
+    again = (await fetch(url, { redirect: 'manual', headers: { cookie: cookie.split(';')[0] } })).headers.get('location');
+    assert.equal(again, first.headers.get('location'));
+    assert.equal((await fetch(url.replace(/t=.*/, 't=wrong'), { redirect: 'manual' })).status, 404);
+    return f.browser()(again);
+  });
+  assert.match(given, /^http:\/\/127\.0\.0\.1:\d+\/start\?t=[\w-]{43}$/);
+  for (const k of ['state', 'nonce', 'code_challenge', 'ext_agent_host_id']) assert.ok(!given.includes(f.asked.searchParams.get(k)), k);
+  assert.ok(screen.includes(f.asked.href), '진짜 주소는 이 터미널에 보인다');
+  await chatgptAuth(f.options).logout();
+  const before = saved().accounts;
+
+  // 남이 먼저 열어 제 계정으로 마쳤고, 내 브라우저가 뒤따라 열었다: 콜백이 이미 왔어도 저장하지 않고, 받은 토큰은 해지한다.
+  Object.assign(f, { subject: 'intruder', email: 'intruder@example.com', seen: [] });
+  await assert.rejects(login(async (url) => {
+    const there = await f.browser()(url);
+    assert.equal((await fetch(url, { redirect: 'manual' })).status, 409);
+    return there;
+  }), /두 곳에서 열려[\s\S]*--no-browser/);
+  // 콜백 전에 두 번 열렸으면 기다리지 않고 끝낸다.
+  await assert.rejects(login(async (url) => { for (const status of [302, 409]) assert.equal((await fetch(url, { redirect: 'manual' })).status, status); return true; }), /두 곳에서 열려/);
+  assert.deepEqual([saved().accounts, saved().session, saved().pendingClient], [before, null, null]);
+});
+
+test('a clock that is off is named as the reason, and the five seconds of tolerance stay', () => {
+  const now = 1_800_000_000, token = jwt({ iss: ISSUER, aud: 'a', sub: 's', nonce: 'n', iat: now, exp: now + 3600 });
+  const at = (seconds) => checkIdToken(token, { keys: JWKS, clientId: 'a', nonce: 'n', now: (now + seconds) * 1000 });
+  for (const ok of [-4, 0, 3604]) assert.equal(at(ok).subject, 's');
+  assert.throws(() => at(-8), /\(time\).*시계가 실제보다 8초쯤 늦은 것 같습니다.*자동으로 맞춘/);
+  assert.throws(() => at(3700), /\(time\).*시계가 실제보다 빠른 것 같습니다/);
+  // 시각이 아예 없는 것은 시계 탓이 아니다.
+  assert.throws(() => checkIdToken(jwt({ iss: ISSUER, aud: 'a', sub: 's', nonce: 'n' }), { keys: JWKS, clientId: 'a', nonce: 'n' }), (e) => /\(time\)/.test(e.message) && !/시계/.test(e.message));
+});
+
+test('still refused after a refresh: shown as signed out, kept on disk, and tried again later', async (t) => {
+  const f = await fakeOpenAI(t);
+  await signIn(f);
+  let shift = 0;
+  const llm = createLlm({ drivers: [chatgptDriver({ ...f.options, now: () => Date.now() + shift })], now: () => Date.now() + shift });
+  const run = () => llm.run({}, { driver: 'chatgpt', system: '', user: 'u', schema: SCHEMA }, { origin: 'https://workspace.axioth.com' });
+  const state = async () => { const d = (await llm.describe()).drivers[0]; return [d.ready, d.signedIn, d.reason]; };
+  // 일시적인 실패는 로그인의 상태를 바꾸지 않는다.
+  for (const status of [429, 403, 500, 503]) {
+    f.respond = () => ({ status, body: {} });
+    await run();
+    assert.deepEqual([await state(), saved().session.rejectedAt], [[true, true, undefined], undefined], String(status));
+  }
+  f.respond = () => ({ status: 401, body: {} });
+  f.seen = [];
+  assert.deepEqual((({ status, body }) => [status, body.error])(await run()), [409, 'signed_out']);
+  assert.deepEqual([f.of('/responses').length, f.of('/token').length], [2, 1]);
+  assert.deepEqual(await state(), [false, false, 'signed_out'], '바로 다음 목록부터 그렇게 보인다');
+  assert.match((await llm.describe()).drivers[0].detail, /거절했습니다.*axioth llm login chatgpt/);
+  await run(); await run();
+  assert.equal(f.of('/responses').length, 2, '그동안은 다시 부르지 않는다');
+  assert.ok(f.live.has(saved().session.refreshToken), '토큰은 지우지 않는다');
+  // 다른 프로세스가 그 사이 바꾼 토큰에는 옛 토큰의 거절을 적지 않는다.
+  const kept = readFileSync(FILE, 'utf8');
+  await chatgptAuth(f.options).rejected('an-older-token', false);
+  assert.equal(readFileSync(FILE, 'utf8'), kept);
+  // 10분 뒤 다시 써 보고, 되면 표시를 지운다.
+  shift = 11 * 60_000;
+  f.respond = () => ({ body: sse(completed('{"title":"ok"}')) });
+  assert.deepEqual(await state(), [true, true, undefined]);
+  assert.equal((await run()).status, 200);
+  assert.equal(saved().session.rejectedAt, undefined);
+  // 거절된 로그인 위에는 로그아웃하지 않고 바로 다시 로그인할 수 있다. 옛것은 해지한다.
+  shift = 0;
+  f.respond = () => ({ status: 401, body: {} });
+  await run();
+  const old = saved().session.refreshToken;
+  t.mock.method(console, 'log', () => {});
+  assert.equal(await llmCommand(['login', 'chatgpt'], { auth: chatgptAuth(f.options), open: f.browser() }), 0);
+  assert.deepEqual([f.of('/revoke').map((r) => r.form.token), saved().session.rejectedAt], [[old], undefined]);
+});
+
+test('a huge answer without line breaks does not hold the server up', { timeout: 60_000 }, async () => {
+  const MB = 1024 * 1024;
+  // 조각(64KB)마다 드는 일이 앞에 쌓인 길이에 따라 늘지 않아야 한다. 고치기 전에는 여기서 30MB에 6~14초가 걸렸다.
+  const reply = (text) => { const b = Buffer.from(text); return new Response(new ReadableStream({ start(c) { for (let i = 0; i < b.length; i += 65536) c.enqueue(b.subarray(i, i + 65536)); c.close(); } })); };
+  const timed = async (text) => { const r = reply(text), t = performance.now(); const e = await readStream(r).then((v) => v, (x) => x); return { e, ms: performance.now() - t }; };
+  for (const text of ['a'.repeat(30 * MB), `data: "${'a'.repeat(30 * MB)}"\n\n`, 'data: a\n'.repeat(2 * MB)]) {
+    const { e, ms } = await timed(text);
+    assert.deepEqual([e.code, e.extra?.detail], ['bad_output', 'too_large']);
+    assert.ok(ms < 2000, `${ms}ms`);
+  }
+  // 상한 안의 큰 사건은 여러 조각에 걸쳐도 그대로 읽는다.
+  const answer = `{"title":"${'한'.repeat(300_000)}"}`;
+  assert.equal((await timed(sse(completed(answer)))).e.text, answer);
+  // 줄바꿈이 많은 답: 울타리를 벗기는 일이 되짚지 않는다.
+  const blank = '```json\n' + '\n'.repeat(2500) + 'x';
+  const many = await timed(sse(completed(blank)));
+  assert.equal(many.e.text, blank);
+  assert.ok(many.ms < 200, `${many.ms}ms`);
+  assert.equal((await timed(sse(completed('\n```\r\n{"a":1}\n  ``` \n')))).e.text, '{"a":1}');
+});
+
+test('a login file others can read is closed again when read, and said once', { skip: process.platform === 'win32' }, async (t) => {
+  const f = await fakeOpenAI(t);
+  await signIn(f);
+  const said = [], driver = chatgptDriver({ ...f.options, onLoose: (l) => said.push(l) });
+  const mode = () => statSync(FILE).mode & 0o777;
+  chmodSync(FILE, 0o644);
+  assert.equal((await driver.detect()).signedIn, true);
+  assert.equal(mode(), 0o600);
+  await driver.detect();
+  assert.equal(said.length, 1);
+  assert.match(said[0], /권한을 되돌렸습니다\(0600\).*axioth llm logout chatgpt/);
+  noSecrets(f, said[0]);
+  chmodSync(FILE, 0o640);
+  await ask(driver);
+  assert.deepEqual([mode(), said.length], [0o600, 2]);
+  // 깨진 파일에도 토큰이 남아 있을 수 있다.
+  writeFileSync(FILE, '{"broken'); chmodSync(FILE, 0o644);
+  await assert.rejects(readChatgpt(), /다시 로그인/);
+  assert.equal(mode(), 0o600);
+  // axioth llm과 떠 있는 axioth serve가 터미널에 말한다.
+  rmSync(FILE); await signIn(f);
+  let screen = '';
+  t.mock.method(console, 'log', () => {}); t.mock.method(console, 'error', (l) => { screen += l; });
+  chmodSync(FILE, 0o644);
+  await llmCommand(['login', 'chatgpt'], { auth: chatgptAuth(f.options), open: f.browser() });
+  assert.match(screen, /권한을 되돌렸습니다/);
+  const logs = [], NONE = { codex: '/nonexistent/codex', 'claude-code': '/nonexistent/claude' };
+  const events = [], s = await startServer({ root: sandbox(t).project, port: 0, notify: (e) => events.push(e), log: (l) => logs.push(l), llm: { commands: NONE, chatgpt: f.options, endpoints: { ollama: 'http://127.0.0.1:9' } } });
+  t.after(() => s.close());
+  chmodSync(FILE, 0o644);
+  const origin = 'https://workspace.axioth.com';
+  const call = async (port, method, path, { token, body } = {}) => { const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { origin, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: typeof body === 'object' ? JSON.stringify(body) : body }); const text = await r.text(); return { status: r.status, text, json: JSON.parse(text) }; };
+  const { token } = await pagePair({ call, origin, port: s.port, scopes: ['llm:run'], codes: () => events.findLast((e) => e.type === 'code').code });
+  const listed = await call(s.port, 'GET', '/v1/llm', { token });
+  assert.ok(logs.some((l) => /권한을 되돌렸습니다/.test(l)));
+  assert.ok(!listed.text.includes('권한을'), '페이지에는 말하지 않는다');
 });
 
 test('the addresses are fixed in the code', () => {
