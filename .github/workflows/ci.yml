@@ -77,7 +77,7 @@ jobs:
       - name: 테스트 (디스크 저장소로 다시)
         env:
           AXIOTH_TEST_STORE: native
-        run: cd packages/axioth/test && node --test cq-run.test.mjs graph-host.test.mjs inference.test.mjs mcp.test.mjs publish.test.mjs serve.test.mjs
+        run: cd packages/axioth/test && node --test cq-run.test.mjs graph-host.test.mjs inference.test.mjs mcp.test.mjs outward.test.mjs publish.test.mjs serve.test.mjs
       - name: 테스트 (스크립트)
         run: pnpm run test:scripts
 

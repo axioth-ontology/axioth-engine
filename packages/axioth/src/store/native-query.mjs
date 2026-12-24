@@ -41,19 +41,24 @@ function resolveIri(ref, base) {
   return `${baseScheme}:${authority === undefined ? '' : '//' + authority}${path}${query === undefined ? '' : '?' + query}${fragment === undefined ? '' : '#' + fragment}`;
 }
 
+/** `?p<100&&?p>1`의 `<100&&?p>`처럼, 빈칸 없이 적은 비교가 IRI로 읽힌 것으로 보이는 글. 표준의 낱말 규칙으로는 IRI가 맞다. */
+const COMPARISON = /&&|^=?[?$][\p{L}_]|^=?[-+.]?\d/u;
+const SPACE = '비교하려던 것이면 `<` 뒤에 빈칸을 넣으세요(`<=`이면 `<=` 뒤에)';
+
 /**
  * 글을 읽어 나무로. 읽는 쪽이 낱말을 끊은 뒤, 나무로 만들며 잘못 다루는 낱말을 여기서 먼저 바로잡는다.
  * 변수의 쓰임새(묶지 않은 변수 등)는 엔진이 본다. 여기서는 글의 짜임만 읽는다.
  */
 function read(sparql) {
   const parser = /** @type {any} */ (new sparqljs.Parser(/** @type {any} */ ({ skipValidation: true })));
-  let base = '', before = '', depth = 0, /** @type {Set<string> | null} */ row = null;
+  let base = '', before = '', depth = 0, /** @type {Set<string> | null} */ row = null, joined = false;
   const words = Object.create(parser.lexer);
   words.lex = function () {
     let token;
     do token = this.next(); while (!token);
     const name = parser.terminals_[token] ?? token, text = this.yytext;
     if (name === 'IRIREF') {
+      joined ||= before !== 'BASE' && COMPARISON.test(text.slice(1, -1));
       const iri = resolveIri(text.slice(1, -1), base);
       if (!safeIri(iri)) throw new Unreadable(`IRI로 쓸 수 없는 글입니다: ${iri.slice(0, 100)}`);
       if (before === 'BASE') base = iri;
@@ -73,9 +78,10 @@ function read(sparql) {
   };
   parser.lexer = words;
   try { return parser.parse(sparql); } catch (e) {
-    if (e instanceof Unreadable || /^괄호가/.test(e.message)) throw e;
+    if (/^괄호가/.test(e.message)) throw e;
     const line = /line (\d+)/.exec(e.message)?.[1];
-    throw new Unreadable(line ? `${line}번째 줄 근처` : String(e.message).split('\n')[0]);
+    const why = e instanceof Unreadable ? e.message : line ? `${line}번째 줄 근처` : String(e.message).split('\n')[0];
+    throw new Unreadable(joined ? `${why}. ${SPACE}` : why);
   }
 }
 

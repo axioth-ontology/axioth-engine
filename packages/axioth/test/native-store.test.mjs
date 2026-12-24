@@ -361,3 +361,24 @@ native('a damaged index is replaced by axioth infer, from the files', {}, async 
   assert.equal(again.code, 0, again.stderr);
   assert.equal(JSON.parse((await ask()).stdout).boolean, true);
 });
+
+native('the two forms the README names as answered differently still are, and the space that was missing is asked for', {}, async (t) => {
+  const { project } = sandbox(t);
+  const data = ':z :knows :a . :a :near 12 ; :far 12 . :b :far 7 . :c :v 5 . :d :v "x" .';
+  const ask = async (kind, q) => {
+    const load = await makeLoad(project, { data, store: kind });
+    const store = await openStore(kind);
+    try { await store.put(load.id, load.files); return await store.query(load.id, 'PREFIX : <http://e/> ' + q); } finally { await store.close(); }
+  };
+  const both = async (q) => [await ask('wasm', q), await ask('native', q)].map((r) => r.rows);
+  // !:near 뒤의 +를 내장은 경로의 반복으로 읽는다.
+  const [path, number] = await both('SELECT ?a { ?a !:near +12 }');
+  assert.notDeepEqual(path, number);
+  const [blank, count] = await both('SELECT (COUNT(IF(?p > 1, ?p, -5)) AS ?n) { ?s :v ?p }');
+  assert.equal(blank[0]?.n, undefined);
+  assert.equal(count[0].n.value, '1');
+  // 고치는 법이 든 오류. 내장은 답한다.
+  const joined = 'SELECT ?p { ?s :far ?p FILTER(?p<100&&?p>1) }';
+  assert.equal((await ask('wasm', joined)).rows.length, 2);
+  await assert.rejects(ask('native', joined), /`<` 뒤에 빈칸을 넣으세요/);
+});
