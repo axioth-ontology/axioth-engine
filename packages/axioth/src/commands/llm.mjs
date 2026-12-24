@@ -12,7 +12,8 @@ const PROVIDER_NAMES = Object.keys(PROVIDERS).join(', ');
 
 export const HELP = `axioth llm <명령> [옵션]
 
-  axioth llm                          쓸 수 있는 AI와 그 상태(준비됨, 키 없음, 떠 있지 않음)
+  axioth llm                          쓸 수 있는 AI와 그 상태(준비됨, 없음, 로그인 안 됨, 키 없음)
+                                      이 컴퓨터에 깔린 Codex와 Claude Code는 로그인해 두었으면 바로 준비된 것으로 나온다
   axioth llm key set <제공자>         API 키를 이 컴퓨터에 넣는다. 제공자: ${PROVIDER_NAMES}
       --model <모델>                  이 키로 쓸 모델. 여러 번 쓸 수 있다. 페이지는 여기 적은 모델만 고를 수 있다
                                       키는 묻는 말에 답하거나 표준 입력으로 준다(명령줄에 적지 않는다: 기록에 남는다)
@@ -36,6 +37,7 @@ async function status(drivers) {
     console.log(`${d.id.padEnd(12)} ${stateText(d).padEnd(8)} ${d.label}${d.id === info.default ? '  ← 먼저 씀' : ''}`);
     if (d.models.length) console.log(`${' '.repeat(22)}모델: ${d.models.slice(0, 12).join(', ')}${d.models.length > 12 ? ` 외 ${d.models.length - 12}개` : ''}${d.defaultModel ? ` (기본 ${d.defaultModel})` : ''}`);
     if (d.detail && !d.ready) console.log(`${' '.repeat(22)}${d.detail}`);
+    if (d.notice && (d.ready || d.kind !== 'cli')) console.log(`${' '.repeat(22)}${d.notice}`);
   }
   console.log(`\n설정 파일  ${llmFile()}`);
   return 0;

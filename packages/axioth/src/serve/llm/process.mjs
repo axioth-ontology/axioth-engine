@@ -18,9 +18,9 @@ export const MAX_OUTPUT = 4 * 1024 * 1024;
 export const KILL_AFTER_MS = 2000;
 
 /**
- * @param {{ file: string, args: string[], input?: string, signal?: AbortSignal, env?: Record<string, string>, maxOutput?: number,
+ * @param {{ file: string, args: string[] | ((dir: string) => string[]), input?: string, signal?: AbortSignal, env?: Record<string, string>, maxOutput?: number,
  *   prepare?: (dir: string) => Promise<void> | void, onSpawn?: (child: import('node:child_process').ChildProcess, dir: string) => void }} options
- *   file: 실행 파일의 이름(PATH에서 찾는다)이나 경로. args: 고정한 인자. 임시 폴더의 경로가 필요한 인자는 prepare에서 받은 dir로 만든다.
+ *   file: 실행 파일의 이름(PATH에서 찾는다)이나 경로. args: 고정한 인자. 임시 폴더의 경로가 들어가는 인자가 있으면 함수로 준다(그 폴더의 경로를 받는다).
  *   input: 표준 입력으로 넘길 글. prepare: 실행 전에 임시 폴더에 파일을 둘 때(스키마 파일 등).
  * @returns {Promise<{ code: number | null, signal: string | null, stdout: string, stderr: string }>}
  *   프로그램이 없으면 LlmError('not_installed'), 취소되면 signal.reason을 던진다. 어느 경우든 프로세스가 끝나고 임시 폴더가 지워진 뒤에 돌아온다.
@@ -35,7 +35,7 @@ export async function runCommand({ file, args, input = '', signal, env = {}, max
     return await new Promise((resolve, reject) => {
       // 제 프로세스 묶음의 머리로 띄운다: 끝낼 때 그것이 띄운 것들까지 함께 끝낸다(Windows에는 없는 개념이라 그 프로세스만 끝낸다).
       const group = process.platform !== 'win32';
-      const child = spawn(file, args, { cwd: dir, env: { ...passed, ...env }, shell: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: group });
+      const child = spawn(file, typeof args === 'function' ? args(dir) : args, { cwd: dir, env: { ...passed, ...env }, shell: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: group });
       let out = [], err = [], size = 0, failure = null, timer = null, spawned = false;
       const kill = (sig) => { try { if (group && child.pid) process.kill(-child.pid, sig); else child.kill(sig); } catch { /* 이미 끝났다 */ } };
       const stop = (why) => {

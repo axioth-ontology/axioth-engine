@@ -9,7 +9,7 @@ Axioth의 명령줄 도구다. 여덟 가지 일을 한다.
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
-| `axioth serve --llm`, `axioth llm` | 켰을 때만: 짝지은 페이지가 보낸 글 하나를 **내 AI**(내가 넣은 API 키, 로컬 모델)로 실행해 JSON 하나를 돌려준다. 기본은 꺼져 있다 | 내가 고른 AI의 제공자에게만, 내 자격으로 간다. Axioth의 서버로 가는 것은 없다 |
+| `axioth serve --llm`, `axioth llm` | 켰을 때만: 짝지은 페이지가 보낸 글 하나를 **내 AI**(이 컴퓨터에 깔고 로그인해 둔 Codex·Claude Code, 내가 넣은 API 키, 로컬 모델)로 실행해 JSON 하나를 돌려준다. 기본은 꺼져 있다 | 내가 고른 AI의 제공자에게만, 내 자격으로 간다. Axioth의 서버로 가는 것은 없다 |
 | `axioth cq run` | 프로젝트의 역량 질문을 지금 쓰는 적재본에 실행해 판정하고 판정 보고서를 쓴다 | 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
@@ -365,11 +365,25 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 
 | 드라이버 | 부르는 것 | 준비 |
 | --- | --- | --- |
+| `codex` | 이 컴퓨터에 깔린 Codex(`codex exec`). 내가 로그인한 계정(ChatGPT 요금제)으로 돈다 | Codex를 깔고 `codex login`. 감지: `codex --version`, `codex login status` |
+| `claude-code` | 이 컴퓨터에 깔린 Claude Code(`claude -p`). 내가 로그인한 계정(Claude 요금제)으로 돈다 | Claude Code를 깔고 `claude`로 로그인. 감지: `claude --version`, `claude auth status`. 모델은 `sonnet`(기본), `haiku`, `opus` |
 | `anthropic`, `openai`, `gemini`, `openrouter` | 그 제공자의 API. 주소는 코드에 고정돼 있다 | `axioth llm key set <제공자> --model <모델>`. 키는 설정 폴더의 `llm.json`(나만 읽는 파일, 0600)에만 둔다. 환경 변수의 키는 쓰지 않는다 |
 | `ollama` | 이 컴퓨터의 Ollama(`OLLAMA_HOST`, 없으면 `127.0.0.1:11434`) | `ollama serve`가 떠 있고 내려받은 모델이 있으면 된다. 작은 모델은 답의 질이 낮을 수 있다 |
 | `echo` | 아무것도 부르지 않는다. 스키마에 맞는 값 하나를 언제나 같게 돌려준다 | `--llm-echo`를 줬을 때만 목록에 나온다. 연결과 화면을 시험할 때 쓴다 |
 
-새 플랫폼은 드라이버 파일 하나(`drivers/<이름>.mjs`: 감지 규칙 `detect`와 실행 `run`)와 등록부의 한 줄로 더한다. 꼴과 지킬 것은 `src/serve/llm/driver.mjs`에 있다. Codex(ChatGPT 요금제)와 Claude Code(구독)를 실행하는 드라이버는 아직 없다. 프로그램을 실행하는 드라이버가 쓸 단 하나의 길은 `process.mjs`다.
+새 플랫폼은 드라이버 파일 하나(`drivers/<이름>.mjs`: 감지 규칙 `detect`와 실행 `run`)와 등록부의 한 줄로 더한다. 꼴과 지킬 것은 `src/serve/llm/driver.mjs`에 있다. 프로그램을 실행하는 드라이버가 쓸 단 하나의 길은 `process.mjs`다.
+
+**이 컴퓨터의 도구를 실행하는 드라이버(`codex`, `claude-code`)**
+
+- 사용자가 깔고 **직접 로그인한** 프로그램을 그대로 실행한다. Axioth는 로그인 정보를 읽지 않고, 로그인 화면을 띄우지 않고, 그 프로그램을 고치지 않는다. 목록의 `notice`가 이것을 한 줄로 말한다(연결 화면에 쓴다).
+- 환경 변수의 API 키(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)는 그 프로그램에 넘기지 않는다. 사용자가 그 도구에 로그인한 자격으로만 돈다.
+- 인자는 코드에 적힌 그대로다. 페이지의 글은 표준 입력과 임시 폴더의 파일로만 간다. 예외 하나: Claude Code는 스키마를 파일로 받지 않아 `--json-schema`의 값 하나로 넘긴다(다시 쓴 JSON이라 `{`로 시작하고, 셸을 거치지 않는다. 100KB까지).
+- 손을 뗀다. Codex: `--sandbox read-only`, `--ignore-user-config`, `--ephemeral`. Claude Code: `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, `--restricted`(사용자·프로젝트 설정 파일을 읽지 않아 사용자의 훅이 돌지 않는다). 둘 다 새로 만든 빈 임시 폴더에서 돌고 끝나면 지운다.
+- Codex는 시스템 글을 따로 받지 않아 시스템 글과 사용자 글을 이어 넘긴다. 모델은 도구의 기본값을 쓴다(고를 수 없다).
+- 두 도구 모두 `maxTokens`를 받지 않는다(무시된다). 답이 길어지는 것은 `timeoutMs`가 막는다.
+- **도구가 붙이는 문맥만큼 입력 토큰을 더 쓴다**(실측): Codex는 60토큰쯤의 글에 약 14,000토큰, Claude Code는 약 1,200토큰. 응답의 `usage`에 그대로 나온다.
+- 한도에 걸렸을 때와 로그인이 풀렸을 때의 출력은 재지 못했다. 그 둘은 도구가 낸 글의 낱말로 어림해 `upstream_limit`, `signed_out`으로 가른다. 어림이 빗나가면 `upstream_error`가 된다.
+- Claude Code의 옛 판이 `--restricted`를 모르면 실행이 `upstream_error`로 끝난다. 2.1.357에서 확인했다.
 
 구독 로그인을 다른 프로그램에서 쓰는 것을 약관이 금지한 플랫폼은 프로그램을 실행하는 드라이버로 넣지 않고 API 키로만 지원한다. Gemini가 그렇다: 목록의 `notice`에 그 이유가 붙는다.
 
@@ -421,7 +435,7 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 
 - 페이지가 정할 수 있는 것은 드라이버 이름, 모델 이름, 글 둘, 스키마, 한도 안의 수 둘, 실행의 이름뿐이다. 본문에 모르는 이름이 하나라도 있으면 400이다. 실행 파일, 인자, 작업 폴더, 환경 변수, 부를 주소를 적을 자리가 없다.
 - 드라이버 이름은 목록에 있어야 하고, 모델 이름은 그 드라이버가 알려 준 목록에 있어야 하며 글자가 제한된다(영숫자로 시작, 영숫자와 `. _ : / @ -`, 128자까지).
-- 프로그램을 실행하는 드라이버(다음 단계)는 `process.mjs`만 쓴다: 셸 없이 고정한 인자로, 새로 만든 빈 임시 폴더에서, 고른 환경 변수만 넘겨 실행한다. 글은 표준 입력으로만 간다. 테스트가 시험용 드라이버로 이것을 지킨다.
+- 프로그램을 실행하는 드라이버는 `process.mjs`만 쓴다: 셸 없이 고정한 인자로, 새로 만든 빈 임시 폴더에서, 고른 환경 변수만 넘겨 실행한다. 테스트가 가짜 실행 파일(`codex`, `claude`라는 이름의 스크립트)로 인자와 입력을 받아 적어 이것을 지킨다.
 - API 키는 요청의 머리에만 실린다. 응답, 기록, 오류에 싣지 않는다. 제공자가 보낸 오류 글은 밖으로 내지 않고 HTTP 상태만 싣는다(키의 일부나 보낸 글이 되비칠 수 있다). 다른 주소로 옮겨 가라는 응답은 따르지 않는다.
 - 기록에는 실행마다 한 줄이 남는다: 시각, 출처, 드라이버, 모델, 결과, 걸린 시간. 글과 답은 남기지 않는다.
 
@@ -432,7 +446,7 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 - 제공자마다 구조화 출력이 받는 스키마가 다르다. Anthropic에는 길이·범위·개수 제약을 빼고 보내고 받은 답을 원래 스키마로 검사한다. OpenAI, Gemini, OpenRouter에는 그대로 `strict`로 보내므로, 그쪽이 받지 않는 스키마는 `upstream_error`(400)가 된다.
 - Gemini는 Google이 둔 OpenAI 꼴의 주소로 부른다. 그 주소가 출력 상한을 `max_tokens`라는 이름으로 받는지는 문서에서 확인하지 못했다.
 - 모델이 거절한 답(`refusal`)은 다른 모델로 다시 묻지 않고 `bad_output`으로 끝낸다.
-- 진짜 제공자와 진짜 Ollama를 상대로는 돌려 보지 않았다. 테스트는 가짜 HTTP 서버를 상대로 요청과 응답의 꼴을 본다.
+- 진짜 제공자와 진짜 Ollama를 상대로는 돌려 보지 않았다. 테스트는 가짜 HTTP 서버를 상대로 요청과 응답의 꼴을 본다. Codex 드라이버는 진짜 Codex로 한 번 돌려 보았고, Claude Code 드라이버는 같은 인자를 손으로 한 번 실행해 보았다(`experiments/byo-llm/README.md`).
 
 ### 브라우저에서 (실측, 2026-12-24)
 

@@ -29,7 +29,7 @@ export const HELP = `axioth serve [옵션]
   --query-timeout <초>   질의 하나의 시간 제한. 기본 10. 넘기면 그래프 일꾼을 끝내고 다시 띄운다
   --quiet                요청 기록을 내지 않는다
   --llm                  LLM 실행을 켠다. 켜지 않으면 /v1/llm 주소가 없다(404). 짝지은 페이지가 보낸 글 하나를 내 AI로 실행해 JSON 하나를 돌려준다
-                         내 AI: 이 컴퓨터에 넣어 둔 API 키(axioth llm key set), 로컬 모델(Ollama). 무엇이 준비됐는지는 axioth llm으로 본다
+                         내 AI: 이 컴퓨터에 깔고 로그인해 둔 Codex와 Claude Code, 넣어 둔 API 키(axioth llm key set), 로컬 모델(Ollama). 무엇이 준비됐는지는 axioth llm으로 본다
   --llm-hourly <수>      한 시간에 실행할 수 있는 횟수. 기본 ${LLM_LIMITS.perHour.default}, 최대 ${LLM_LIMITS.perHour.max}. 한 번에 하나만 실행한다
   --llm-echo             가짜 드라이버 echo를 더한다(AI를 부르지 않고 스키마에 맞는 고정 답을 준다. 연결을 시험할 때만)
 
@@ -50,9 +50,9 @@ const listen = (server, port) => new Promise((resolve, reject) => {
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
  * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function,
- *   llm?: false | { perHour?: number, echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, now?: () => number } }} options
+ *   llm?: false | { perHour?: number, echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, commands?: Record<string, string>, now?: () => number } }} options
  *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
- *   llm: LLM 실행. 주지 않으면 꺼져 있다. drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), now는 시험용이다.
+ *   llm: LLM 실행. 주지 않으면 꺼져 있다. drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), commands(드라이버가 실행할 파일), now는 시험용이다.
  * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, pending: () => number, close: () => Promise<void> }>}
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
@@ -98,7 +98,7 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   const db = typeof settings.db === 'string' && settings.db ? settings.db : null;
   // LLM 실행은 켰을 때만 만든다.
   const llm = llmOptions ? createLlm({
-    drivers: [...builtinDrivers({ echo: Boolean(llmOptions.echo), endpoints: llmOptions.endpoints }), ...(llmOptions.drivers ?? [])],
+    drivers: [...builtinDrivers({ echo: Boolean(llmOptions.echo), endpoints: llmOptions.endpoints, commands: llmOptions.commands }), ...(llmOptions.drivers ?? [])],
     perHour: llmOptions.perHour, preferred: async () => (await readLlmSettings()).default, log, ...(llmOptions.now ? { now: llmOptions.now } : {}),
   }) : null;
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
