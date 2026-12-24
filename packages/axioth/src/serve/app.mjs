@@ -1,8 +1,8 @@
 // axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
 // 이 컴퓨터의 브라우저가, 허락받은 출처의 페이지에서, 승인받은 범위만 읽는다. 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없다.
 //
-//   POST /v1/pair            짝짓기를 청한다 { challenge, scopes } → 202 { request, code }
-//   POST /v1/pair/token      승인됐으면 토큰을 받는다 { request, verifier } → 202 대기 | 200 { token, scopes, expiresAt } | 403 거절
+//   POST /v1/pair            짝짓기를 청한다 { scopes, client } → 202 { request, server, salt, kdf, … }. 코드는 터미널에만 뜬다
+//   POST /v1/pair/token      사람이 입력한 코드로 만든 증명을 낸다 { request, proof } → 200 { token, scopes, expiresAt, proof } | 403 코드가 틀림
 //   POST /v1/pair/revoke     토큰을 버린다
 //   GET  /v1/status          무엇이 떠 있는가. 토큰이 없으면 이름과 버전만
 //   GET  /v1/loads           적재본 목록                                  graph:read
@@ -12,6 +12,7 @@
 //   GET  /v1/db/schema       테이블, 열, 키, 주석                          db:schema
 //   POST /v1/db/sample       표본 행 { table, rows?, mask? }              db:sample
 import { LIMITS as DDL_LIMITS, SAMPLE, schemaDdl, schemaProblems } from '@axioth/core/db-schema';
+import { safeIri } from '@axioth/core/inference';
 import { checkQuery } from '@axioth/core/sparql-read';
 import { resolveConnection, scrub } from '../db/connections.mjs';
 import { readSample, readSchema } from '../db/schema.mjs';
@@ -24,13 +25,19 @@ import { hostAllowed } from './security.mjs';
 export const ROWS = { default: 1000, max: 10_000 };
 export const MAX_BODY = 256 * 1024;
 const FORMS = ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE'];
+/** 표본 응답의 크기 상한(바이트)과, 한 번에 열어 둘 수 있는 DB 세션의 수. */
+export const MAX_SAMPLE_BYTES = 2 * 1024 * 1024;
+export const DB_SESSIONS = 2;
+/** 기록에 남길 출처: 허용 목록에 없는 것은 바깥에서 온 글이므로, 인쇄할 수 있는 ASCII만 길이를 잘라 남긴다(터미널 제어 문자를 찍지 않는다). */
+export const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 100);
+// 용어는 질의 글에 들어간다: 자료형은 IRI여야 하고, 언어 표시는 정해진 꼴이어야 한다.
 const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.type) && typeof t.value === 'string' && t.value.length <= 10_000
-  && (t.datatype === undefined || typeof t.datatype === 'string') && (t['xml:lang'] === undefined || /^[A-Za-z0-9-]{1,40}$/.test(t['xml:lang']));
+  && (t.type !== 'uri' || safeIri(t.value)) && (t.datatype === undefined || (safeIri(t.datatype) && t.datatype.length <= 2_000)) && (t['xml:lang'] === undefined || /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(t['xml:lang']));
 
 /**
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
  *   dir: string, project: string, db: string | undefined, log?: (line: string) => void }} context
- *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름.
+ *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
 export function createApp({ port, version, gate, graph, dir, project, db, log = () => {} }) {
@@ -44,15 +51,24 @@ export function createApp({ port, version, gate, graph, dir, project, db, log = 
   }
 
   // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
+  // 여는 것은 프로젝트 설정(.axioth/project.json의 db)이 이름으로 가리킨 연결뿐이다. 이름이 없으면, 저장해 둔 연결이 하나뿐이어도
+  // 환경 변수에 주소가 있어도 열지 않는다: 페이지가 읽는 DB는 사용자가 이 프로젝트의 것이라고 적은 것이어야 하고, status가 말하는 것과 같아야 한다.
+  let dbSessions = 0;
   async function withDb(work) {
-    let conn;
-    try { conn = await resolveConnection(db); } catch { throw { status: 409, error: 'no_db', detail: 'axioth db add로 연결을 저장하고 프로젝트 설정의 db에 그 이름을 적으세요.' }; }
-    let session;
-    try { session = await openReadOnly(conn); } catch { throw { status: 502, error: 'db_unreachable' }; }
-    try { return await work(session); } catch (e) {
-      if (e?.status) throw e;
-      throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: scrub(String(e.message).split('\n')[0], conn.password) };
-    } finally { await session.close(); }
+    if (!db) throw { status: 409, error: 'no_db', detail: 'axioth db add로 연결을 저장하고 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
+    // 페이지가 사용자의 DB 연결 자리를 다 쓰지 못하게, 한 번에 여는 세션의 수를 묶는다.
+    if (dbSessions >= DB_SESSIONS) throw { status: 429, error: 'db_busy', detail: `DB 요청은 한 번에 ${DB_SESSIONS}개까지 받습니다. 앞의 요청이 끝난 뒤 다시 청하세요.` };
+    dbSessions++;
+    try {
+      let conn;
+      try { conn = await resolveConnection(db); } catch { throw { status: 409, error: 'no_db', detail: `프로젝트 설정의 db가 가리키는 연결을 찾지 못했습니다. axioth db list로 확인하세요.` }; }
+      let session;
+      try { session = await openReadOnly(conn); } catch { throw { status: 502, error: 'db_unreachable' }; }
+      try { return await work(session); } catch (e) {
+        if (e?.status) throw e;
+        throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: scrub(String(e.message).split('\n')[0], conn.password) };
+      } finally { await session.close(); }
+    } finally { dbSessions--; }
   }
 
   const routes = {
@@ -65,7 +81,8 @@ export function createApp({ port, version, gate, graph, dir, project, db, log = 
       if (!['all', 'asserted'].includes(scope)) throw { status: 400, error: 'scope' };
       const limit = input.limit ?? ROWS.default;
       if (!Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
-      // 읽는 질의만: 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)는 저장소에 가기 전에 거른다.
+      if (typeof input.query !== 'string') throw { status: 400, error: 'query', reason: 'empty' };
+      // 읽는 질의만: 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)는 저장소에 가기 전에 거른다. 저장소도 따로 막는다(GraphStore의 약속).
       const refused = checkQuery(input.query, { forms: FORMS, maxLength: 100_000 });
       if (refused) throw { status: 400, error: 'query', reason: refused };
       const { result, load } = await graph.ask('query', { sparql: input.query, scope, limit });
@@ -94,8 +111,13 @@ export function createApp({ port, version, gate, graph, dir, project, db, log = 
       if (!Array.isArray(mask) || mask.some((m) => typeof m !== 'string')) throw { status: 400, error: 'mask' };
       const s = await readSample(session, input.table, { rows, mask });
       let i;
+      const all = s.rows.map((r) => (i = 0, s.columns.map((c) => (c.hidden ? null : r[i++]))));
+      // 응답의 크기를 묶는다: 넘치면 들어가는 행까지만 싣고 잘렸다고 알린다.
+      const kept = [];
+      let bytes = 0;
+      for (const row of all) { bytes += Buffer.byteLength(JSON.stringify(row)) + 1; if (bytes > MAX_SAMPLE_BYTES) break; kept.push(row); }
       return { table: `${s.schema}.${s.name}`, asOf: s.asOf, columns: s.columns.map(({ name, type, hidden }) => ({ name, type, ...(hidden ? { hidden } : {}) })),
-        rows: s.rows.map((r) => (i = 0, s.columns.map((c) => (c.hidden ? null : r[i++])))) };
+        rows: kept, ...(kept.length < all.length ? { truncated: true, maxBytes: MAX_SAMPLE_BYTES } : {}) };
     }) },
   };
 
@@ -106,7 +128,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, log = 
     let status = 500;
     const done = (response) => { status = response.status; return response; };
     // 기록에는 주소의 경로까지만 남긴다. 질의 글, 토큰, 본문, 행 값은 남기지 않는다.
-    const finish = () => log(`${new Date().toISOString()} ${request.method} ${url.pathname} ${status} ${origin ?? '-'} ${Date.now() - started}ms`);
+    const finish = () => log(`${new Date().toISOString()} ${request.method} ${printable(url.pathname)} ${status} ${origin === null ? '-' : gate.originAllowed(origin) ? origin : printable(origin)} ${Date.now() - started}ms`);
     try {
       // 1. Host: 우리가 연 주소로 온 요청만.
       if (!hostAllowed(request.headers.get('host') ?? '', port)) return done(json(421, { error: 'host' }));
@@ -135,7 +157,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, log = 
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
           if (!known) return reply(403, { error: 'origin' });
           const input = await body(request);
-          const r = key === 'POST /v1/pair' ? gate.request(origin, input) : gate.redeem(origin, input);
+          const r = key === 'POST /v1/pair' ? await gate.request(origin, input) : gate.redeem(origin, input);
           return reply(r.status, r.body);
         }
         if (key === 'POST /v1/pair/revoke') return reply(gate.revoke(origin, request.headers.get('authorization')) ? 200 : 401, {});

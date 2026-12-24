@@ -6,6 +6,9 @@
 //   query(id, sparql, { graphs? })  그 적재본에 읽기 질의. 기본 데이터셋은 그 적재본의 모든 그래프의 합집합이고, graphs를 주면 그 그래프들만이다
 //                         → { form: 'SELECT', variables, rows } | { form: 'ASK', value } | { form: 'CONSTRUCT' | 'DESCRIBE', ntriples }
 //                         rows는 SPARQL JSON 결과의 bindings 꼴이다: { 변수: { type, value, datatype?, 'xml:lang'? } }
+//                         maxRows를 주면 SELECT의 결과를 그 수까지만 만들고(엔진이 일찍 멈춘다) 더 있었는지를 truncated로 알린다
+//                         저장소는 질의가 볼 데이터셋을 스스로 정한다: 질의의 FROM, FROM NAMED가 그것을 바꾸지 못하고, GRAPH로도 그 밖의 그래프를 읽지 못한다.
+//                         SERVICE는 실행하지 않는다(바깥으로 요청이 나가지 않는다). 새 엔진을 붙일 때 이 두 가지는 test/store-contract.test.mjs가 지킨다
 //   derive(id, plan)      컴파일된 추론 규칙(@axioth/core/inference)을 실행해 파생 사실을 파생 그래프에만 쓴다 → { derived, rounds, capped, seconds, perRule }
 //                         저장소를 바꾸는 길은 이것 하나다. 규칙은 우리가 모델에서 만든 것만 받고, 질의의 길로는 갱신이 들어오지 않는다
 //   dump(id, graph, write) 그래프 하나의 사실을 N-Quads 글로 넘긴다(파생 사실을 파일로 내려 쓸 때)

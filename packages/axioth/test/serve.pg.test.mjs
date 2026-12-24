@@ -1,16 +1,19 @@
-// axioth serve의 DB 주소를 진짜 PostgreSQL에 대고 확인한다: 범위마다 열리는 것, 표본의 한도와 가리기, 오류에 주소와 비밀번호가 없는 것.
+// axioth serve의 DB 주소를 진짜 PostgreSQL에 대고 확인한다: 범위마다 열리는 것, 표본의 한도와 가리기, 응답 크기와 동시 세션의 한도,
+// 프로젝트 설정이 가리킨 연결만 여는 것, 오류에 주소와 비밀번호가 없는 것.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseDdl } from '@axioth/core/ddl';
 import { startServer } from '../src/commands/serve.mjs';
-import { saveConnection } from '../src/db/connections.mjs';
+import { removeConnection, saveConnection } from '../src/db/connections.mjs';
+import { DB_SESSIONS, MAX_SAMPLE_BYTES } from '../src/serve/app.mjs';
 import { admin, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
+import { pagePair } from './helpers/pairing.mjs';
 
 mustNotSkip(test);
 
@@ -33,11 +36,13 @@ function call(method, path, { token, body, origin = APP } = {}) {
     req.end(text ?? undefined);
   });
 }
+const events = [];
+/** 페이지가 하는 짝짓기 그대로(helpers/pairing.mjs). 사람은 터미널에 뜬 코드를 읽어 적는다. */
 async function pair(scopes) {
-  const verifier = randomBytes(24).toString('hex');
-  const asked = await call('POST', '/v1/pair', { body: { challenge: createHash('sha256').update(verifier).digest('hex'), scopes } });
-  for (;;) { const r = await call('POST', '/v1/pair/token', { body: { request: asked.json.request, verifier } }); if (r.status !== 202) return r.json.token; await new Promise((x) => setTimeout(x, 20)); }
+  const r = await pagePair({ call: (method, path, body) => call(method, path, { body }), origin: APP, authority: `127.0.0.1:${server.port}`, scopes, minIterations: 1000, readCode: () => events.findLast((e) => e.type === 'code').code });
+  return r.token;
 }
+const start = () => startServer({ root: project, port: 0, iterations: 1000, notify: (e) => events.push(e), log: (line) => logs.push(line) });
 
 before(async () => {
   if (skip) return;
@@ -46,7 +51,10 @@ before(async () => {
     CREATE TABLE book (id integer PRIMARY KEY, title text NOT NULL, author_id integer REFERENCES author (id));
     COMMENT ON TABLE book IS 'A book';
     INSERT INTO author SELECT n, 'Author ' || n, 'a' || n || '@private.example' FROM generate_series(1, 30) AS n;
-    INSERT INTO book VALUES (1, 'One', 1), (2, 'Two', 2);`, db.name);
+    INSERT INTO book VALUES (1, 'One', 1), (2, 'Two', 2);
+    CREATE TABLE big (id integer PRIMARY KEY, body text);
+    INSERT INTO big SELECT n, repeat(chr(64 + n), 900000) FROM generate_series(1, 5) AS n;
+    CREATE VIEW slow AS SELECT 1 AS n FROM pg_sleep(1.5);`, db.name);
   mkdirSync(join(project, '.axioth'), { recursive: true });
   // 이 테스트는 서버를 같은 프로세스에서 띄운다: 설정 폴더와 자료 폴더를 임시 폴더로 돌린다.
   Object.assign(process.env, { AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_DATA_DIR: join(work, 'data') });
@@ -55,7 +63,7 @@ before(async () => {
   await saveConnection('library', { ...db.conn });
   await saveConnection('broken', { ...db.conn, password: 'wrong-' + randomBytes(6).toString('hex') });
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'library' }));
-  server = await startServer({ root: project, port: 0, approve: async () => true, log: (line) => logs.push(line) });
+  server = await start();
 });
 after(async () => {
   await server?.close();
@@ -68,8 +76,8 @@ test('db:schema opens the tables, keys and comments as JSON and as DDL the parse
   const schemaToken = await pair(['db:schema']), sampleToken = await pair(['db:sample']), graphToken = await pair(['graph:read']);
   const schema = await call('GET', '/v1/db/schema', { token: schemaToken });
   assert.equal(schema.status, 200);
-  assert.deepEqual(schema.json.schema.tables.map((t) => [t.name, t.columns.length, t.primaryKey, t.comment]), [['author', 3, ['id'], null], ['book', 3, ['id'], 'A book']]);
-  assert.deepEqual(parseDdl(schema.json.ddl).tables.map((t) => [t.name, t.fks]), [['author', []], ['book', [{ columns: ['author_id'], table: 'author', refColumns: ['id'] }]]]);
+  assert.deepEqual(schema.json.schema.tables.filter((t) => ['author', 'book'].includes(t.name)).map((t) => [t.name, t.columns.length, t.primaryKey, t.comment]), [['author', 3, ['id'], null], ['book', 3, ['id'], 'A book']]);
+  assert.deepEqual(parseDdl(schema.json.ddl).tables.filter((t) => ['author', 'book'].includes(t.name)).map((t) => [t.name, t.fks]), [['author', []], ['book', [{ columns: ['author_id'], table: 'author', refColumns: ['id'] }]]]);
   assert.deepEqual([schema.json.problems, schema.json.limits], [[], { chars: 100000, items: 1500 }]);
   // 구조에는 행의 값이 없고, 어디에 붙었는지도 없다.
   for (const hidden of ['private.example', 'Author 1', db.conn.password, `${admin.host}:${admin.port}`]) assert.ok(!schema.text.includes(hidden), hidden);
@@ -92,6 +100,21 @@ test('db:schema opens the tables, keys and comments as JSON and as DDL the parse
   }
   assert.equal((await sql("SELECT to_regclass('book')::text AS t", db.name)).rows[0].t, 'book');
 
+  // 응답의 크기 상한: 큰 셀이 든 표는 들어가는 행까지만 오고, 잘렸다고 알린다.
+  const big = await call('POST', '/v1/db/sample', { token: sampleToken, body: { table: 'big', rows: 5 } });
+  assert.deepEqual([big.status, big.json.rows.length, big.json.truncated, big.json.maxBytes], [200, 2, true, MAX_SAMPLE_BYTES]);
+  assert.ok(big.text.length < MAX_SAMPLE_BYTES + 4096);
+  assert.equal(five.json.truncated, undefined);
+  // DB 세션은 한 번에 정해진 수까지만 연다: 느린 요청을 여럿 보내면 넘치는 것은 429를 받고, DB에는 그 수만큼만 붙는다.
+  const burst = Array.from({ length: 8 }, () => call('POST', '/v1/db/sample', { token: sampleToken, body: { table: 'slow' } }));
+  await new Promise((r) => setTimeout(r, 600));
+  const open = Number((await sql("SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'axioth' AND datname = current_database()", db.name)).rows[0].n);
+  const answers = await Promise.all(burst);
+  assert.deepEqual(answers.map((r) => r.status).sort(), [200, 200, 429, 429, 429, 429, 429, 429]);
+  assert.equal(answers.find((r) => r.status === 429).json.error, 'db_busy');
+  assert.ok(open >= 1 && open <= DB_SESSIONS, `열린 세션 ${open}개`);
+  assert.equal((await call('POST', '/v1/db/sample', { token: sampleToken, body: { table: 'author' } })).status, 200);
+
   // 범위는 섞이지 않는다.
   assert.deepEqual((await call('POST', '/v1/db/sample', { token: schemaToken, body: { table: 'author' } })).json, { error: 'scope', needs: 'db:sample' });
   assert.deepEqual((await call('GET', '/v1/db/schema', { token: sampleToken })).json, { error: 'scope', needs: 'db:schema' });
@@ -108,7 +131,7 @@ test('when the database cannot be reached or none is set, the answer says so wit
   await server.close();
   // 틀린 비밀번호로 저장된 연결.
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'broken' }));
-  server = await startServer({ root: project, port: 0, approve: async () => true, log: (line) => logs.push(line) });
+  server = await start();
   const again = await pair(['db:schema', 'db:sample']);
   for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {
     const r = await call(method, path, { token: again, body });
@@ -119,9 +142,36 @@ test('when the database cannot be reached or none is set, the answer says so wit
   await server.close();
   // 설정에 적힌 이름의 연결이 없다.
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'missing' }));
-  server = await startServer({ root: project, port: 0, approve: async () => true, log: (line) => logs.push(line) });
+  server = await start();
   const third = await pair(['db:schema']);
   const none = await call('GET', '/v1/db/schema', { token: third });
   assert.deepEqual([none.status, none.json.error], [409, 'no_db']);
+  await server.close();
+
+  // 프로젝트 설정에 db가 없으면 DB를 열지 않는다. 저장해 둔 연결이 하나뿐이어도, 환경 변수에 주소가 있어도 그렇다.
+  // (검토에서는 설정이 없는데도 하나뿐인 저장 연결의 행이 읽혔다.) status가 말하는 것과 실제가 같다.
+  writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({}));
+  await removeConnection('broken');
+  process.env.AXIOTH_PG_URL = `postgres://${db.conn.user}:${encodeURIComponent(db.conn.password)}@${db.conn.host}:${db.conn.port}/${db.conn.database}`;
+  try {
+    server = await start();
+    assert.equal(server.db, null);
+    const unset = await pair(['db:schema', 'db:sample']);
+    assert.equal((await call('GET', '/v1/status', { token: unset })).json.db, null);
+    for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {
+      const r = await call(method, path, { token: unset, body });
+      assert.deepEqual([r.status, r.json.error, r.text.includes('Author 1')], [409, 'no_db', false], path);
+    }
+    await server.close();
+    // 설정에 이름을 적으면 그 연결을 열고, status도 그 이름을 말한다.
+    writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'library' }));
+    server = await start();
+    assert.equal(server.db, 'library');
+    const set = await pair(['db:schema']);
+    assert.equal((await call('GET', '/v1/status', { token: set })).json.db, 'library');
+    assert.equal((await call('GET', '/v1/db/schema?table=book', { token: set })).status, 200);
+  } finally {
+    delete process.env.AXIOTH_PG_URL;
+  }
   assert.ok(!logs.join('\n').includes('wrong-'));
 });

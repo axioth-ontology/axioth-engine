@@ -36,7 +36,8 @@ const LABEL = {
 
 const short = (iri) => iri.replace(/^.*[#/]/, '') || iri;
 // SPARQL에 그대로 넣을 수 있는 IRI만 규칙에 쓴다.
-const safe = (iri) => typeof iri === 'string' && /^[A-Za-z][A-Za-z0-9+.\-]*:[^\s<>"{}|\\^`]*$/.test(iri);
+/** 질의 글에 꺾쇠로 싸서 넣어도 되는 IRI인가. */
+export const safeIri = (iri) => typeof iri === 'string' && /^[A-Za-z][A-Za-z0-9+.\-]*:[^\s<>"{}|\\^`]*$/.test(iri);
 
 /**
  * 설정에서 쓸 규칙을 정한다.
@@ -66,7 +67,7 @@ export function inferenceSettings(config = {}, profileOption) {
 export async function readAxioms(files) {
   const axioms = [], warnings = [], seen = new Set();
   const add = (type, terms, text, file, find) => {
-    if (!terms.flat().every(safe)) return;
+    if (!terms.flat().every(safeIri)) return;
     const key = type + '|' + terms.flat().join('|');
     if (seen.has(key)) return;
     seen.add(key);
@@ -283,8 +284,13 @@ export async function ruleSetHash(rules) {
 const escapeLiteral = (s) => s.replace(/[\\"\n\r]/g, (c) => ({ '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r' })[c]);
 /** SPARQL JSON 꼴의 용어를 SPARQL 글로. 빈 노드는 질의에서 가리킬 수 없어 null. */
 export function termSparql(t) {
-  if (t.type === 'uri') return safe(t.value) ? `<${t.value}>` : null;
-  if (t.type === 'literal') return `"${escapeLiteral(t.value)}"${t['xml:lang'] ? '@' + t['xml:lang'] : t.datatype ? `^^<${t.datatype}>` : ''}`;
+  if (t.type === 'uri') return safeIri(t.value) ? `<${t.value}>` : null;
+  if (t.type === 'literal') {
+    // 언어 표시와 자료형도 바깥에서 온 글이다: 정해진 꼴이 아니면 용어로 쓰지 않는다(질의에 다른 글을 끼워 넣지 못하게).
+    if (t['xml:lang'] !== undefined && t['xml:lang'] !== null && !/^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(t['xml:lang'])) return null;
+    if (!t['xml:lang'] && t.datatype !== undefined && t.datatype !== null && !safeIri(t.datatype)) return null;
+    return `"${escapeLiteral(t.value)}"${t['xml:lang'] ? '@' + t['xml:lang'] : t.datatype ? `^^<${t.datatype}>` : ''}`;
+  }
   return null;
 }
 

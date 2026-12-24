@@ -19,8 +19,9 @@ let model = null;
 
 const ops = {
   async query({ sparql, scope, limit }) {
-    const r = await store.query(id, sparql, scoped(scope));
-    if (r.form === 'SELECT') return { form: r.form, variables: r.variables, rows: r.rows.slice(0, limit), truncated: r.rows.length > limit };
+    // 행 상한은 저장소가 결과를 만드는 동안에 건다(SELECT). 다 만든 뒤에 자르면 그동안 메모리가 든다.
+    const r = await store.query(id, sparql, { ...scoped(scope), maxRows: limit });
+    if (r.form === 'SELECT') return { form: r.form, variables: r.variables, rows: r.rows.slice(0, limit), truncated: r.truncated ?? r.rows.length > limit };
     if (r.form === 'ASK') return r;
     const lines = r.ntriples.split('\n').filter(Boolean);
     return { form: r.form, ntriples: lines.slice(0, limit).join('\n') + (lines.length ? '\n' : ''), truncated: lines.length > limit };
