@@ -8,6 +8,8 @@
 //     loads/<id>/model.nq          모델(온톨로지) 사실. 그래프 urn:axioth:model:<모델 해시>
 //     loads/<id>/derived.nq        추론으로 얻은 사실. 그래프 urn:axioth:load:<id>:derived
 //     loads/<id>/rules.json        그 파생을 만든 규칙들(설명에 쓴다)
+//     loads/<id>/native-<판>/      디스크 저장소로 만든 적재본에만: 위 파일들로 만든 색인(store/native.mjs)
+//     loads/.scratch-<프로세스>-…/  디스크 저장소가 잠깐 쓰는 색인. 그 프로세스가 죽었으면 다음에 치운다
 //     loads/.tmp-<id>/             만들고 있는 적재본. 다 만들어 확인한 뒤에야 loads/<id>로 이름이 바뀐다
 //
 // 자료 폴더는 프로젝트 폴더 밖이다($AXIOTH_DATA_DIR, 없으면 $XDG_DATA_HOME/axioth, 없으면 ~/.local/share/axioth):

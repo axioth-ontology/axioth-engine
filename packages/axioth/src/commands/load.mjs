@@ -15,7 +15,7 @@ import { projectRoot, modelFiles, readSettings, writeSettings } from '../project
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { writeOut } from '../out-file.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
-import { dataGraph, modelGraph, openStore } from '../store/graph-store.mjs';
+import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth load [매핑.ttl …] [옵션]
 
@@ -31,6 +31,7 @@ export const HELP = `axioth load [매핑.ttl …] [옵션]
   --inference <프로필> 적재한 뒤 돌릴 추론: none | rdfs | rdfs-plus. 기본은 프로젝트 설정의 inference.profile, 없으면 rdfs-plus
   --allow-partial      추론이 상한에 걸려 일부만 되어도 지금 쓰는 적재본으로 올린다
   --keep <수>          지금 쓰는 것 말고 남겨 둘 지난 적재본의 수. 기본 ${KEEP} (프로젝트 설정의 keep)
+  --store <저장소>     wasm(내장, 기본) | native(디스크 저장소. axioth store install로 설치한다). 없으면 axioth store use로 정한 것
   --timeout <초>       문장 하나의 시간 제한. 기본 ${TIMEOUTS.statement}
 
 모든 사실은 그 적재본의 그래프 하나(urn:axioth:load:<id>:data)에 넣는다. 매핑의 그래프 맵은 쓰지 않고 그렇다고 알린다.
@@ -47,7 +48,7 @@ function inProject(folder, file) {
 export default async function load(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     only: { type: 'string', multiple: true }, 'limit-rows': { type: 'string' }, base: { type: 'string' }, db: { type: 'string' }, save: { type: 'boolean' },
-    keep: { type: 'string' }, timeout: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    keep: { type: 'string' }, timeout: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const number = (name, min, max) => {
@@ -90,6 +91,9 @@ export default async function load(argv) {
   const conn = await resolveConnection(values.db ?? settings.db);
   if (values.save) console.error(`설정을 적었습니다: ${await writeSettings(root, { base: values.base, db: values.db ?? (conn.name ?? undefined) })}`);
   const dir = await storeDir(root);
+  // 저장소도 DB를 읽기 전에 연다: 디스크 저장소가 설치되어 있지 않으면 여기서 멈춘다.
+  const kind = await chooseStore(dir, values.store);
+  const store = await openStore(kind);
   const unlock = await lock(dir);
   let made = null, session = null, id = null;
   try {
@@ -129,17 +133,17 @@ export default async function load(argv) {
     if (modelPart.triples) await writeFile(made.model, modelPart.text);
 
     // 3. 확인: 만든 파일을 저장소에 넣어 보고, 들어간 수를 실행기가 낸 수와 견준다. 맞으면 같은 저장소에서 추론을 돌린다.
-    const store = await openStore();
     const model = modelPart.triples ? modelGraph(modelHash.slice(0, 16)) : null;
     let distinct, modelDistinct = 0, inferred;
     try {
-      await store.put(id, { data: made.data, ...(model ? { model: made.model } : {}) });
+      await store.put(id, { data: made.data, ...(model ? { model: made.model } : {}) }, { index: made.dir });
       distinct = await store.count(id, dataGraph(id));
       if (model) modelDistinct = await store.count(id, model);
       if (!(distinct > 0 && distinct <= emitted)) throw new Error(`적재본을 확인하지 못했습니다: 실행기가 낸 쿼드는 ${emitted}개인데 저장소에는 ${distinct}개가 들어갔습니다.`);
       // 4. 추론: 파생 사실을 파생 그래프에 만들고 파일로 내려 쓴다. 원본 그래프는 그대로다.
       inferred = await runInference(store, id, { files: modelFiles_, settings: inferring, graphs: { data: dataGraph(id), model }, source: distinct, out: made, sample: Boolean(limitRows) });
       if (await store.count(id, dataGraph(id)) !== distinct) throw new Error('추론이 원본 그래프를 건드렸습니다. 적재본을 버립니다.');
+      await store.seal(id);
     } finally {
       await store.close();
     }
@@ -170,6 +174,9 @@ export default async function load(argv) {
     for (const m of maps) console.log(`${m.map}: ${m.rows.toLocaleString('en')}행 → 쿼드 ${m.quads.toLocaleString('en')}개`);
     console.log(`적재본 ${id}: 사실 ${distinct.toLocaleString('en')}개(낸 쿼드 ${emitted.toLocaleString('en')}개)${modelDistinct ? `, 모델 ${modelDistinct.toLocaleString('en')}개` : ''}${inferring.profile === 'none' ? '' : `, 추론 ${inferred.inference.derived.toLocaleString('en')}개(${inferring.profile})`}. 기준 시각 ${asOf}`);
     for (const w of warnings) console.log(`주의: ${w}`);
+    // 원본은 이미 이 컴퓨터에 있으므로 DB를 다시 읽지 않는 길을 알려 준다.
+    const hint = await largeHint(kind, distinct + inferred.inference.derived, 'axioth infer --store native');
+    if (hint) console.log(hint);
     // 5. 여기서 지금 쓰는 적재본이 바뀐다. 추론이 일부만 된 적재본은 허락 없이는 올리지 않는다.
     if (partial && !values['allow-partial']) {
       console.error(`axioth: 추론이 상한에 걸려 적재본 ${id}를 지금 쓰는 것으로 올리지 않았습니다. 지금 쓰는 적재본은 그대로입니다.\n상한을 올리거나(설정의 inference.maxDerived) 폭발하는 속성을 빼고(inference.exclude) 다시 적재하세요. 이대로 쓰려면 --allow-partial 또는 \`axioth loads use ${id} --allow-partial\`.`);

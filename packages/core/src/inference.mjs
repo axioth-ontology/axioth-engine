@@ -277,6 +277,17 @@ export function ruleUpdate(rule, { derived, sources, limit }) {
   return `INSERT { GRAPH <${derived}> { ${head} } } ${using} WHERE { SELECT DISTINCT ${vars} WHERE { ${body} ${rule.filter ? `FILTER(${rule.filter}) ` : ''}FILTER NOT EXISTS { ${head} } }${limit ? ` LIMIT ${limit}` : ''} }`;
 }
 
+/**
+ * ruleUpdate가 더할 사실을 더하지 않고 내는 질의(CONSTRUCT). 갱신을 한꺼번에 메모리에 쌓는 저장소가 결과를 파일로 받아 대량으로 넣을 때 쓴다.
+ * @param {Rule} rule 전제가 있는 규칙 @param {{ sources: string[], limit?: number, unseen?: boolean }} graphs unseen: 결론의 술어(타입이면 클래스)가 어디에도 없다. 이미 있는지 보지 않는다
+ * 이미 있는 사실은 NOT EXISTS가 아니라 MINUS로 뺀다. 결론의 변수는 모두 전제에서 묶이므로 뜻이 같고, 네이티브 엔진은 하나씩 찾지 않고 한 번에 견주어 몇 배 빠르다.
+ */
+export function ruleConstruct(rule, { sources, limit, unseen = false }) {
+  const update = ruleUpdate(rule, { derived: 'urn:x', sources: [], limit });
+  const where = update.slice(update.indexOf('WHERE {'));
+  return `CONSTRUCT { ${pattern(rule.head)} } ${sources.map((g) => `FROM <${g}>`).join(' ')} ${where.replace(`FILTER NOT EXISTS { ${pattern(rule.head)} }`, () => (unseen ? '' : `MINUS { ${pattern(rule.head)} }`))}`;
+}
+
 /** 이 규칙이 아직 만들 사실이 남았는가를 묻는 ASK(전제가 있고 머리가 아직 없는 경우가 하나라도 있는가). 상한에 닿았는지 가릴 때 쓴다. */
 export function ruleAsk(rule) {
   const head = pattern(rule.head);

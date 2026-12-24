@@ -11,15 +11,15 @@ import { readFileSync } from 'node:fs';
 import { graphsOf } from '../src/loads.mjs';
 import { openStore } from '../src/store/graph-store.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
+import { KINDS } from './helpers/native.mjs';
 
-const KINDS = ['wasm'];
 const E = 'http://e/';
 
 for (const kind of KINDS) {
   test(`${kind}: the store itself runs no SERVICE, lets no FROM or GRAPH widen the dataset, and takes no update through query`, async (t) => {
     const { project } = sandbox(t);
     // 저자는 사람의 하위 클래스: a1이 사람이라는 사실은 파생 그래프에만 있다.
-    const load = await makeLoad(project, { model: ':Author rdfs:subClassOf :Person .', data: ':a1 a :Author .' });
+    const load = await makeLoad(project, { model: ':Author rdfs:subClassOf :Person .', data: ':a1 a :Author .', store: kind });
     const graphs = graphsOf(load.manifest);
     assert.ok(graphs.derived);
     // 바깥으로 나가는 요청을 받는 자리. 아무것도 오면 안 된다.
@@ -60,9 +60,9 @@ for (const kind of KINDS) {
       `SELECT * WHERE { GRAPH ?g ${person} }`,
       `SELECT * FROM <${graphs.derived}> FROM NAMED <${graphs.derived}> WHERE { ${person} UNION { GRAPH ?g ${person} } }`,
       `PREFIX ex:<http://e/> SELECT * FROM <${graphs.derived}> WHERE { BIND(ex:a\\# AS ?z)\n <${E}a1> a <${E}Person> }`,
-      // 검토에서 글 검사를 빠져나간 꼴.
+      // 검토에서 글 검사를 빠져나간 꼴. 디스크 저장소는 FROM:derived를 이름 하나로 읽어 거절한다(표준의 끊어 읽기). 답하지 않는 것도 안전하다.
       `PREFIX :<${graphs.derived.replace(/derived$/, '')}> SELECT(1<2 AS?b)FROM:derived{<${E}a1> a <${E}Person> FILTER(2>1)}`,
-    ]) assert.equal(await rows(sparql, asserted), 0, sparql);
+    ]) assert.equal(await rows(sparql, asserted).catch((e) => { if (kind === 'native' && sparql.includes('FROM:')) return 0; throw e; }), 0, sparql);
     // 좁히지 않았을 때도 FROM이 데이터셋을 바꾸지 못한다: 없는 그래프를 가리켜도 답이 같다.
     assert.equal(await rows(`SELECT * FROM <urn:nowhere> WHERE ${person}`), 1);
     // 범위 안의 그래프는 이름으로 읽을 수 있다.

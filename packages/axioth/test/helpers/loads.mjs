@@ -9,6 +9,13 @@ import { fileHashes, modelPartsOf, modelQuads, runInference } from '../../src/in
 import { FORMAT, candidate, filesOf, newId, setCurrent, storeDir } from '../../src/loads.mjs';
 import { dataGraph, modelGraph, openStore } from '../../src/store/graph-store.mjs';
 
+/**
+ * AXIOTH_TEST_STORE=native면 이 도우미를 쓰는 시험 전부가 디스크 저장소로 돈다: 명령, serve, MCP, 질문 실행, 내보내기가 어느 저장소에서나 같은 답을 내는지 보는 길이다(CI가 두 번 돌린다).
+ */
+const KIND = process.env.AXIOTH_TEST_STORE || 'wasm';
+const native = KIND === 'native' ? await import('./native.mjs') : null;
+if (native?.skip) throw new Error('AXIOTH_TEST_STORE=native인데 AXIOTH_TEST_OXIGRAPH가 없습니다');
+
 export const PREFIXES = '@prefix : <http://e/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
 
 /** 빈 프로젝트 폴더와 자료 폴더. AXIOTH_DATA_DIR을 이 테스트 동안 그리로 돌린다. */
@@ -21,7 +28,9 @@ export function sandbox(t) {
     if (before === undefined) delete process.env.AXIOTH_DATA_DIR; else process.env.AXIOTH_DATA_DIR = before;
     rmSync(dir, { recursive: true, force: true });
   });
-  return { dir, project: join(dir, 'project'), env: { PATH: process.env.PATH, HOME: dir, AXIOTH_DATA_DIR: join(dir, 'data'), AXIOTH_CONFIG_DIR: join(dir, 'cfg') } };
+  const env = { PATH: process.env.PATH, HOME: dir, AXIOTH_DATA_DIR: join(dir, 'data'), AXIOTH_CONFIG_DIR: join(dir, 'cfg') };
+  native?.install(env);
+  return { dir, project: join(dir, 'project'), env };
 }
 
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
@@ -37,11 +46,11 @@ export function dataQuads(turtle, id) {
 /**
  * 적재본 하나를 만들고 지금 쓰는 것으로 올린다.
  * @param {string} project 프로젝트 폴더
- * @param {{ data: string, model?: string | { path: string, kind: string, text: string }[], mappings?: { path: string, text: string }[], inference?: object, profile?: string, limits?: object, sample?: boolean, current?: boolean }} input
+ * @param {{ data: string, model?: string | { path: string, kind: string, text: string }[], mappings?: { path: string, text: string }[], inference?: object, profile?: string, limits?: object, sample?: boolean, current?: boolean, store?: string }} input
  *   data: Turtle(PREFIXES가 앞에 붙는다). model: Turtle 하나이거나 모델 파일들.
  * @returns {Promise<{ dir: string, id: string, manifest: object, files: object }>}
  */
-export async function makeLoad(project, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true }) {
+export async function makeLoad(project, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true, store: kind = KIND }) {
   const dir = await storeDir(project);
   const id = newId(new Date(), null);
   const made = await candidate(dir, id);
@@ -52,17 +61,18 @@ export async function makeLoad(project, { data, model = [], mappings = [], infer
   const graph = modelGraph(hash.slice(0, 16));
   const part = await modelQuads(files.filter((f) => f.kind !== 'rules'), graph, warnings);
   if (part.triples) writeFileSync(made.model, part.text);
-  const store = await openStore();
+  const store = await openStore(kind);
   let distinct, inferred;
   try {
-    await store.put(id, { data: made.data, ...(part.triples ? { model: made.model } : {}) });
+    await store.put(id, { data: made.data, ...(part.triples ? { model: made.model } : {}) }, { index: made.dir });
     distinct = await store.count(id, dataGraph(id));
     inferred = await runInference(store, id, { files, settings: inferenceSettings(inference, profile), graphs: { data: dataGraph(id), model: part.triples ? graph : null }, source: distinct, out: made, sample, limits });
+    await store.seal(id);
   } finally {
     await store.close();
   }
   const manifest = {
-    format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), graph: dataGraph(id), maps: [], ...(sample ? { limitRows: 1 } : {}),
+    format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), store: store.engine, graph: dataGraph(id), maps: [], ...(sample ? { limitRows: 1 } : {}),
     model: { hash: 'sha256:' + hash, graph: part.triples ? graph : null, files: await fileHashes(files), triples: part.triples }, mappings: await fileHashes(mappings), triples: { emitted: distinct, distinct, derived: inferred.inference.derived },
     inference: inferred.inference, warnings: [...warnings, ...inferred.warnings],
   };

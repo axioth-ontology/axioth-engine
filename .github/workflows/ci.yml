@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     # axioth db의 통합 테스트가 붙는 임시 PostgreSQL. 이 작업이 끝나면 사라지고, 비밀번호는 여기에서만 쓴다.
     services:
       postgres:
@@ -58,6 +58,13 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.178.0
           echo "AXIOTH_TEST_CODEX=$RUNNER_TEMP/codex/node_modules/@openai/codex/bin/codex.js" >> "$GITHUB_ENV"
           echo "AXIOTH_TEST_CODEX_REQUIRED=1" >> "$GITHUB_ENV"
+      # 디스크 저장소의 시험이 쓰는 네이티브 Oxigraph. axioth store install이 사용자에게 하는 그대로 공식 릴리스에서 받아 고정한 SHA-256과 견준다.
+      - name: 디스크 저장소 시험 준비 (공식 Oxigraph)
+        run: |
+          mkdir "$RUNNER_TEMP/engine"
+          AXIOTH_CONFIG_DIR="$RUNNER_TEMP/engine" node packages/axioth/bin/axioth.mjs store install
+          echo "AXIOTH_TEST_OXIGRAPH=$(ls "$RUNNER_TEMP"/engine/store/oxigraph-*)" >> "$GITHUB_ENV"
+          echo "AXIOTH_TEST_OXIGRAPH_REQUIRED=1" >> "$GITHUB_ENV"
       - name: 의존성 라이선스
         run: pnpm run licenses
       - name: 타입 검사
@@ -66,6 +73,11 @@ jobs:
         run: pnpm run lint
       - name: 테스트 (core, CLI, PostgreSQL, W3C R2RML)
         run: pnpm test
+      # 적재본을 만들어 쓰는 시험을 디스크 저장소로 한 번 더: 명령, serve, MCP, 질문 실행, 내보내기가 같은 답을 내야 한다.
+      - name: 테스트 (디스크 저장소로 다시)
+        env:
+          AXIOTH_TEST_STORE: native
+        run: cd packages/axioth/test && node --test cq-run.test.mjs graph-host.test.mjs inference.test.mjs mcp.test.mjs publish.test.mjs serve.test.mjs
       - name: 테스트 (스크립트)
         run: pnpm run test:scripts
 
@@ -142,7 +154,7 @@ jobs:
         env:
           AXIOTH_TEST_PG_URL: postgres://postgres:ci-only-not-a-secret@127.0.0.1:54329/postgres
           AXIOTH_TEST_PG_REQUIRED: '1'
-        run: node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz
+        run: node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz --native
       - name: Node 20에서는 무엇이 필요한지 말하고 멈춘다
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
         run: |

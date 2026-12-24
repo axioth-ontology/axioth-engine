@@ -28,7 +28,8 @@
     "@axioth/core": "workspace:*",
     "n3": "^2.13.12",
     "oxigraph": "^0.5.13",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "sparqljs": "3.7.4"
   },
   "license": "MIT",
   "devDependencies": {

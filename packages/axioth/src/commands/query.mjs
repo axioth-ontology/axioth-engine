@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { checkQuery } from '@axioth/core/sparql-read';
 import { filesOf, graphsOf, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { projectRoot } from '../project.mjs';
-import { openStore } from '../store/graph-store.mjs';
+import { kindOf, openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth query <파일.rq> [옵션]
 axioth query -e '<SPARQL>' [옵션]
@@ -19,7 +19,7 @@ axioth query -e '<SPARQL>' [옵션]
   --json               SELECT와 ASK의 결과를 SPARQL JSON 결과 형식으로 낸다
 
 바꾸는 질의(INSERT, DELETE, LOAD, DROP …)와 바깥을 읽는 질의(SERVICE, FROM)는 실행하지 않는다.
-내장 저장소는 메모리에만 있어, 실행할 때마다 적재본 파일을 다시 읽어 들인다.`;
+내장 저장소는 메모리에만 있어, 실행할 때마다 적재본 파일을 다시 읽어 들인다. 디스크 저장소(axioth store)로 만든 적재본은 그러지 않는다.`;
 
 const REASON = {
   empty: '질의가 비어 있습니다.', tooLong: '질의가 너무 깁니다(10만 자까지).', update: '자료를 바꾸는 질의는 실행하지 않습니다(INSERT, DELETE, LOAD, CLEAR, DROP, CREATE, ADD, MOVE, COPY, WITH).',
@@ -45,7 +45,7 @@ export default async function query(argv) {
   const id = values.load ?? (await readCurrent(dir))?.id;
   if (!id) throw new Error('적재본이 없습니다. `axioth load`로 만드세요.');
   const manifest = await readManifest(dir, id);
-  const store = await openStore();
+  const store = await openStore(kindOf(manifest));
   try {
     await store.put(id, filesOf(dir, id, manifest));
     let result;

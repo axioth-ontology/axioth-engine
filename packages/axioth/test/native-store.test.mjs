@@ -1,0 +1,234 @@
+// 디스크 저장소를 진짜 엔진으로: 내장 저장소와 같은 답, 도중에 죽었을 때, 함께 쓸 때, 포트를 열지 않는 것.
+// AXIOTH_TEST_OXIGRAPH(공식 릴리스에서 받은 파일)이 있을 때만 돈다. CI는 늘 돌린다.
+import './helpers/guard.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { graphsOf, loadDir, rollback } from '../src/loads.mjs';
+import { derivedFacts } from '../src/publish/select.mjs';
+import { graphHost } from '../src/serve/graph-host.mjs';
+import { enginePath } from '../src/store/engine.mjs';
+import { openStore } from '../src/store/graph-store.mjs';
+import { INDEX } from '../src/store/native.mjs';
+import { makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
+import { install, skip } from './helpers/native.mjs';
+
+const BIN = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+const LINUX = process.platform === 'linux' ? false : '/proc가 있는 Linux에서만 본다';
+const native = (name, options, f) => test(name, { skip: skip || options.skip }, f);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 이 시험 파일이 놓은 엔진으로 지금 돌고 있는 프로세스들. 다른 시험의 것은 경로가 다르다. */
+const engines = (path = enginePath()) => readdirSync('/proc').filter((n) => /^\d+$/.test(n)).filter((n) => { try { return readlinkSync(`/proc/${n}/exe`) === path; } catch { return false; } }).map(Number);
+async function until(what, f, ms = 15_000) { for (const end = Date.now() + ms; Date.now() < end; await wait(5)) { const r = await f(); if (r) return r; } throw new Error(`기다렸지만 되지 않았습니다: ${what}`); }
+const installed = (box) => { if (!existsSync(join(box.env.AXIOTH_CONFIG_DIR, 'store'))) install(box.env); return box; };
+const cli = (box, args, options = {}) => new Promise((done) => execFile(process.execPath, [BIN, ...args], { cwd: box.project, env: box.env, encoding: 'utf8', ...options }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr })));
+/** 끝나지 않는 질의(곱으로 불어난다). */
+const ENDLESS = 'SELECT (COUNT(*) AS ?n) WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n1 ?o }';
+const MANY = Array.from({ length: 120 }, (_, i) => `:x${i} a :A ; :p :x${(i * 7) % 120} ; :v ${i} .`).join('\n');
+
+const MODEL = `:Novel rdfs:subClassOf :Book . :Book rdfs:subClassOf :Work . :wrote owl:inverseOf :writtenBy . :writtenBy rdfs:range :Author ; rdfs:domain :Book .
+  :near a owl:SymmetricProperty . :partOf a owl:TransitiveProperty . :email rdfs:subPropertyOf :contact . :inRegion owl:propertyChainAxiom ( :livesIn :partOf ) . :Thing2 owl:equivalentClass :Work .`;
+const DATA = String.raw`:n1 a :Novel ; :writtenBy :kim ; :title "하나" , "One"@en-GB , "tab\tquote\"\\back\nline" ; :price 12.50 , "012"^^xsd:integer , 1e3 , true ; :on "2026-02-30"^^xsd:date .
+  :n2 a :Novel ; :writtenBy _:ghost ; :title "Two"@en ; :price "1.50"^^xsd:decimal . _:ghost :name "이름 없는 사람" ; :near _:other ; :livesIn :gu . _:other :near _:other2 .
+  :kim :name "김" ; :email "kim@x" ; :livesIn :gu ; :near :lee . :lee :livesIn :si . :gu :partOf :si . :si :partOf :do . :do :partOf :gu .
+  :n3 a :Book ; :title "_:not a blank node" , "" ; :size "5"^^:cm . <http://e/한글/경로?q=1&r=%20> a :Work ; :title "x" .`;
+const QUERIES = [
+  'SELECT * WHERE { ?s ?p ?o }', 'SELECT ?g (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g',
+  'PREFIX : <http://e/> SELECT ?b ?t WHERE { ?b a :Work OPTIONAL { ?b :title ?t FILTER(lang(?t) = "en") } }',
+  'PREFIX : <http://e/> SELECT ?b (SUM(?x) AS ?t) (AVG(?x) AS ?a) (GROUP_CONCAT(STR(?x); separator="|") AS ?c) WHERE { SELECT ?b ?x WHERE { ?b :price ?x FILTER(isNumeric(?x)) } ORDER BY ?x } GROUP BY ?b HAVING (COUNT(?x) > 0) (SUM(?x) > 1)',
+  'PREFIX : <http://e/> SELECT ?a ?b WHERE { ?a :partOf+/^:livesIn? ?b }', 'PREFIX : <http://e/> SELECT ?a ?b WHERE { ?a (:near|^:near)* ?b . ?a :name ?n }',
+  'PREFIX : <http://e/> SELECT ?a WHERE { ?a a :Book MINUS { ?a a :Novel } }', 'PREFIX : <http://e/> SELECT ?a WHERE { ?a a :Book FILTER NOT EXISTS { ?a :writtenBy ?w } }',
+  'PREFIX : <http://e/> SELECT * WHERE { VALUES (?a ?z) { (:n1 UNDEF) (UNDEF 3) } ?a :title ?t BIND(STRLEN(?t) + COALESCE(?z, 0) AS ?k) }',
+  'SELECT ?o WHERE { ?s ?p ?o FILTER(isLiteral(?o) && REGEX(STR(?o), "[a-z]", "i")) } ORDER BY DESC(STR(?o)) LIMIT 5 OFFSET 1',
+  'SELECT (1/0 AS ?bad) (xsd:integer("7") AS ?x) (NOW() > "2000-01-01T00:00:00Z"^^xsd:dateTime AS ?y) (IF(BOUND(?q), 1, 2) AS ?z) WHERE {}',
+  'PREFIX : <http://e/> ASK { :kim a :Author }', 'ASK { ?s <http://e/nothing> ?o }', 'BASE <http://e/> SELECT ?t WHERE { <n1> <title> ?t . }',
+  'PREFIX : <http://e/> CONSTRUCT { ?w :by ?a . ?a :named ?n } WHERE { ?w :writtenBy ?a OPTIONAL { ?a :name ?n } }', 'PREFIX : <http://e/> CONSTRUCT WHERE { ?a :near ?b }', 'PREFIX : <http://e/> DESCRIBE :kim :n2',
+  'PREFIX : <http://e/> SELECT DISTINCT ?c WHERE { { ?x a ?c } UNION { ?c rdfs:subClassOf ?d } GRAPH ?g { ?c ?any ?thing } }',
+].map((q) => `PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n${q}`);
+/** 차례를 정하지 않은 답을 견줄 수 있게. */
+const settled = (r, ordered) => (r.rows ? { variables: r.variables, rows: ordered ? r.rows : r.rows.map((x) => JSON.stringify(Object.entries(x).sort())).sort() } : r.ntriples === undefined ? r : r.ntriples.split('\n').filter(Boolean).sort());
+/** 같은 자료를 두 저장소로. 적재본의 ID가 달라 그래프 이름과 빈 노드의 앞머리(ID와, 파서가 세는 수)가 다르다: 그것만 지우고 견준다. */
+const sameId = (load) => (text) => text.replaceAll(load.id, 'L').replaceAll(load.id.replace(/[^A-Za-z0-9]/g, ''), 'L').replace(/_:L_b\d+_/g, '_:');
+
+native('both stores answer every form of query alike, down to datatypes, languages and the names of blank nodes', {}, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { model: MODEL, data: DATA, store: 'native' });
+  const graphs = graphsOf(load.manifest);
+  const [wasm, disk] = await Promise.all(['wasm', 'native'].map((k) => openStore(k)));
+  t.after(() => Promise.all([wasm.close(), disk.close()]));
+  await Promise.all([wasm, disk].map((s) => s.put(load.id, load.files)));
+  let rows = 0;
+  await Promise.all(QUERIES.flatMap((sparql) => [{}, { graphs: graphs.asserted }].map(async (options) => {
+    const [a, b] = await Promise.all([wasm, disk].map((s) => s.query(load.id, sparql, options)));
+    assert.deepEqual(settled(b, /ORDER BY DESC/.test(sparql)), settled(a, /ORDER BY DESC/.test(sparql)), sparql);
+    rows += a.rows?.length ?? 1;
+  })));
+  assert.ok(rows > 200, String(rows));
+  // 질문 실행이 쓰는 창도 같다.
+  for (const scope of [undefined, graphs.asserted]) {
+    const [a, b] = await Promise.all([wasm, disk].map((s) => s.view(load.id, { graphs: scope })));
+    const plain = (r) => (Array.isArray(r) ? r.map((m) => JSON.stringify([...m].map(([k, v]) => [k, v.termType, v.value]).sort())).sort() : typeof r === 'string' ? r.split('\n').filter(Boolean).sort() : r);
+    for (const sparql of QUERIES.filter((q) => !/CONSTRUCT|DESCRIBE/.test(q))) assert.deepEqual(plain(b.query(sparql)), plain(a.query(sparql)), sparql);
+    assert.deepEqual(plain(b.dump()), plain(a.dump()));
+  }
+  // 문법 오류도 같은 자리를 가리킨다.
+  for (const bad of ['SELECT * WHERE { ?s ?p }', 'SELECT ?x WHERE { ?x ex:p ?y }']) {
+    const [a, b] = await Promise.all([wasm, disk].map((s) => s.query(load.id, bad).then(() => null, (e) => e.message)));
+    assert.equal(b, a);
+  }
+});
+
+native('both stores derive the same facts, with the same counts per rule, where a limit stops them too', {}, async (t) => {
+  let seed = 20261224;
+  const next = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+  const P = ['p0', 'p1', 'p2', 'p3'], C = ['A', 'B', 'D'], pick = (l) => l[next(l.length)];
+  const node = () => (next(4) ? `:x${next(7)}` : `_:b${next(3)}`);
+  const random = (blank) => ({
+    model: Array.from({ length: 5 }, () => pick([
+      () => `:${pick(P)} rdfs:subPropertyOf :${pick(P)} .`, () => `:${pick(P)} owl:inverseOf :${pick(P)} .`, () => `:${pick(P)} a owl:SymmetricProperty .`, () => `:${pick(P)} a owl:TransitiveProperty .`,
+      () => `:${pick(P)} rdfs:domain :${pick(C)} .`, () => `:${pick(P)} rdfs:range :${pick(C)} .`, () => `:${pick(C)} rdfs:subClassOf :${pick(C)} .`, () => `:${pick(P)} owl:propertyChainAxiom ( :${pick(P)} :${pick(P)} ) .`,
+      // 타입이 다시 속성의 전제가 되는 모델: 전체를 되풀이한다.
+      () => `rdf:type rdfs:subPropertyOf :${pick(P)} .`,
+    ])()).join(' '),
+    data: Array.from({ length: 16 }, () => `${blank ? node() : `:x${next(7)}`} ${next(4) ? `:${pick(P)} ${next(5) ? (blank ? node() : `:x${next(7)}`) : `"v${next(4)}"`}` : `a :${pick(C)}`} .`).join('\n'),
+  });
+  const cases = [{ model: MODEL, data: DATA }, { model: MODEL, data: DATA, inference: { maxDerived: 9 } }, { model: MODEL, data: DATA, limits: { rounds: 1 } }, ...Array.from({ length: 8 }, (_, i) => random(i % 2 === 1))];
+  let derived = 0, stopped = 0;
+  for (const input of cases) {
+    const { project } = sandbox(t);
+    const [a, b] = [await makeLoad(project, { ...input, store: 'wasm' }), await makeLoad(project, { ...input, store: 'native' })];
+    const { seconds: _a, graph: _g, ...ia } = a.manifest.inference, { seconds: _b, graph: _h, ...ib } = b.manifest.inference;
+    assert.deepEqual(ib, ia, JSON.stringify(input));
+    const facts = (l) => (l.files.derived ? triplesOf(sameId(l)(readFileSync(l.files.derived, 'utf8'))) : []);
+    // 총량의 상한에 걸리면 수는 같지만 어느 것이 들어갔는지는 엔진이 읽는 차례를 따른다.
+    if (ia.capped?.by === 'maxDerived') { stopped++; assert.equal(facts(b).length, facts(a).length); } else assert.deepEqual(facts(b), facts(a), JSON.stringify(input));
+    derived += ia.derived;
+  }
+  assert.ok(derived > 150 && stopped > 0, `${derived} ${stopped}`);
+});
+
+native('what publish infers again without a left-out property is the same from either store, and leaves nothing behind', {}, async (t) => {
+  const { project } = sandbox(t);
+  const [a, b] = [await makeLoad(project, { model: MODEL, data: DATA, store: 'wasm' }), await makeLoad(project, { model: MODEL, data: DATA, store: 'native' })];
+  const [x, y] = await Promise.all([a, b].map((l) => derivedFacts(l.dir, l.manifest, l.files, (p) => p === 'http://e/email')));
+  assert.deepEqual([y.without, x.without], [['http://e/email'], ['http://e/email']]);
+  assert.deepEqual(triplesOf(sameId(b)(y.derived.join(''))), triplesOf(sameId(a)(x.derived.join(''))));
+  assert.deepEqual(readdirSync(join(b.dir, 'loads')).sort(), [a.id, b.id].sort());
+});
+
+native('axioth on the disk store: move a load over, query it, go back, and prune takes the index along', {}, async (t) => {
+  const box = installed(sandbox(t));
+  writeFileSync(join(box.project, 'model.ttl'), '@prefix : <http://e/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://e/> a owl:Ontology . :Author rdfs:subClassOf :Person .\n');
+  const first = await makeLoad(box.project, { data: ':a1 a :Author . :a2 a :Author .', store: 'wasm' });
+  assert.equal((await cli(box, ['store', 'use', 'native'])).code, 0);
+  const moved = await cli(box, ['infer']);
+  assert.equal(moved.code, 0, moved.stderr);
+  const now = () => JSON.parse(readFileSync(join(first.dir, 'current.json'), 'utf8')).id;
+  const second = now();
+  assert.notEqual(second, first.id);
+  assert.match(JSON.parse(readFileSync(join(loadDir(first.dir, second), 'manifest.json'), 'utf8')).store, /\(native\)$/);
+  assert.ok(existsSync(join(loadDir(first.dir, second), INDEX, 'index.json')));
+  const ask = async () => JSON.parse((await cli(box, ['query', '--json', '-e', 'PREFIX : <http://e/> SELECT ?a WHERE { ?a a :Person } ORDER BY ?a'])).stdout).results.bindings.map((r) => r.a.value);
+  assert.deepEqual(await ask(), ['http://e/a1', 'http://e/a2']);
+  assert.match((await cli(box, ['store'])).stdout, /설치됨[\s\S]*native \(axioth store use\)[\s\S]*2개 \(native 1개\)/);
+  await rollback(first.dir);
+  assert.equal(now(), first.id);
+  // 내장 저장소의 것으로 되돌린 채로 새로 만들면서 하나만 남긴다: 디스크 저장소의 적재본이 색인까지 사라진다.
+  assert.equal((await cli(box, ['infer', '--store', 'wasm', '--keep', '1'])).code, 0);
+  assert.ok(!existsSync(loadDir(first.dir, second)));
+});
+
+native('an index that is missing, unfinished or from another version is rebuilt from the files, and the answer is the same', {}, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { model: MODEL, data: DATA, store: 'native' });
+  const place = join(loadDir(load.dir, load.id), INDEX);
+  const count = async () => { const s = await openStore('native'); try { await s.put(load.id, load.files); return (await s.query(load.id, 'SELECT * WHERE { ?s ?p ?o }')).rows.length; } finally { await s.close(); } };
+  const whole = await count();
+  const quiet = console.error, said = [];
+  console.error = (m) => said.push(m);
+  try {
+    for (const spoil of [() => rmSync(place, { recursive: true }), () => rmSync(join(place, 'index.json')), () => writeFileSync(join(place, 'index.json'), '{ "engine": "older"')]) { spoil(); assert.equal(await count(), whole); assert.ok(existsSync(join(place, 'index.json'))); }
+    rmSync(place, { recursive: true });
+    // 여럿이 함께 다시 만들어도 하나만 남고 모두 답한다.
+    assert.deepEqual(await Promise.all([count(), count(), count()]), [whole, whole, whole]);
+  } finally { console.error = quiet; }
+  assert.ok(said.every((m) => /다시 만듭니다/.test(m)) && said.length >= 4);
+  assert.deepEqual(readdirSync(join(load.dir, 'loads')), [load.id]);
+});
+
+native('an engine that dies in the middle fails that query alone, and the next one is answered', { skip: LINUX }, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { data: MANY, store: 'native' });
+  const store = await openStore('native');
+  t.after(() => store.close());
+  await store.put(load.id, load.files);
+  const before = new Set(engines());
+  const running = assert.rejects(store.query(load.id, ENDLESS), /도중에 끝났습니다\(SIGKILL\)/);
+  const [pid] = await until('엔진', () => { const l = engines().filter((p) => !before.has(p)); return l.length ? l : null; });
+  // 어떤 포트도 열지 않고, 질의의 글은 프로세스 목록에 보이지 않으며, 비밀이 든 환경을 물려받지 않는다.
+  const inodes = readdirSync(`/proc/${pid}/fd`).map((n) => { try { return /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${n}`))?.[1]; } catch { return null; } }).filter(Boolean);
+  const listening = ['tcp', 'tcp6', 'udp', 'udp6'].flatMap((f) => { try { return readFileSync(`/proc/${pid}/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)[9]); } catch { return []; } });
+  assert.deepEqual(inodes.filter((i) => listening.includes(i)), []);
+  assert.ok(!readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('COUNT'));
+  assert.ok(!/HOME=|AXIOTH/.test(readFileSync(`/proc/${pid}/environ`, 'utf8')));
+  process.kill(pid, 'SIGKILL');
+  await running;
+  assert.equal((await store.query(load.id, 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }')).rows[0].n.value, '360');
+});
+
+native('serve stops a query at its time limit together with the engine, then answers the next', { skip: LINUX }, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { data: MANY, store: 'native' });
+  const host = graphHost(load.dir, { timeoutSeconds: 2 });
+  t.after(() => host.close());
+  await host.current();
+  const slow = assert.rejects(host.ask('query', { sparql: ENDLESS, scope: 'all', maxRows: 10 }), /2초를 넘겨 멈췄습니다/);
+  await until('엔진', () => engines().length);
+  await slow;
+  await until('엔진이 끝나는 것', () => !engines().length, 5000);
+  const r = await host.ask('query', { sparql: 'SELECT ?s WHERE { ?s ?p ?o }', scope: 'all', maxRows: 10 });
+  assert.equal(JSON.stringify(r).includes('http://e/x'), true);
+});
+
+native('killed while loading, axioth leaves the current load as it was, no engine running, and the next run clears up', { skip: LINUX }, async (t) => {
+  const box = installed(sandbox(t));
+  writeFileSync(join(box.project, 'model.ttl'), '@prefix : <http://e/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> .\n<http://e/> a owl:Ontology . :A rdfs:subClassOf :B . :p owl:inverseOf :q .\n');
+  const load = await makeLoad(box.project, { data: MANY, store: 'native' });
+  const path = join(box.env.AXIOTH_CONFIG_DIR, 'store', enginePath().split('/').at(-1));
+  const current = readFileSync(join(load.dir, 'current.json'), 'utf8');
+  // 엔진을 서너 번 부르는 동안의 여러 때에 끊는다.
+  for (const nth of [1, 3, 6]) {
+    const child = spawn(process.execPath, [BIN, 'infer'], { cwd: box.project, env: box.env, stdio: 'ignore' });
+    const gone = new Promise((r) => child.once('exit', (_, signal) => r(signal)));
+    const seen = new Set();
+    await until('엔진', () => { for (const p of engines(path)) seen.add(p); return seen.size >= nth; });
+    child.kill('SIGKILL');
+    assert.equal(await gone, 'SIGKILL');
+    await until('엔진이 끝나는 것', () => !engines(path).length, 5000);
+    assert.equal(readFileSync(join(load.dir, 'current.json'), 'utf8'), current);
+  }
+  assert.ok(readdirSync(join(load.dir, 'loads')).some((n) => n.startsWith('.tmp-')));
+  const again = await cli(box, ['infer']);
+  assert.equal(again.code, 0, again.stderr);
+  assert.ok(readdirSync(join(load.dir, 'loads')).every((n) => n.startsWith('L-')), readdirSync(join(load.dir, 'loads')).join(' '));
+});
+
+native('two processes read one load at the same time, and a copy made for one is not seen by the other', {}, async (t) => {
+  const box = installed(sandbox(t));
+  const load = await makeLoad(box.project, { model: MODEL, data: DATA, store: 'native' });
+  const store = await openStore('native');
+  await store.put(load.id, load.files);
+  const all = 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }', one = async () => (await store.query(load.id, all)).rows[0].n.value;
+  const n = await one();
+  // 질문 실행이 하는 일: 있는 색인에 사실을 더한다. 사본에 더해지고 원래 색인은 그대로다.
+  const rules = JSON.parse(readFileSync(join(loadDir(load.dir, load.id), 'rules.json'), 'utf8')).rules.filter((r) => r.layer === 'type');
+  await store.derive(load.id, { rules, loop: false, graphs: { data: load.manifest.graph, model: load.manifest.model.graph, derived: 'urn:axioth:test:extra' }, limits: { maxDerived: 1000, rounds: 9, ruleSeconds: 99 } });
+  assert.ok(await store.count(load.id, 'urn:axioth:test:extra') > 0);
+  const others = await Promise.all(Array.from({ length: 4 }, () => cli(box, ['query', '--json', '-e', all])));
+  assert.deepEqual(others.map((r) => JSON.parse(r.stdout || '{}').results?.bindings[0].n.value), [n, n, n, n]);
+  await store.close();
+  assert.deepEqual(readdirSync(join(load.dir, 'loads')), [load.id]);
+});
