@@ -62,6 +62,8 @@ axioth db sample book -n 20 --mask email
 ### 접속 정보
 
 - 연결은 이 컴퓨터의 설정 폴더에 `connections.json`(권한 0600)으로 저장한다. 위치는 로그인 토큰과 같다. Workspace와 프로젝트 파일에는 들어가지 않는다.
+- **프로젝트의 기본 DB**: 프로젝트 폴더(`.axioth`가 있는 폴더와 그 아래)에서 `db add`를 돌리면, 프로젝트 설정(`.axioth/project.json`)에 `db`가 없을 때 이 연결의 이름을 적는다. 이미 있으면 바꾸지 않고 알린다. 다른 설정은 그대로 두고, 주소와 비밀번호는 적지 않는다. 떠 있는 `axioth serve`는 다시 띄워야 새 설정을 읽는다.
+- 프로젝트 폴더가 아니면 연결만 저장하고, 폴더에는 아무것도 만들지 않고, 그렇다고 알린다. 새 폴더에서 시작할 때는 `axioth db add main --project`가 지금 폴더를 프로젝트 폴더로 만들고 이름까지 적는다. 셸 구문이 없어 Windows에서도 같은 명령이다. 저절로 만들지 않는 까닭: 홈 폴더 같은 곳에 `.axioth`가 생기면 그 아래의 모든 폴더가 한 프로젝트로 읽힌다.
 - 비밀번호를 저장하지 않으려면 `--no-save-password`로 더하고 쓸 때 `PGPASSWORD`를 준다. `db add`가 `PGPASSWORD`에서 읽은 비밀번호는 저장하지 않는다. 드라이버(`pg`)는 `~/.pgpass`도 읽는다.
 - 저장 없이 쓰려면 `AXIOTH_PG_URL=postgres://사용자:비밀번호@호스트:포트/DB`를 준다(CI용). `--db <이름>`을 주지 않았을 때 이 값이 저장한 연결보다 먼저다.
 - 비밀번호를 명령줄 옵션으로 받지 않는다. 터미널에서 묻거나(`--password-stdin`이면 표준 입력에서) 환경 변수로 받는다. 화면과 오류 글에는 비밀번호를 내지 않는다.
@@ -162,7 +164,7 @@ axioth infer                                                    # 모델만 바�
 - **ID와 그래프**: ID는 시간순으로 정렬된다(`L-20261223-115824123-7f3a`, UTC). 원본 사실은 모두 그래프 `urn:axioth:load:<id>:data`에, 온톨로지 파일의 사실은 `urn:axioth:model:<모델 해시>`에, 추론으로 얻은 사실은 `urn:axioth:load:<id>:derived`에 넣는다. 질의는 셋을 한 그래프처럼 본다.
 - **매핑의 그래프 맵은 쓰지 않는다.** 매핑이 `rr:graph`나 `rr:graphMap`을 써도 모든 사실을 그 적재본의 그래프 하나에 넣고, 그랬다고 화면과 manifest에 알린다(그래프 맵이 NULL인 행의 사실도 들어간다). 매핑의 그래프를 그대로 보려면 `axioth r2rml`을 쓴다.
 - **빈 노드**의 이름에는 적재본 ID가 붙어, 다른 적재본의 빈 노드와 이름이 겹치지 않는다.
-- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일마다 SHA-256, 모델 해시와 모델 파일, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고, 추론(`inference`: 프로필, 켠 규칙, 규칙 집합 해시, 규칙마다 만든 수, 회차, 걸린 시간, 상한에 걸렸는지). 주소와 비밀번호는 들어가지 않는다.
+- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일과 모델 파일마다 SHA-256과 내용 해시(아래 "무엇으로 만든 적재본인가"), 모델 해시, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고, 추론(`inference`: 프로필, 켠 규칙, 규칙 집합 해시, 규칙마다 만든 수, 회차, 걸린 시간, 상한에 걸렸는지). 주소와 비밀번호는 들어가지 않는다.
 - **수 대조**: 실행기가 낸 줄 수(`triples.emitted`. 같은 사실이 여러 번 나올 수 있다)와 저장소에 들어간 서로 다른 사실의 수(`triples.distinct`)를 둘 다 적는다. `distinct`가 0이거나 `emitted`보다 크면 그 적재본은 버린다.
 
 ### 바꾸기, 실패, 되돌리기
@@ -334,12 +336,48 @@ const answer = await session.fetch('/v1/query', { method: 'POST', headers: { 'co
 - **DB 요청**: 한 번에 2개까지 연다. 넘치면 429(`db_busy`). 표본 응답은 2MB까지이고, 넘치면 들어가는 행까지만 싣고 `truncated: true`로 알린다.
 - **시간 제한**: 질의 하나에 10초(`--query-timeout`). 내장 저장소의 질의는 중간에 끊을 수 없어서, 넘기면 그래프를 든 워커 스레드를 끝내고 새로 띄운다(504). 그 뒤에 줄 서 있던 질의는 503을 받고 다시 청하면 된다. 새 워커는 적재본을 다시 읽는다.
 - **`scope`**: `all`(기본)은 추론으로 얻은 사실까지, `asserted`는 원본과 모델만.
-- **어느 적재본이 답했나**: 그래프의 답에는 `load`가 붙는다: `{ id, asOf, partial, sample, inference, warnings, … }`. `partial`은 추론이 상한에 걸려 일부만 된 적재본, `sample`은 표본 적재본이다. 둘 다 답이 전체와 다를 수 있으므로 페이지가 그렇게 보여 줘야 한다.
+- **어느 적재본이 답했나**: 그래프의 답에는 `load`가 붙는다: `{ id, asOf, files, partial, sample, inference, warnings, … }`. `partial`은 추론이 상한에 걸려 일부만 된 적재본, `sample`은 표본 적재본이다. 둘 다 답이 전체와 다를 수 있으므로 페이지가 그렇게 보여 줘야 한다.
 - **적재본을 한 번만 넣는다**: 지금 쓰는 적재본을 워커에 넣어 두고, 포인터가 바뀌면(`axioth load`, `loads use`, `rollback`) 새 워커에 새 적재본을 다 넣은 뒤 갈아탄다. 그동안의 질의는 옛 적재본이 답한다. 잠깐 두 벌이 메모리에 있다.
 - **요청**: 본문은 JSON(`content-type: application/json`), 256KB까지.
 - **기록**: 요청마다 시각, 메서드, 경로, 상태, 출처, 걸린 시간만 터미널에 낸다. 토큰, 코드, 증명, 질의 글, 본문, 행의 값은 내지 않는다. 허용 목록에 없는 출처는 인쇄할 수 있는 ASCII만 100자까지 남긴다(터미널을 조종하는 글자를 찍지 않는다). 연결 코드가 떠 있는 동안에는 기록을 내지 않고(코드가 화면 밖으로 밀리지 않게), 몇 줄이었는지만 뒤에 알린다. 오류 응답에는 DB의 주소와 비밀번호가 없다.
 - **포트**: 기본 17880. 쓰이고 있으면 17899까지 다음 번호로 옮기고 **경고한다**: 페이지는 기본 포트부터 찾으므로 거기 있는 프로그램이 먼저 답한다. 그것이 내가 띄운 것이 아니면 무엇인지 확인하고, 페이지에는 옮겨 간 주소를 직접 적는다. 기본 포트의 프로그램은 터미널의 코드를 받아도 연결을 얻지 못한다(위 "이 방식이 막는 것"). `--port`로 준 포트가 쓰이고 있으면 옮기지 않고 그만둔다.
 - **`--allow-origin`**: 이 컴퓨터의 주소(`http://127.0.0.1:3178`)를 허용하면 그 포트를 잡는 아무 프로그램이나 그 출처의 페이지를 내놓을 수 있다. 그 포트에서 내 개발 서버가 돌 때만 켠다.
+
+### 무엇으로 만든 적재본인가
+
+`load.files`는 그 적재본을 만든 매핑과 모델 파일이다. 페이지는 이것으로 "이 적재본이 프로젝트의 지금 모델로 만든 것인가"를 견준다. `GET /v1/status`의 `load`, `GET /v1/loads`의 적재본마다, 그래프의 답마다 붙는다(범위는 그대로 `graph:read`이고, `status`는 토큰이 있을 때만 준다).
+
+```json
+"files": {
+  "mappings": [{ "path": "mappings/shop.r2rml.ttl", "sha256": "9f2c…", "contentHash": "axioth-content/1:9f2c…" }],
+  "model": [{ "path": "ontology/shop.ttl", "sha256": "41ab…", "contentHash": "axioth-content/1:c07e…" }]
+}
+```
+
+- `path`: 모델 폴더(프로젝트 폴더, Workspace에 연결했으면 연결한 폴더) 기준의 상대 경로. 폴더 밖의 매핑을 명령에 직접 적었으면 파일 이름만이다. 절대 경로는 내보내지 않는다. Workspace에 올린 경로에는 앞에 말이 더 붙을 수 있으니(`axioth push`의 `as`) 경로가 아니라 해시로 견준다.
+- `sha256`: 파일 바이트의 SHA-256(16진수). 같으면 같은 파일이다.
+- `contentHash`: 만든 날짜와 줄바꿈을 뺀 내용의 해시. 견줄 때는 이것을 쓴다. 스키마에서 만든 온톨로지에는 만든 날짜(`dcterms:created`)가 들어가, 다음 날 다시 만들면 내용이 같아도 `sha256`이 다르다. 바이트 해시만 주면 멀쩡한 적재본을 다시 만들라고 하게 된다.
+- `model`에는 온톨로지, 정렬, vendor, `rules.json`이 들어간다(`@axioth/core/file-kinds`의 `ontology`, `alignment`, `vendor`, `rules`). 셰이프와 질의는 적재에 쓰이지 않아 없다.
+- **없는 값은 `null`이다.** 이 값을 적기 전에 만든 적재본은 `contentHash`가 `null`이고, 파일을 아예 적지 않은 적재본은 목록이 `null`이다. "다르다"가 아니라 "알 수 없다"로 보여 줘야 한다(`sha256`이 같으면 같다고 해도 된다). 빈 목록 `[]`은 그런 파일 없이 만들었다는 뜻이다. `axioth infer`는 모델만 새로 적으므로, 옛 적재본에서 만든 것은 매핑의 `contentHash`가 여전히 `null`이다.
+
+**계산**: `@axioth/core/content-hash`의 `contentHash(text)`. 적재할 때도 이 함수로 센다.
+
+1. 파일을 UTF-8 글로 읽는다. 맨 앞에 BOM이 있으면 뗀다.
+2. `\r\n`을 `\n`으로 바꾼다(Windows의 git이 바꿔 놓은 줄바꿈).
+3. 온톨로지 머리 문장, 곧 `<IRI> a owl:Ontology ;`인 줄로 시작해 `;`로 끝나는 들여 쓴 줄들이 이어지는 문장 안에서, `dcterms:created "YYYY-MM-DD"^^xsd:date`가 한 줄을 차지하면 그 날짜를 빈 글로 바꾼다(`dcterms:created ""^^xsd:date`). 다른 대상의 만든 날짜는 자료이므로 그대로 둔다.
+4. 그 글의 UTF-8 바이트의 SHA-256을 16진수로 적고 앞에 `axioth-content/1:`을 붙인다. 규칙이 바뀌면 이 이름이 바뀐다. 이름이 다른 두 값은 견줄 수 없다("알 수 없다").
+
+주석, 빈칸, 문장의 차례가 다르면 다른 내용이다. 뜻이 같은 두 파일을 다르다고 할 수는 있어도, 다른 모델을 같다고 하지는 않게 정했다.
+
+```js
+import { contentHash } from '@axioth/core/content-hash';
+const now = new Set(await Promise.all(projectModelFiles.map((f) => contentHash(f.text))));
+const recorded = load.files.model?.map((f) => f.contentHash);
+const known = recorded?.every((h) => h?.startsWith('axioth-content/1:'));
+const same = known && now.size === new Set(recorded).size && recorded.every((h) => now.has(h)); // known이 아니면 "알 수 없다"
+```
+
+이 값은 무엇으로 만들었는지만 말한다. 추론 설정이 같은지는 `inference.ruleSetHash`로, 일부 매핑만 실행했는지(`--only`)는 `warnings`로 본다.
 
 HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 하나로 썼다. 주소가 열 개 남짓이라 프레임워크를 들이지 않았다(의존성이 늘지 않는다).
 

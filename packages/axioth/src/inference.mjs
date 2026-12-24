@@ -5,6 +5,7 @@ import { createWriteStream } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { Parser } from 'n3';
+import { contentHash } from '@axioth/core/content-hash';
 import { asTurtle } from '@axioth/core/cq/formats.mjs';
 import { LIMITS, compileRules, defaultMaxDerived, readAxioms, ruleSetHash } from '@axioth/core/inference';
 import { quadLine } from '@axioth/core/r2rml-values';
@@ -65,6 +66,8 @@ export async function runInference(store, id, { files, settings, graphs, source,
 }
 
 export const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+/** manifest에 적을 파일들: 경로, 파일 그대로의 해시, 내용 해시(만든 날짜와 줄바꿈을 뺀 것, @axioth/core/content-hash). */
+export const fileHashes = (files) => Promise.all(files.map(async (f) => ({ path: f.path, sha256: sha256(f.text), contentHash: await contentHash(f.text) })));
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 
 /** 폴더에서 찾은 파일 가운데 모델을 이루는 것(온톨로지, 정렬, vendor, rules.json)과 그 해시. */

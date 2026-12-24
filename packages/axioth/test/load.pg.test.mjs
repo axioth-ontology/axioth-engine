@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { contentHash } from '@axioth/core/content-hash';
 import { saveConnection } from '../src/db/connections.mjs';
 import { admin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
 
@@ -85,8 +86,9 @@ test('a load writes every fact into its one graph, records what it was made from
   // 원천: 어느 DB인지의 지문과 연결의 이름뿐이다. 주소와 비밀번호는 없다.
   assert.deepEqual(m.source, { kind: 'postgres', connection: 'AXIOTH_PG_URL', fingerprint: 'sha256:' + createHash('sha256').update(`postgres://${admin.host}:${admin.port}/${db.name}`).digest('hex') });
   const sha = (path) => createHash('sha256').update(readFileSync(join(project, path))).digest('hex');
-  assert.deepEqual(m.mappings, [{ path: 'mappings/library.r2rml.ttl', sha256: sha('mappings/library.r2rml.ttl') }]);
-  assert.deepEqual(m.model.files, [{ path: 'ontology/library.ttl', sha256: sha('ontology/library.ttl') }]);
+  const content = (path) => contentHash(readFileSync(join(project, path), 'utf8'));
+  assert.deepEqual(m.mappings, [{ path: 'mappings/library.r2rml.ttl', sha256: sha('mappings/library.r2rml.ttl'), contentHash: await content('mappings/library.r2rml.ttl') }]);
+  assert.deepEqual(m.model.files, [{ path: 'ontology/library.ttl', sha256: sha('ontology/library.ttl'), contentHash: await content('ontology/library.ttl') }]);
   assert.match(m.model.hash, /^sha256:[0-9a-f]{64}$/);
   assert.equal(m.model.graph, 'urn:axioth:model:' + m.model.hash.slice(7, 23));
   // TriplesMap마다 읽은 행과 낸 쿼드. Book의 쿼드에는 조인으로 이은 3개가 들어 있다.
@@ -110,6 +112,21 @@ test('a load writes every fact into its one graph, records what it was made from
   // 질의는 원본 사실과 모델 사실을 함께 본다.
   assert.equal(await count('?b a ?c . ?c a <http://www.w3.org/2002/07/owl#Class> ; <http://www.w3.org/2000/01/rdf-schema#label> "Book"@en'), 4);
   assert.equal(await count('?s ?p ?o'), 20 + m.model.triples);
+});
+
+test('mappings given on the command line are named by their path in the project, and by the file name alone when they are outside', { skip }, async () => {
+  const before = pointer().id;
+  const outside = join(work, 'elsewhere.ttl');
+  writeFileSync(outside, readFileSync(join(project, 'mappings/library.r2rml.ttl')));
+  for (const [given, path] of [['mappings/library.r2rml.ttl', 'mappings/library.r2rml.ttl'], [join(project, 'mappings', 'library.r2rml.ttl'), 'mappings/library.r2rml.ttl'], [outside, 'elsewhere.ttl']]) {
+    const r = await axioth(['load', given, '--keep', '10']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(manifest(pointer().id).mappings.map((m) => m.path), [path]);
+  }
+  // 뒤의 시험이 보는 상태로 되돌린다.
+  assert.equal((await axioth(['loads', 'use', before])).status, 0);
+  for (const id of loadsOnDisk()) if (id !== before) assert.equal((await axioth(['loads', 'remove', id])).status, 0);
+  writeFileSync(join(store, 'current.json'), JSON.stringify({ id: before, previous: null, switchedAt: new Date().toISOString() }));
 });
 
 test('settings come from the project file and the command line overrides them; blank nodes of two loads never share a name', { skip }, async () => {

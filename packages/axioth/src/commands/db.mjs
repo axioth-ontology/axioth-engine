@@ -7,11 +7,14 @@ import { LIMITS, SAMPLE, rowsInsert, schemaDdl, schemaProblems, schemaSize, size
 import { SSL_MODES, checkName, defaultSsl, describe, fromUrl, loadConnections, removeConnection, resolveConnection, saveConnection, scrub } from '../db/connections.mjs';
 import { readSample, readSchema } from '../db/schema.mjs';
 import { TIMEOUTS, inspect, openReadOnly, readerRoleSql } from '../db/session.mjs';
+import { defaultDb } from '../project.mjs';
 import { ask, tty } from '../prompt.mjs';
 
 export const HELP = `axioth db <명령> [옵션]
 
   axioth db add <이름>         연결을 저장한다. 호스트, DB, 사용자, 비밀번호를 묻고 접속해 본 뒤 저장한다
+                               프로젝트 폴더(.axioth가 있는 폴더와 그 아래)에서 돌리면, 프로젝트 설정에 기본 DB가 없을 때 이 이름을 적는다
+      --project                프로젝트 폴더가 아니면 지금 폴더를 프로젝트 폴더로 만들고(.axioth/project.json) 이 이름을 적는다
       --host --port --database --user   묻지 않고 정한다
       --url <주소>             postgres://사용자@호스트:포트/DB (AXIOTH_PG_URL 환경 변수로도 줄 수 있다)
       --ssl <방식>             disable | require(암호화만) | verify(인증서 확인). 기본: 내 컴퓨터는 disable, 그 밖은 verify
@@ -99,7 +102,7 @@ async function roleOf(session) {
 async function add(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     host: { type: 'string' }, port: { type: 'string' }, database: { type: 'string' }, user: { type: 'string' }, url: { type: 'string' }, ssl: { type: 'string' },
-    'password-stdin': { type: 'boolean' }, 'no-save-password': { type: 'boolean' }, 'no-test': { type: 'boolean' },
+    'password-stdin': { type: 'boolean' }, 'no-save-password': { type: 'boolean' }, 'no-test': { type: 'boolean' }, project: { type: 'boolean' },
   } });
   if (positionals.length !== 1) throw new Error('쓰는 법: axioth db add <이름>');
   const name = checkName(positionals[0]);
@@ -135,6 +138,14 @@ async function add(argv) {
   console.log(`\n연결 "${name}"을 저장했습니다: ${file}`);
   console.log(keep && secret ? '비밀번호는 그 파일에만 있습니다(나만 읽는 파일). 프로젝트와 Workspace에는 들어가지 않습니다.'
     : '비밀번호는 저장하지 않았습니다. 쓸 때 PGPASSWORD로 주세요.');
+  // 프로젝트의 기본 DB: 비어 있을 때만 적는다. 이름만 적고 접속 정보는 적지 않는다.
+  const project = await defaultDb(name, { create: values.project }).catch((e) => { throw new Error(`연결은 저장했지만 프로젝트 설정을 고치지 못했습니다: ${e.message}`); });
+  console.log({
+    written: `이 프로젝트의 기본 DB를 "${name}"으로 적었습니다: ${project.file}`,
+    same: `이 프로젝트의 기본 DB는 이미 "${name}"입니다: ${project.file}`,
+    kept: `이 프로젝트의 기본 DB는 ${JSON.stringify(project.db)}입니다. 바꾸지 않았습니다. "${name}"을 쓰려면 ${project.file}의 "db"를 고치세요.`,
+    'no-project': `프로젝트 폴더가 아니어서 기본 DB는 적지 않았습니다. 이 폴더를 프로젝트로 쓰려면 axioth db add ${name} --project 로 다시 실행하세요.`,
+  }[project.state]);
   return 0;
 }
 
