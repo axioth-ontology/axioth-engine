@@ -42,12 +42,28 @@ const MARK = { pass: '통과', fail: '실패', error: '오류', todo: '보류', 
 const countsOf = (run) => { const n = { pass: 0, fail: 0, error: 0, todo: 0 }; for (const r of run.results) n[outcomeOf(r)]++; return n; };
 const summary = (n) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, 보류 ${n.todo}`;
 
+/**
+ * 사람이 터미널에서 치는 명령. "사람이 이 입력으로 실행했다"는 기록은 여기서만 남긴다(프로젝트 폴더 밖에):
+ * MCP의 axioth_run_cqs는 행 값이 꺼져 있으면 이 기록과 같은 입력일 때만 실행한다.
+ * MCP가 띄우는 실행은 이 함수를 지나지 않으므로(mcp/run-questions.mjs), 행 값이 켜져 있든 꺼져 있든 기록을 남길 수 없다.
+ */
 export default async function cqRun(argv) {
+  const { code, ran } = await runQuestions(argv);
+  if (ran) await recordRun(ran.dir, ran);
+  return code;
+}
+
+/**
+ * 질문을 실행하고 판정한다. 누가 실행했는지는 모르고, 실행 기록을 남기지 않는다.
+ * @param {string[]} argv @param {{ onlyInputs?: string }} [options] onlyInputs: 읽은 파일의 지문이 이것일 때만 실행한다
+ * @returns {Promise<{ code: number, ran?: { dir: string, fingerprint: string, manifest: string, questions: number } }>}
+ */
+export async function runQuestions(argv, { onlyInputs } = {}) {
   const { values } = parseArgs({ args: argv, options: {
     load: { type: 'string' }, manifest: { type: 'string' }, 'compare-inference': { type: 'boolean' }, ns: { type: 'string' },
-    out: { type: 'string' }, 'no-save': { type: 'boolean' }, 'include-values': { type: 'boolean' }, 'require-inputs': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    out: { type: 'string' }, 'no-save': { type: 'boolean' }, 'include-values': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
-  if (values.help) { console.log(HELP); return 0; }
+  if (values.help) { console.log(HELP); return { code: 0 }; }
   const say = values.json ? console.error : console.log;
   const root = await findRoot();
   const settings = await readSettings(root);
@@ -60,10 +76,10 @@ export default async function cqRun(argv) {
   let list;
   try { list = readQuestions(manifestFile.text); } catch (e) { throw new Error(`질문 목록 ${manifestFile.path}을 읽지 못했습니다: ${e.message}`); }
   if (!list.length) throw new Error(`질문 목록 ${manifestFile.path}에 질문이 없습니다.`);
-  // MCP가 띄운 실행(--require-inputs, 안에서만 쓰는 옵션): 지금 읽은 파일이 사람이 마지막으로 실행한 것과 같을 때만 돈다.
+  // 행 값이 꺼진 MCP가 띄운 실행: 지금 읽은 파일이 사람이 마지막으로 실행한 것과 같을 때만 돈다.
   // 견주는 것은 이 프로세스가 실제로 읽은 내용이다(확인한 뒤에 파일이 바뀌는 틈이 없다).
   const fingerprint = inputFingerprint(files);
-  if (values['require-inputs'] !== undefined && values['require-inputs'] !== fingerprint) throw new Error('질문 목록이나 질의 파일이 사람이 마지막으로 실행한 뒤에 바뀌었습니다. 실행하지 않았습니다.');
+  if (onlyInputs !== undefined && onlyInputs !== fingerprint) throw new Error('질문 목록이나 질의 파일이 사람이 마지막으로 실행한 뒤에 바뀌었습니다. 실행하지 않았습니다.');
   const shapeFiles = files.filter((f) => f.kind === 'shapes');
   const shapes = shapeQueries(shapeFiles);
   const ownNs = values.ns ?? projectNamespace(files);
@@ -166,9 +182,6 @@ export default async function cqRun(argv) {
   }
   // 값을 넣은 보고서는 그 파일이 가는 곳으로 자료의 값도 함께 간다.
   if (values['include-values']) console.error('주의: 이 보고서에는 질문의 답(데이터베이스에서 읽은 값)이 들어 있습니다. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다.');
-  // 사람이 이 입력으로 실행했다고 적어 둔다(프로젝트 폴더 밖에). MCP의 axioth_run_cqs는 행 값이 꺼져 있으면 이 기록과 같은 입력일 때만 실행한다.
-  // MCP가 띄운 실행은 적지 않는다: 에이전트의 실행이 사람의 실행으로 둔갑하지 않게.
-  if (values['require-inputs'] === undefined) await recordRun(dir, { fingerprint, manifest: manifestFile.path, questions: list.length });
   if (values.json) process.stdout.write(text);
-  return n.fail || n.error ? 1 : 0;
+  return { code: n.fail || n.error ? 1 : 0, ran: { dir, fingerprint, manifest: manifestFile.path, questions: list.length } };
 }

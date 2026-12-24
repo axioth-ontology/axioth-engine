@@ -382,7 +382,7 @@ const OUTCOMES = ['pass', 'fail', 'error', 'todo', 'none'];
  * @param {object} body report()가 만든 보고서(다른 항목을 더한 것이어도 된다) @returns {object} 새 보고서
  */
 export function withoutValues(body) {
-  const expected = (v) => (typeof v === 'boolean' ? v : Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length <= 2000) ? v : null);
+  const expected = (v) => (typeof v === 'boolean' ? v : Array.isArray(v) && v.every((x) => ['string', 'number', 'boolean'].includes(typeof x)) ? v : null);
   const errorOf = (row) => {
     if (typeof row.error !== 'string') return {};
     const kind = ['syntax', 'missing', 'run'].includes(row.errorKind) ? row.errorKind : 'run';
@@ -390,12 +390,12 @@ export function withoutValues(body) {
     return { error: plain ? row.error.slice(0, 300) : 'run error (message omitted)', errorKind: kind };
   };
   const strip = (row) => {
-    if (!row || typeof row !== 'object' || typeof row.id !== 'string' || row.id.length > 200) return null;
+    if (!row || typeof row !== 'object' || typeof row.id !== 'string') return null;
     const d = row.difference && !row.difference.boolean ? { mode: row.difference.mode, found: row.difference.found?.length, missing: row.difference.missing?.length, extra: row.difference.extra?.length, judged: row.difference.judged } : row.differenceCount;
     const counts = d && typeof d === 'object' && ['values', 'contains'].includes(d.mode) && [d.found, d.missing, d.extra].every((n) => int(n) !== null) ? { mode: d.mode, found: d.found, missing: d.missing, extra: d.extra, judged: Boolean(d.judged) } : null;
     return {
       id: row.id, ok: row.ok === true, implemented: row.implemented !== false, expected: expected(row.expected),
-      ...(text(row.shape, 200) !== null ? { shape: row.shape, targets: int(row.targets) ?? 0 } : {}),
+      ...(typeof row.shape === 'string' ? { shape: row.shape, targets: int(row.targets) ?? 0 } : {}),
       ...(row.unverified === true ? { unverified: true } : {}),
       count: Array.isArray(row.actual) ? row.actual.length : int(row.count),
       ...(counts ? { differenceCount: counts } : {}),

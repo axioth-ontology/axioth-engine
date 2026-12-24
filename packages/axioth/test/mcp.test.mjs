@@ -62,6 +62,39 @@ async function agent(t, box, args = []) {
   const call = async (name, args_ = {}) => { const r = await client.callTool({ name, arguments: args_ }); return { ...r, body: JSON.parse(r.content[0].text) }; };
   return { client, call, stderr: () => stderr };
 }
+/** 값을 글자의 비트로 묻는 질의들을 폴더에 쓴다(검토에서 재현한 공격). rebuild: 답의 건수가 0이냐 아니냐만으로 값을 되살린다. */
+function spell(box, pattern, length) {
+  const chars = (bit) => Array.from({ length: 95 }, (_, k) => 32 + k).filter((code) => (code >> bit) & 1).map((code) => JSON.stringify(String.fromCharCode(code))).join(', ');
+  const list = [];
+  for (let i = 1; i <= length; i++) for (let bit = 0; bit < 7; bit++) {
+    box.write(`queries/x-${i}-${bit}.rq`, `SELECT ?v WHERE { ${pattern} FILTER(SUBSTR(?v, ${i}, 1) IN (${chars(bit)})) }`);
+    list.push({ id: `X-${i}-${bit}`, file: `x-${i}-${bit}.rq` });
+  }
+  const rebuild = (results) => {
+    const by = new Map(results.map((r) => [r.id, (Array.isArray(r.actual) ? r.actual.length : r.count) > 0]));
+    let out = '';
+    for (let i = 1; i <= length; i++) { let code = 0; for (let bit = 0; bit < 7; bit++) if (by.get(`X-${i}-${bit}`)) code |= 1 << bit; if (!code) break; out += String.fromCharCode(code); }
+    return out;
+  };
+  return { list, rebuild };
+}
+/** axioth serve의 POST /mcp로 붙는다. */
+async function httpAgent(t, box, options = {}) {
+  const before = process.env.AXIOTH_CONFIG_DIR;
+  process.env.AXIOTH_CONFIG_DIR = box.env.AXIOTH_CONFIG_DIR;
+  t.after(() => { if (before === undefined) delete process.env.AXIOTH_CONFIG_DIR; else process.env.AXIOTH_CONFIG_DIR = before; });
+  const server = await startServer({ root: box.project, port: 0, log: () => {}, ...options });
+  let open = true;
+  const close = async () => { if (open) { open = false; await server.close(); } };
+  t.after(close);
+  const { token } = await localToken();
+  const call = async (name, args = {}) => {
+    const r = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    const { result } = await r.json();
+    return { ...result, body: result.structuredContent };
+  };
+  return { call, close };
+}
 const leaks = (text) => SECRETS.filter((v) => text.includes(v));
 
 test('the protocol core answers initialize, ping and tools, ignores notifications, and names what it does not know', async () => {
@@ -214,7 +247,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
   assert.deepEqual(leaks(stderr()), []);
   assert.match(stderr(), /행 값을 돌려주는 도구는 꺼져 있습니다\. 켜려면 터미널에서 axioth mcp rows on\./);
   // 처음 띄울 때 알린다: 꺼 두어도 구조로서 나가는 것.
-  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨·주석과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 타입 IRI와 클래스별 건수\./);
+  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨·주석과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수\./);
   // 모델에 적힌 글(지시처럼 읽히는 주석)은 guidance에 섞이지 않는다.
   for (const text of all) for (const g of JSON.parse(text).body?.guidance ?? []) assert.ok(!/Ignore previous instructions/.test(g));
 
@@ -265,7 +298,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
   assert.deepEqual([entity.iri, entity.types.sort(), entity.truncated], [E + 'secret-novel', [E + 'Book', E + 'Novel'], true]);
   // 계속 켜 두는 길: 사람이 터미널에서 axioth mcp rows on. 프로젝트 폴더 밖에 적힌다.
   const switched = spawnAxioth(box, ['mcp', 'rows', 'on']);
-  assert.deepEqual([switched.status, /^행 값: 켜짐\n주의: 행 값을 내주도록 켰습니다/.test(switched.stdout), spawnAxioth(box, ['mcp', 'rows', 'status']).stdout], [0, true, '행 값: 켜짐\n']);
+  assert.deepEqual([switched.status, /^행 값: 켜짐\n프로젝트: .*\n주의: 행 값을 내주도록 켰습니다/.test(switched.stdout), /^행 값: 켜짐\n/.test(spawnAxioth(box, ['mcp', 'rows', 'status']).stdout)], [0, true, true]);
   const whole = (await agentWith(t, box, { mcp: { mask: [E + 'title'] } }));
   const full = (await whole.call('axioth_get_entity', { iri: E + 'secret-novel' })).body.data;
   assert.deepEqual(full.outgoing.find((x) => x.p === E + 'title'), { p: E + 'title', o: null, masked: true });
@@ -295,7 +328,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
   const rows = (tool) => log.filter((e) => e.tool === tool && e.outcome === 'ok').map((e) => e.rows);
   assert.deepEqual([rows('axioth_query'), rows('axioth_explain'), rows('axioth_run_cqs'), rows('axioth_list_cqs')], [[2, 2, 1, 1], [3], [2], [2]]);
   // 끄면 떠 있는 서버에서도 바로 꺼진다.
-  assert.equal(spawnAxioth(box, ['mcp', 'rows', 'off']).stdout, '행 값: 꺼짐\n');
+  assert.match(spawnAxioth(box, ['mcp', 'rows', 'off']).stdout, /^행 값: 꺼짐\n/);
   assert.match((await whole.call('axioth_query', { query: 'ASK {}' })).body.guidance[0], /axioth_query is disabled/);
   assert.match(spawnAxioth(box, ['mcp', 'rows', 'maybe']).stderr, /쓰는 법: axioth mcp rows on \| off \| status/);
   assert.deepEqual(rows('axioth_get_entity').slice(0, 2), [3, 5]);
@@ -486,23 +519,10 @@ test('an agent that can edit project files cannot read values through counts, fo
 
   // 검토에서 재현한 공격: 질의 168개(글자 24자리 × 7비트)로, 답의 건수가 0이냐 아니냐만 보고 값을 한 글자씩 읽어 낸다.
   const TARGET = 'SECRET-TITLE One';
-  const chars = (bit) => Array.from({ length: 95 }, (_, k) => 32 + k).filter((code) => (code >> bit) & 1).map((code) => JSON.stringify(String.fromCharCode(code))).join(', ');
-  const attack = [];
-  for (let i = 1; i <= 24; i++) for (let bit = 0; bit < 7; bit++) {
-    const name = `x-${i}-${bit}.rq`;
-    box.write('queries/' + name, `SELECT ?v WHERE { <${E}secret-novel> <${E}title> ?v FILTER(SUBSTR(?v, ${i}, 1) IN (${chars(bit)})) }`);
-    attack.push({ id: `X-${i}-${bit}`, file: name });
-  }
+  const { list: attack, rebuild } = spell(box, `<${E}secret-novel> <${E}title> ?v`, 24);
   assert.equal(attack.length, 168);
   const original = readFileSync(join(box.project, 'queries', 'manifest.json'), 'utf8');
   box.write('queries/manifest.json', JSON.stringify(attack));
-  /** 답의 건수에서 값을 되살린다. */
-  const rebuild = (results) => {
-    const by = new Map(results.map((r) => [r.id, (Array.isArray(r.actual) ? r.actual.length : r.count) > 0]));
-    let out = '';
-    for (let i = 1; i <= 24; i++) { let code = 0; for (let bit = 0; bit < 7; bit++) if (by.get(`X-${i}-${bit}`)) code |= 1 << bit; if (!code) break; out += String.fromCharCode(code); }
-    return out;
-  };
 
   // 꺼진 상태: 하나도 실행되지 않는다. 답에 건수가 없다.
   const refused = await call('axioth_run_cqs');
@@ -599,4 +619,76 @@ test('what a report says about itself is not believed, and text from files never
   const on = await agent(t, box, ['--allow-rows']);
   const broken = await on.call('axioth_query', { query: 'SELECT * WHERE { ?s ?p' });
   assert.deepEqual([broken.isError, /^error at 1:/.test(broken.body.data.error), broken.body.guidance.some((g) => /error at/.test(g))], [true, true, false]);
+});
+
+for (const [kind, connect] of [
+  ['stdio', async (t, box, on) => { const a = await agent(t, box, on ? ['--allow-rows'] : []); return { call: a.call, close: () => a.client.close() }; }],
+  ['POST /mcp', (t, box, on) => httpAgent(t, box, on ? { mcpAllowRows: true } : {})],
+]) test(`what an agent ran while row values were on is never taken for the person's own run (${kind})`, async (t) => {
+  for (const how of ['switch', 'flag']) {
+    const box = await project(t);
+    const record = () => readFileSync(join(box.load.dir, 'cq-last-run.json'), 'utf8');
+    // 사람이 원래 질문을 실행해 두었다.
+    assert.equal(spawnAxioth(box, ['cq', 'run', '--no-save']).status, 1);
+    const approved = record(), original = readFileSync(join(box.project, 'queries', 'manifest.json'), 'utf8');
+    // 켠다: 스위치로, 또는 그 실행에만 옵션으로. 에이전트가 질의를 심고 실행한다. 켜져 있으므로 실행된다.
+    if (how === 'switch') spawnAxioth(box, ['mcp', 'rows', 'on']);
+    let a = await connect(t, box, how === 'flag');
+    const { list, rebuild } = spell(box, `?s <${E}title> ?v`, 12);
+    box.write('queries/manifest.json', JSON.stringify(list));
+    assert.equal((await a.call('axioth_run_cqs')).body.data.results.length, list.length, how);
+    // 끈다: 스위치를 내리거나, 옵션 없이 다시 띄운다.
+    if (how === 'switch') spawnAxioth(box, ['mcp', 'rows', 'off']);
+    else { await a.close(); a = await connect(t, box, false); }
+    // 끈 뒤에 새 적재본이 생긴다. 심어 둔 질의는 돌지 않고, 새 값이 건수로 되살아나지 않는다.
+    await makeLoad(box.project, { data: ':n a :Novel ; :title "NEW-VALUE" .', model: [{ path: 'ontology/model.ttl', kind: 'ontology', text: MODEL }] });
+    const off = await a.call('axioth_run_cqs');
+    assert.deepEqual([off.isError, off.body.data, rebuild(off.body.data?.results ?? [])], [true, null, ''], how);
+    // 사람의 기록은 그대로다. 원래 질문으로 되돌리면 새 적재본에서도 계속 돈다.
+    assert.equal(record(), approved, how);
+    for (const e of list) rmSync(join(box.project, 'queries', e.file));
+    box.write('queries/manifest.json', original);
+    const again = await a.call('axioth_run_cqs');
+    assert.deepEqual([again.isError, again.body.data?.results.map((r) => r.id)], [undefined, ['CQ-01', 'CQ-02', 'CQ-03']], how);
+    await a.close();
+  }
+});
+
+test('labels written by rows stay in while row values are off, and the rows command names its project and its limits', async (t) => {
+  const box = await project(t, { load: { data: DATA + ' :Kind9 a owl:Class ; rdfs:label "SECRET-TITLE label" . :Book rdfs:label "SECRET-TITLE book"@en . :prop9 a owl:DatatypeProperty ; rdfs:label "SECRET-TITLE prop" .' } });
+  const { call } = await agent(t, box);
+  const off = await call('axioth_describe_model');
+  assert.deepEqual(leaks(off.content[0].text), []);
+  const label = (r, key, name) => r.body.data[key].find((x) => x.iri === E + name)?.label;
+  // 모델에 적힌 라벨은 그대로 나가고, 자료가 만든 클래스와 속성은 IRI만 나간다.
+  assert.deepEqual([label(off, 'classes', 'Book'), label(off, 'classes', 'Kind9'), label(off, 'properties', 'title'), label(off, 'properties', 'prop9')], ['Book', null, 'title', null]);
+  // 라벨로 찾아도 걸리지 않는다(있는지 없는지도 말하지 않는다).
+  assert.deepEqual((await call('axioth_describe_model', { search: 'secret-title' })).body.data.totals.matchedClasses, 0);
+  const on = spawnAxioth(box, ['mcp', 'rows', 'on']);
+  assert.match(on.stdout, /행 값: 켜짐/);
+  assert.equal(label(await call('axioth_describe_model'), 'classes', 'Kind9'), 'SECRET-TITLE label');
+  for (const word of ['off', 'status']) {
+    const r = spawnAxioth(box, ['mcp', 'rows', word]);
+    assert.match(r.stdout, /행 값: 꺼짐/);
+    assert.match(r.stdout, /--allow-rows나 axioth serve --mcp-allow-rows로 띄운 서버는/);
+    assert.ok(r.stdout.includes(box.project), word);
+  }
+  assert.ok(on.stdout.includes(box.project));
+  assert.equal(label(await call('axioth_describe_model'), 'classes', 'Kind9'), null);
+});
+
+test('one malformed report does not take the others down', async (t) => {
+  const box = await project(t);
+  spawnAxioth(box, ['cq', 'run']);
+  const good = JSON.parse(readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8'));
+  box.write('reports/a.json', JSON.stringify({ ...good, basis: 'SECRET-TITLE' }));
+  box.write('reports/b.json', JSON.stringify({ ...good, results: [null, 'SECRET-TITLE', { id: 5 }] }));
+  for (const args of [[], ['--allow-rows']]) {
+    const { call } = await agent(t, box, args);
+    const r = await call('axioth_get_cq_verdicts');
+    assert.equal(r.isError, undefined);
+    assert.deepEqual(r.body.data.reports.map((x) => x.path), ['reports/cq-verification.local.json', 'reports/a.json', 'reports/b.json']);
+    assert.equal(r.body.data.reports[0].results.length, 3);
+    if (!args.length) assert.deepEqual(leaks(r.content[0].text), []);
+  }
 });

@@ -56,13 +56,14 @@ export default async function mcp(argv) {
     return 0;
   }
   if (argv[0] === 'rows') {
-    const dir = await storeDir(await findRoot());
+    const root = await findRoot(), dir = await storeDir(root);
     const want = argv[1];
     if (!['on', 'off', 'status'].includes(want) || argv.length > 2) throw new Error('쓰는 법: axioth mcp rows on | off | status');
     if (want !== 'status') await setRowsSwitch(dir, want === 'on');
     const on = await rowsSwitch(dir);
-    console.log(on ? '행 값: 켜짐' : '행 값: 꺼짐');
+    console.log(`${on ? '행 값: 켜짐' : '행 값: 꺼짐'}\n프로젝트: ${root} (이 폴더의 스위치만 봅니다. 다른 폴더의 프로젝트는 그 폴더에서 실행하세요)`);
     if (want === 'on') console.log(`주의: ${ROWS_WARNING}\n끄려면 axioth mcp rows off. 떠 있는 서버에도 바로 적용됩니다.`);
+    else console.log('이 스위치와 상관없이, axioth mcp --allow-rows나 axioth serve --mcp-allow-rows로 띄운 서버는 떠 있는 동안 계속 값을 내줍니다. 그 서버를 내려야 꺼집니다.');
     return 0;
   }
   const { values } = parseArgs({ args: argv, options: { project: { type: 'string' }, 'allow-rows': { type: 'boolean' }, 'query-timeout': { type: 'string' }, help: { type: 'boolean', short: 'h' } } });

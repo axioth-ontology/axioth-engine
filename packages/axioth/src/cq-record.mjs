@@ -18,10 +18,10 @@ export const inputFingerprint = (files) => 'sha256:' + sha256(files.filter((f) =
 const write = async (file, data) => { const tmp = `${file}.${process.pid}.tmp`; await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 }); await rename(tmp, file); };
 
 const RUN = 'cq-last-run.json';
-/** 사람이 이 입력으로 질문을 실행했다고 적는다. @param {string} dir 적재본 보관 폴더(자료 폴더 안) */
-export const recordRun = (dir, { fingerprint, manifest, questions }) => write(join(dir, RUN), { fingerprint, manifest, questions, at: new Date().toISOString() });
+/** 사람이 이 입력으로 질문을 실행했다고 적는다. `axioth cq run` 명령만 부른다. by: 'command'가 없는 기록(에이전트의 실행도 적던 때의 것)은 읽지 않는다. @param {string} dir 적재본 보관 폴더(자료 폴더 안) */
+export const recordRun = (dir, { fingerprint, manifest, questions }) => write(join(dir, RUN), { by: 'command', fingerprint, manifest, questions, at: new Date().toISOString() });
 /** @returns {Promise<{ fingerprint: string, manifest: string, questions: number, at: string } | null>} */
-export const lastRun = async (dir) => { const r = await readJson(join(dir, RUN)).catch(() => null); return r && typeof r.fingerprint === 'string' ? r : null; };
+export const lastRun = async (dir) => { const r = await readJson(join(dir, RUN)).catch(() => null); return r?.by === 'command' && typeof r.fingerprint === 'string' ? r : null; };
 
 const SWITCH = 'mcp-rows.json';
 /** 이 프로젝트에서 MCP가 행 값을 내주도록 사람이 켜 두었는가(axioth mcp rows on). */

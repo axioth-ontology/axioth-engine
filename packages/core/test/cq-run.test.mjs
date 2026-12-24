@@ -131,6 +131,9 @@ test('a report without values keeps verdicts and counts and drops every answer, 
   // 꼴이 다른 것은 옮기지 않는다: 문법 오류라고 적힌 다른 글, 수가 아닌 건수, 글이 아닌 id.
   const odd = withoutValues({ results: [{ id: 'X', ok: 'yes', error: 'SECRET in a syntax error', errorKind: 'syntax', count: 'SECRET', differenceCount: { mode: 'values', found: 'SECRET', missing: 0, extra: 0 }, expected: [{ v: 'SECRET' }], shape: { code: 'SECRET' } }, { id: { v: 'SECRET' } }, null, 'SECRET'] });
   assert.deepEqual(odd.results, [{ id: 'X', ok: false, implemented: true, expected: null, count: null, error: 'run error (message omitted)', errorKind: 'syntax' }]);
+  // 질문 목록에 적힌 것은 줄이지 않는다: 수로 적은 기대한 답과 긴 id.
+  const long = 'CQ-' + 'x'.repeat(300);
+  assert.deepEqual(withoutValues({ results: [{ id: long, ok: true, expected: [1, 2] }] }).results, [{ id: long, ok: true, implemented: true, expected: [1, 2], count: null }]);
   // 원래 보고서는 그대로다.
   assert.deepEqual(body.results[0].actual, ['SECRET-1', 'x']);
 });
