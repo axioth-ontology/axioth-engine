@@ -1,5 +1,6 @@
 // axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
 // 이 컴퓨터의 브라우저가, 허락받은 출처의 페이지에서, 승인받은 범위만 읽는다. 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없다.
+// LLM 실행(/v1/llm)은 serve를 --llm으로 띄웠을 때만 있다. 꺼져 있으면 그 주소들은 없는 주소다(404).
 //
 //   POST /v1/pair            짝짓기를 청한다 { scopes, client, version? } → 202 { request, server, salt, version, … }. 코드는 터미널에만 뜬다
 //   POST /v1/pair/token      사람이 입력한 코드로 만든 증명을 낸다 { request, proof } → 200 { token, scopes, expiresAt, proof } | 403 코드가 틀림
@@ -12,6 +13,9 @@
 //   GET  /v1/db/schema       테이블, 열, 키, 주석                          db:schema
 //   POST /v1/db/sample       표본 행 { table, rows?, mask? }              db:sample
 //   POST /mcp                MCP(에이전트용). 브라우저의 길이 아니다: 출처가 붙은 요청은 받지 않고, 설정 폴더의 로컬 토큰을 Bearer로 받는다
+//   GET  /v1/llm             쓸 수 있는 드라이버와 상태, 한도             llm:run
+//   POST /v1/llm/run         글 하나를 내 AI에 보내 JSON 하나를 받는다 { driver, model?, system, user, schema, maxTokens?, timeoutMs?, id? }   llm:run
+//   POST /v1/llm/cancel      이 토큰이 시작한 실행을 끊는다 { id? }       llm:run
 import { LIMITS as DDL_LIMITS, SAMPLE, schemaDdl, schemaProblems } from '@axioth/core/db-schema';
 import { safeIri } from '@axioth/core/inference';
 import { checkQuery } from '@axioth/core/sparql-read';
@@ -38,12 +42,12 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
 
 /**
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
- *   dir: string, project: string, db: string | undefined, log?: (line: string) => void }} context
- *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다.
+ *   dir: string, project: string, db: string | undefined, llm?: ReturnType<typeof import('./llm/runner.mjs').createLlm>, log?: (line: string) => void }} context
+ *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다. llm: LLM 실행. 없으면 그 주소들이 없다.
  *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
-export function createApp({ port, version, gate, graph, dir, project, db, mcp = null, log = () => {} }) {
+export function createApp({ port, version, gate, graph, dir, project, db, llm, mcp = null, log = () => {} }) {
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
@@ -122,6 +126,13 @@ export function createApp({ port, version, gate, graph, dir, project, db, mcp = 
       return { table: `${s.schema}.${s.name}`, asOf: s.asOf, columns: s.columns.map(({ name, type, hidden }) => ({ name, type, ...(hidden ? { hidden } : {}) })),
         rows: kept, ...(kept.length < all.length ? { truncated: true, maxBytes: MAX_SAMPLE_BYTES } : {}) };
     }) },
+    // LLM 실행. 켜지 않았으면 표에 넣지 않는다: 토큰이 있든 없든 없는 주소(404)다.
+    // 그래프와 이어지지 않는다: 이 세 주소는 graph도 withDb도 부르지 않고, 답은 { status, body }로 runner가 정한다(raw).
+    ...(llm ? {
+      'GET /v1/llm': { scope: 'llm:run', run: () => llm.describe() },
+      'POST /v1/llm/run': { scope: 'llm:run', raw: true, run: (input, _url, { session, signal, origin }) => llm.run(session, input, { signal, origin }) },
+      'POST /v1/llm/cancel': { scope: 'llm:run', raw: true, run: (input, _url, { session }) => llm.cancel(session, input) },
+    } : {}),
   };
 
   return async function handle(request) {
@@ -171,7 +182,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, mcp = 
           const base = { name: 'axioth', version, api: 1 };
           if (!session) return reply(200, base);
           const load = await graph.current().catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
-          return reply(200, { ...base, project, load, db: db ?? null, scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
+          return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
           if (!known) return reply(403, { error: 'origin' });
@@ -186,7 +197,8 @@ export function createApp({ port, version, gate, graph, dir, project, db, mcp = 
         if (!session) return reply(401, { error: 'token' });
         if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });
         const input = request.method === 'POST' ? await body(request) : {};
-        return reply(200, await route.run(input, url));
+        const result = await route.run(input, url, { session, signal: request.signal, origin });
+        return route.raw ? reply(result.status, result.body) : reply(200, result);
       } catch (e) {
         if (e instanceof Timeout) return reply(504, { error: 'timeout', detail: e.message });
         if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: e.message });

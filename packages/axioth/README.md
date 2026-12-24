@@ -1,6 +1,6 @@
 # axioth
 
-Axioth의 명령줄 도구다. 여덟 가지 일을 한다.
+Axioth의 명령줄 도구다. 아홉 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ Axioth의 명령줄 도구다. 여덟 가지 일을 한다.
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
 | `axioth mcp` | 에이전트(Claude Code, Claude Desktop, Cursor)가 모델과 로컬 그래프를 읽는 MCP 서버. 행 값은 기본으로 내주지 않는다 | 쓰지 않는다. 어떤 LLM도 부르지 않는다 |
+| `axioth serve --llm`, `axioth llm` | 켰을 때만: 짝지은 페이지가 보낸 글 하나를 **내 AI**(내가 넣은 API 키, 로컬 모델)로 실행해 JSON 하나를 돌려준다. 기본은 꺼져 있다 | 내가 고른 AI의 제공자에게만, 내 자격으로 간다. Axioth의 서버로 가는 것은 없다 |
 | `axioth cq run` | 프로젝트의 역량 질문을 지금 쓰는 적재본에 실행해 판정하고 판정 보고서를 쓴다 | 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
@@ -235,6 +236,8 @@ axioth serve --allow-origin http://127.0.0.1:3178    # 개발 중인 페이지�
 
 Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth serve`를 직접 부른다. 그래프와 DB는 이 컴퓨터를 떠나지 않고, Axioth의 서버는 이 주소에 닿지 않는다. **읽기만 한다**: 적재를 시작하거나 적재본을 지우는 주소가 없다. 그 일은 터미널의 `axioth load`, `loads`로만 한다.
 
+AI는 기본으로 부르지 않는다. `--llm`을 주고 띄웠을 때만, 내가 승인한 페이지가 보낸 글을 내 AI로 실행한다(아래 "LLM 실행").
+
 ### 누가 무엇을 읽을 수 있나
 
 요청은 아래를 차례로 지나야 한다.
@@ -251,8 +254,9 @@ Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth 
 | `graph:read` | `GET /v1/loads`, `POST /v1/query`, `POST /v1/explain`, `GET /v1/model` |
 | `db:schema` | `GET /v1/db/schema` (테이블, 열, 키, 주석. 행의 값은 없다) |
 | `db:sample` | `POST /v1/db/sample` (표본 행. **행의 값이 페이지로 간다**) |
+| `llm:run` | `GET /v1/llm`, `POST /v1/llm/run`, `POST /v1/llm/cancel` (**내 AI의 사용량을 쓴다**. `--llm`으로 띄웠을 때만 있는 범위다) |
 
-`GET /v1/status`는 토큰 없이도 이름과 버전을 준다(페이지가 프로그램이 떠 있는지 알아보는 데 쓴다). 토큰이 있으면 프로젝트 이름, 지금 쓰는 적재본, 내 범위와 만료 시각을 더 준다.
+`GET /v1/status`는 토큰 없이도 이름과 버전을 준다(페이지가 프로그램이 떠 있는지 알아보는 데 쓴다). 토큰이 있으면 프로젝트 이름, 지금 쓰는 적재본, LLM 실행이 켜졌는지(`llm`), 내 범위와 만료 시각을 더 준다.
 
 DB는 프로젝트 설정(`.axioth/project.json`의 `db`)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 `db:schema`, `db:sample` 범위의 연결 요청부터 거절한다(400, 터미널에 뜨지 않는다). 이름이 없으면 저장해 둔 연결이 하나뿐이어도, `AXIOTH_PG_URL`이 있어도 열지 않는다(409). 상태의 `db`가 말하는 연결이 곧 열리는 연결이다.
 
@@ -339,6 +343,98 @@ const answer = await session.fetch('/v1/query', { method: 'POST', headers: { 'co
 
 HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 하나로 썼다. 주소가 열 개 남짓이라 프레임워크를 들이지 않았다(의존성이 늘지 않는다).
 
+### LLM 실행: 페이지가 내 AI를 쓰게 하기 (기본 꺼짐)
+
+```bash
+axioth llm                                              # 쓸 수 있는 AI와 상태
+axioth llm key set anthropic --model claude-haiku-5-5   # API 키를 이 컴퓨터에 넣는다(키는 묻는 말에 답하거나 표준 입력으로)
+axioth llm use anthropic                                # 준비된 것이 여럿일 때 먼저 쓸 것
+axioth llm test                                         # 짧은 질문 하나를 보내 본다(사용량을 한 번 쓴다)
+axioth serve --llm                                      # 켠다. 주지 않으면 /v1/llm 주소가 없다(404)
+axioth serve --llm --llm-hourly 20                      # 한 시간에 20번까지
+```
+
+Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제안 등)이 Axioth의 서버 대신 **사용자 본인의 AI**로 돌 수 있게 하는 길이다. 페이지가 시스템 글, 사용자 글, JSON 스키마를 보내면 이 프로그램이 내 AI에 그대로 물어 스키마에 맞는 JSON 하나를 돌려준다.
+
+- **기본은 꺼져 있다.** `--llm` 없이 띄우면 세 주소가 없고(토큰이 있어도 404), `llm:run` 범위의 연결 요청도 거절한다(400. 터미널에 뜨지 않는다).
+- **내 자격으로, 내 컴퓨터에서 나간다.** 글은 내가 고른 AI의 제공자에게만 간다(로컬 모델이면 어디로도 가지 않는다). Axioth의 서버를 거치지 않는다.
+- **뜻을 모른다.** 프롬프트도 기능 이름도 이 프로그램에 들어 있지 않다. 받은 글을 디스크에도 기록에도 남기지 않는다.
+- **그래프와 이어지지 않는다.** `llm:run`은 그래프도 DB도 읽지 못하고, LLM 실행 안에서 그래프를 조회하는 길이 없다. 질의 결과가 AI로 가지 않는다는 원칙은 그대로다.
+- **읽는 범위와 따로 승인한다.** 짝짓기 때 터미널에 `llm:run  내 AI에 요청 보내기(…내 계정의 사용량을 씁니다)`가 보인다.
+
+**드라이버**(AI 하나를 부르는 방법)는 코드에 적힌 등록부(`src/serve/llm/drivers/index.mjs`)에서만 나온다. 한 줄이 플랫폼 하나다. `GET /v1/llm`이 그 목록을 플랫폼마다의 상태(깔려 있는가, 로그인했거나 키가 있는가, 고를 모델)와 함께 돌려주고, 페이지는 준비된 것 가운데서 고른다.
+
+| 드라이버 | 부르는 것 | 준비 |
+| --- | --- | --- |
+| `anthropic`, `openai`, `gemini`, `openrouter` | 그 제공자의 API. 주소는 코드에 고정돼 있다 | `axioth llm key set <제공자> --model <모델>`. 키는 설정 폴더의 `llm.json`(나만 읽는 파일, 0600)에만 둔다. 환경 변수의 키는 쓰지 않는다 |
+| `ollama` | 이 컴퓨터의 Ollama(`OLLAMA_HOST`, 없으면 `127.0.0.1:11434`) | `ollama serve`가 떠 있고 내려받은 모델이 있으면 된다. 작은 모델은 답의 질이 낮을 수 있다 |
+| `echo` | 아무것도 부르지 않는다. 스키마에 맞는 값 하나를 언제나 같게 돌려준다 | `--llm-echo`를 줬을 때만 목록에 나온다. 연결과 화면을 시험할 때 쓴다 |
+
+새 플랫폼은 드라이버 파일 하나(`drivers/<이름>.mjs`: 감지 규칙 `detect`와 실행 `run`)와 등록부의 한 줄로 더한다. 꼴과 지킬 것은 `src/serve/llm/driver.mjs`에 있다. Codex(ChatGPT 요금제)와 Claude Code(구독)를 실행하는 드라이버는 아직 없다. 프로그램을 실행하는 드라이버가 쓸 단 하나의 길은 `process.mjs`다.
+
+구독 로그인을 다른 프로그램에서 쓰는 것을 약관이 금지한 플랫폼은 프로그램을 실행하는 드라이버로 넣지 않고 API 키로만 지원한다. Gemini가 그렇다: 목록의 `notice`에 그 이유가 붙는다.
+
+**주고받는 것**(모두 `llm:run` 토큰이 필요하다)
+
+```
+GET  /v1/llm         → { drivers: [{ id, label, kind, installed, signedIn, ready, models, defaultModel, detail?, notice?, experimental? }], default, limits }
+POST /v1/llm/run     { driver, model?, system, user, schema, maxTokens?, timeoutMs?, id? }
+                     → 200 { ok: true, data, usage?, driver, model, ms, id? }
+                     → 그 밖 { ok: false, error, … }
+POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
+```
+
+- `drivers`의 순서가 고르는 순서다(`axioth llm use`로 고른 것이 맨 앞). `default`는 준비된 것 가운데 맨 위의 이름이고, 없으면 `null`이다. `ready`는 `installed`와 `signedIn`이 참이고 고를 모델이 있다는 뜻이다. `kind`는 `api-key`, `local`, `cli`(프로그램을 실행한다), `test` 가운데 하나다. `detail`은 준비되지 않았을 때 무엇을 하면 되는지, `notice`는 연결 화면에 보일 한 줄(누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유)이다. 목록에는 키도 주소도 없다.
+- `limits`: `{ concurrent: 1, perHour, remaining, busy, timeoutMs: { default: 120000, min: 1000, max: 600000 }, maxTokens: { default: 6000, min: 1, max: 32000 } }`.
+- `model`은 그 드라이버의 `models`에 있는 이름이어야 한다. 적지 않으면 `defaultModel`을 쓴다.
+- `schema`는 뿌리가 객체인 JSON 스키마다. 답을 이 스키마에 대 보고, 맞지 않으면 돌려주지 않는다(`bad_output`). 검사하는 낱말: `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `oneOf`, `allOf`, `$ref`(`#/$defs/…`, `#/definitions/…`), `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`. `format`과 `pattern`은 받되 검사하지 않는다(페이지가 준 정규식을 여기서 돌리지 않는다). 설명용 낱말(`title`, `description`, `default` 등)은 읽고 넘긴다. 그 밖의 낱말이 있으면 400이다. 페이지는 받은 답을 제 검사(zod 등)로 한 번 더 봐야 한다.
+- `usage`는 `{ inputTokens?, outputTokens?, cachedInputTokens? }`이고, 제공자가 알려 준 수 그대로다.
+- `id`는 페이지가 붙이는 실행의 이름(영숫자, `-`, `_`로 8~64자)이다. 취소할 때 그 실행만 가리키는 데 쓴다.
+- 답을 조각으로 흘려보내는 방식(`stream`)은 아직 없다. `stream: true`는 400이다.
+
+**실패의 이름.** 페이지는 HTTP 상태가 아니라 `error`로 갈라 본다.
+
+| `error` | 상태 | 뜻 | 함께 오는 것 |
+| --- | --- | --- | --- |
+| `request` | 400 | 요청의 꼴이 틀렸다 | `field`(틀린 항목. 모르는 이름이 있으면 `unknown`), 경우에 따라 `allowed`, `reason`, `path` |
+| `busy` | 429 | 이미 하나가 돌고 있다. 줄을 세우지 않는다 | |
+| `rate_limited` | 429 | 이 프로그램의 시간당 상한을 넘었다 | `retryAfter`(초), `perHour` |
+| `not_installed` | 409 | 그 AI가 없다(Ollama가 떠 있지 않다, 모델이 없다) | `detail` |
+| `signed_out` | 409 | 키가 없거나 제공자가 거절했다 | `upstreamStatus` |
+| `upstream_limit` | 429 | 제공자의 사용 한도에 걸렸다 | `retryAfter`(초)나 `resetsAt`(ISO 시각)이 있으면 함께 |
+| `upstream_error` | 502 | 제공자가 실패했다 | `upstreamStatus` |
+| `bad_output` | 502 | 답이 JSON이 아니거나 스키마에 맞지 않는다 | `detail`: `not_json`, `schema`(+`path`), `truncated`, `refusal`, `empty`, `too_large` |
+| `timeout` | 504 | `timeoutMs`를 넘겨 끊었다 | |
+| `cancelled` | 499 | 페이지가 끊었다 | |
+
+실행이 시작된 뒤의 실패에는 `driver`, `model`, `ms`가 함께 온다. 꺼져 있으면 404 `{ error: "not_found" }`, 토큰이 없으면 401 `{ error: "token" }`, 범위가 없으면 403 `{ error: "scope", needs: "llm:run" }`, 본문이 256KB를 넘으면 413이다(다른 주소와 같다).
+
+**한도**
+
+- **한 번에 하나.** 도는 동안의 요청은 `busy`다. 어느 출처의 것이든 같다.
+- **시간당 상한**: 지난 한 시간에 AI를 부른 횟수, 기본 60(`--llm-hourly`, 최대 1,000). 틀린 답이나 제공자의 실패로 끝난 실행도 센다(사용량을 썼을 수 있다). 꼴이 틀려 거절된 요청은 세지 않는다. 다른 탭이나 잘못 만든 화면이 내 사용량을 태우지 못하게 하는 장치다.
+- **시간 제한**: 실행 하나에 기본 120초, 최대 600초.
+- **본문 크기**: 256KB. 답은 1MB까지.
+
+**취소.** `POST /v1/llm/cancel`은 **그 토큰이 시작한** 실행만 끊는다(다른 페이지의 실행은 있는지도 알려 주지 않는다). 페이지가 연결을 끊어도(탭을 닫는다, `fetch`를 중단한다), 시간 제한을 넘겨도, `axioth serve`를 끝내도 끊긴다. 프로그램을 실행하는 드라이버는 그 프로세스와 그것이 띄운 프로세스들을 끝내고(SIGTERM, 2초 뒤 SIGKILL) 임시 폴더를 지운다. 끝날 때까지는 다음 실행을 받지 않는다.
+
+**임의 명령 실행의 통로가 되지 않게**
+
+- 페이지가 정할 수 있는 것은 드라이버 이름, 모델 이름, 글 둘, 스키마, 한도 안의 수 둘, 실행의 이름뿐이다. 본문에 모르는 이름이 하나라도 있으면 400이다. 실행 파일, 인자, 작업 폴더, 환경 변수, 부를 주소를 적을 자리가 없다.
+- 드라이버 이름은 목록에 있어야 하고, 모델 이름은 그 드라이버가 알려 준 목록에 있어야 하며 글자가 제한된다(영숫자로 시작, 영숫자와 `. _ : / @ -`, 128자까지).
+- 프로그램을 실행하는 드라이버(다음 단계)는 `process.mjs`만 쓴다: 셸 없이 고정한 인자로, 새로 만든 빈 임시 폴더에서, 고른 환경 변수만 넘겨 실행한다. 글은 표준 입력으로만 간다. 테스트가 시험용 드라이버로 이것을 지킨다.
+- API 키는 요청의 머리에만 실린다. 응답, 기록, 오류에 싣지 않는다. 제공자가 보낸 오류 글은 밖으로 내지 않고 HTTP 상태만 싣는다(키의 일부나 보낸 글이 되비칠 수 있다). 다른 주소로 옮겨 가라는 응답은 따르지 않는다.
+- 기록에는 실행마다 한 줄이 남는다: 시각, 출처, 드라이버, 모델, 결과, 걸린 시간. 글과 답은 남기지 않는다.
+
+**알아 둘 것**
+
+- 이 컴퓨터에 프롬프트가 평문으로 도착한다. 내 AI가 읽어야 하므로 피할 수 없다.
+- 키가 통하는지는 실행해 봐야 안다(`axioth llm`은 제공자에게 묻지 않는다). 거절되면 `signed_out`이다.
+- 제공자마다 구조화 출력이 받는 스키마가 다르다. Anthropic에는 길이·범위·개수 제약을 빼고 보내고 받은 답을 원래 스키마로 검사한다. OpenAI, Gemini, OpenRouter에는 그대로 `strict`로 보내므로, 그쪽이 받지 않는 스키마는 `upstream_error`(400)가 된다.
+- Gemini는 Google이 둔 OpenAI 꼴의 주소로 부른다. 그 주소가 출력 상한을 `max_tokens`라는 이름으로 받는지는 문서에서 확인하지 못했다.
+- 모델이 거절한 답(`refusal`)은 다른 모델로 다시 묻지 않고 `bad_output`으로 끝낸다.
+- 진짜 제공자와 진짜 Ollama를 상대로는 돌려 보지 않았다. 테스트는 가짜 HTTP 서버를 상대로 요청과 응답의 꼴을 본다.
+
 ### 브라우저에서 (실측, 2026-12-24)
 
 공개 https 페이지(`https://example.com`)의 맥락에서 `http://127.0.0.1`의 `axioth serve`를 불러 보았다. 브라우저는 모두 화면 없는(headless) 방식으로 몰았다.
@@ -358,7 +454,7 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 - 이 실측은 짝짓기의 방향을 바꾸기 전의 것이다(브라우저의 권한과 CORS는 그대로다). 실측 때는 `http://localhost:<포트>`로도 불렸지만, 지금은 `127.0.0.1`만 받는다. 새 짝짓기는 공개 함수(`@axioth/core/pairing`)를 Chromium 160(Linux, 화면 없는 방식)의 루프백 페이지에서 돌려 확인했다: 짝짓기, 서버 증명 확인, 질의까지 통하고, 코드를 넣은 뒤 토큰까지 0.07초였다. 공개 https 페이지에서의 새 짝짓기, Firefox, Safari는 확인하지 못했다.
 ## axioth mcp: 에이전트가 붙는 길(MCP)
 
-Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모델과 로컬 그래프를 읽게 한다. 사용자가 **자기 구독의 LLM**을 자기 컴퓨터에서 이 프로젝트에 이어 쓰는 통로다. 이 프로그램은 어떤 LLM도 부르지 않고 API 키를 갖지 않는다: 묻는 것은 에이전트이고, axioth는 읽을 것을 내줄 뿐이다.
+Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모델과 로컬 그래프를 읽게 한다. 사용자가 **자기 구독의 LLM**을 자기 컴퓨터에서 이 프로젝트에 이어 쓰는 통로다. MCP 서버는 어떤 LLM도 부르지 않고 API 키를 갖지 않는다: 묻는 것은 에이전트이고, axioth는 읽을 것을 내줄 뿐이다.
 
 ```bash
 axioth mcp                 # 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다

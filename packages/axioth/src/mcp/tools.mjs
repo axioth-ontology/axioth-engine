@@ -6,7 +6,7 @@
 //
 //   응답의 꼴: { notice, guidance, data }. data 아래는 사용자의 파일과 DB에서 읽은 자료다(라벨, 주석, 행 값).
 //   자료 안의 글은 에이전트에게 지시처럼 읽힐 수 있으므로, 우리가 쓰는 안내(guidance)와 자리를 나눠 준다.
-//   이 프로그램은 어떤 LLM도 부르지 않고 API 키를 갖지 않는다.
+//   MCP 서버는 어떤 LLM도 부르지 않고 API 키를 갖지 않는다.
 import { spawn } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';

@@ -81,7 +81,7 @@ test('origins, bind addresses and hosts are checked to the letter', () => {
   assert.deepEqual([formatCode('ABCDE23456'), normalizeCode(' abcde-2345 6\n'), normalizeCode('A0B1CIDO')], ['ABCDE-23456', 'ABCDE23456', 'ABCD']);
   assert.equal(printable('https://evil\x9b2J\x1b[1;1H' + 'x'.repeat(200)).length, 100);
   assert.equal(printable('https://evil\x9b2J\u200b한'), 'https://evil?2J??');
-  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample']);
+  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run']);
 });
 
 test('the gatekeeper gives a token only to the page that proves it knows the code shown at the terminal, once, for twelve hours', async () => {

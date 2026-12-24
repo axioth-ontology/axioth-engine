@@ -21,7 +21,7 @@ export const PAIR_KDF = Object.freeze({ name: 'PBKDF2', hash: 'SHA-256', iterati
 /** 코드 하나에 틀릴 수 있는 횟수. */
 export const PAIR_ATTEMPTS = 3;
 /** 청할 수 있는 범위. 기록에는 이 차례로 적는다. */
-export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample']);
+export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample', 'llm:run']);
 export const DEFAULT_PORT = 17880;
 /** 요청 하나를 기다리는 시간(밀리초)과, 답 하나에서 읽는 크기의 끝(바이트). 답하지 않거나 끝없이 보내는 상대가 페이지를 붙잡아 두지 못하게 한다. */
 export const PAIR_LIMITS = Object.freeze({ timeoutMs: 15_000, maxBytes: 64 * 1024 });

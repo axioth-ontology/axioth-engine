@@ -41,7 +41,7 @@ axioth mcp rows on | off | status
   axioth mcp token       axioth serve의 /mcp(HTTP)를 여는 로컬 토큰을 보인다. 없으면 만든다. --rotate는 새로 만든다
 
 무슨 도구가 몇 행을 돌려줬는지는 이 컴퓨터의 감사 기록(자료 폴더의 mcp-audit.jsonl)에 남는다. 값은 남기지 않는다.
-이 프로그램은 어떤 LLM도 부르지 않고 API 키를 갖지 않는다.`;
+MCP 서버는 어떤 LLM도 부르지 않고 API 키를 갖지 않는다.`;
 
 export default async function mcp(argv) {
   if (argv[0] === 'token') {
