@@ -188,7 +188,8 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
           if (!session) return reply(200, base);
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
           if (session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
-          const load = await graph.current().catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
+          // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
+          const load = await graph.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {

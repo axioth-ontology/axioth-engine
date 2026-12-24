@@ -46,11 +46,11 @@ export function dataQuads(turtle, id) {
 /**
  * 적재본 하나를 만들고 지금 쓰는 것으로 올린다.
  * @param {string} project 프로젝트 폴더
- * @param {{ data: string, model?: string | { path: string, kind: string, text: string }[], mappings?: { path: string, text: string }[], inference?: object, profile?: string, limits?: object, sample?: boolean, current?: boolean, store?: string }} input
+ * @param {{ data: string, model?: string | { path: string, kind: string, text: string }[], mappings?: { path: string, text: string }[], inference?: object, profile?: string, limits?: object, sample?: boolean, current?: boolean, store?: string, base?: string }} input
  *   data: Turtle(PREFIXES가 앞에 붙는다). model: Turtle 하나이거나 모델 파일들.
  * @returns {Promise<{ dir: string, id: string, manifest: object, files: object }>}
  */
-export async function makeLoad(project, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true, store: kind = KIND }) {
+export async function makeLoad(project, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true, store: kind = KIND, base }) {
   const dir = await storeDir(project);
   const id = newId(new Date(), null);
   const made = await candidate(dir, id);
@@ -72,7 +72,7 @@ export async function makeLoad(project, { data, model = [], mappings = [], infer
     await store.close();
   }
   const manifest = {
-    format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), store: store.engine, graph: dataGraph(id), maps: [], ...(sample ? { limitRows: 1 } : {}),
+    format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), store: store.engine, graph: dataGraph(id), maps: [], ...(base ? { base } : {}), ...(sample ? { limitRows: 1 } : {}),
     model: { hash: 'sha256:' + hash, graph: part.triples ? graph : null, files: await fileHashes(files), triples: part.triples }, mappings: await fileHashes(mappings), triples: { emitted: distinct, distinct, derived: inferred.inference.derived },
     inference: inferred.inference, warnings: [...warnings, ...inferred.warnings],
   };

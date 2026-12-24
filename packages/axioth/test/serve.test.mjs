@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
 import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
-import { describe } from '../src/serve/graph-host.mjs';
+import { describe, describeSettings } from '../src/serve/graph-host.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
@@ -722,4 +722,32 @@ test('what an old load did not record is null, not empty, and a path never shows
   assert.deepEqual(describe({ ...base, mappings: [{ path: 'm.ttl', sha256: 'aa' }], model: { files: [] } }).files, { mappings: [{ path: 'm.ttl', sha256: 'aa', contentHash: null }], model: [] });
   const paths = ['/home/kim/shop/m.ttl', 'C:\\Users\\kim\\m.ttl', 'C:m.ttl', '\\\\PC-KIM\\share\\m.ttl', '../kim/m.ttl', 'mappings/../../kim/m.ttl', 'mappings/m.ttl', 'a..b/m.ttl'];
   assert.deepEqual(describe({ ...base, mappings: paths.map((path) => ({ path, sha256: 'aa' })) }).files.mappings.map((f) => f.path), ['m.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'mappings/m.ttl', 'a..b/m.ttl']);
+});
+
+test('status tells a connection that may read the graph which base IRI and inference settings the load was made with', async (t) => {
+  const { project } = sandbox(t);
+  const inference = { rules: { inverse: false }, exclude: [E + 'title'], maxDerived: 5000 };
+  await makeLoad(project, { model: MODEL, data: DATA, inference, base: 'https://example.org/data/' });
+  const s = await server(t, project, { db: 'main', llm: { commands: {} } });
+  const { token } = await pair(s, APP);
+  const get = async (path, options) => (await call(s.port, 'GET', path, { origin: APP, token, ...options })).json;
+  const { load } = await get('/v1/status');
+  assert.equal(load.base, 'https://example.org/data/');
+  assert.deepEqual([load.inference.rules.inverse, load.inference.rules.subclass, load.inference.exclude, load.inference.maxDerived], [false, true, [E + 'title'], 5000]);
+  // 더하기만 했다: 전부터 있던 것은 다른 답의 load와 같다.
+  const { base: _base, inference: { rules: _rules, exclude: _exclude, maxDerived: _max, ...kept }, ...rest } = load;
+  assert.deepEqual({ ...rest, inference: kept }, (await get('/v1/loads')).loads[0]);
+  // graph:read가 없는 연결에는 전과 같은 것만 준다.
+  const { token: other } = await pair(s, DEV, ['db:schema']);
+  const narrow = (await get('/v1/status', { origin: DEV, token: other })).load;
+  assert.deepEqual(narrow, (await get('/v1/loads')).loads[0]);
+});
+
+test('status never gives a base that is a place on this computer or holds a password', () => {
+  const of = (base, exclude = []) => describeSettings({ base, inference: { profile: 'rdfs', rules: { subclass: true }, exclude, maxDerived: 1 } });
+  for (const base of ['https://example.org/data/', 'http://e/#', 'urn:shop:', 'tag:e,2026:x/']) assert.equal(of(base).base, base);
+  for (const base of ['file:///home/kim/shop/', 'postgres://kim:pw@10.0.0.1/shop', 'https://kim:pw@example.org/', 'C:\\Users\\kim', undefined]) assert.equal(of(base).base, null, String(base));
+  assert.deepEqual(of('urn:x:', ['http://e/a', 'file:///home/kim/a']).inference.exclude, ['http://e/a', null]);
+  // 옛 적재본: 적어 두지 않은 것은 null이다.
+  assert.deepEqual(describeSettings({}), { base: null, inference: null });
 });

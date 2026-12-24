@@ -3,6 +3,7 @@
 //   포인터가 바뀌면      새 일꾼에 새 적재본을 다 넣은 뒤에 갈아탄다. 그동안의 질의는 옛 일꾼이 답한다(잠깐 두 벌이 메모리에 있다).
 //   시간 제한            한 번에 하나씩 일을 주고, 정한 시간을 넘기면 일꾼을 끝내고 새로 띄운다(내장 저장소의 질의는 달리 끊을 수 없다).
 import { Worker } from 'node:worker_threads';
+import { isSnapshotIri } from '@axioth/core/snapshot';
 import { isPartial, readCurrent, readManifest } from '../loads.mjs';
 
 export class Timeout extends Error {}
@@ -87,10 +88,13 @@ export function graphHost(dir, { timeoutSeconds, startSeconds = 600 }) {
   }
 
   return {
-    /** 지금 답하는 적재본의 manifest와 표시(일부만 추론됨, 표본). 적재본이 없으면 NoLoad. */
-    async current() {
-      const slot = await sync();
-      return describe(slot.manifest);
+    /** 지금 답하는 적재본의 manifest와 표시(일부만 추론됨, 표본). settings: 무슨 설정으로 만들었는지도(describeSettings). 적재본이 없으면 NoLoad. */
+    async current({ settings = false } = {}) {
+      const { manifest } = await sync();
+      const load = describe(manifest);
+      if (!settings) return load;
+      const { base, inference } = describeSettings(manifest);
+      return { ...load, base, inference: load.inference && { ...load.inference, ...inference } };
     },
     /** @returns {Promise<{ result: any, load: ReturnType<typeof describe> }>} */
     async ask(op, args) {
@@ -125,4 +129,13 @@ export function describe(m) {
     inference: m.inference ? { profile: m.inference.profile, derived: m.inference.derived, ruleSetHash: m.inference.ruleSetHash ?? null, capped: m.inference.capped ?? null } : null,
     warnings: m.warnings ?? [],
   };
+}
+
+// 이름으로 쓰는 IRI만 내보낸다: 이 컴퓨터의 자리(file:), 접속 주소(postgres:), 비밀번호가 든 주소는 null로 바꾼다.
+const shownIri = (iri) => (isSnapshotIri(iri) && !/^https?:\/\/[^/?#]*@/i.test(iri) ? iri : null);
+
+/** 이 적재본을 만든 설정: 기준 IRI와 추론의 규칙 스위치, 뺀 용어, 파생 상한. 적어 두지 않은 것과 내보내지 않는 것은 null이다. */
+export function describeSettings(m) {
+  const i = m.inference;
+  return { base: shownIri(m.base), inference: i ? { rules: i.rules ?? null, exclude: Array.isArray(i.exclude) ? i.exclude.map(shownIri) : null, maxDerived: i.maxDerived ?? null } : null };
 }

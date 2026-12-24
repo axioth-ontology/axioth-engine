@@ -467,6 +467,17 @@ const answer = await session.fetch('/v1/query', { method: 'POST', headers: { 'co
 - **포트**: 기본 17880. 쓰이고 있으면 17899까지 다음 번호로 옮기고 **경고한다**: 페이지는 기본 포트부터 찾으므로 거기 있는 프로그램이 먼저 답한다. 그것이 내가 띄운 것이 아니면 무엇인지 확인하고, 페이지에는 옮겨 간 주소를 직접 적는다. 기본 포트의 프로그램은 터미널의 코드를 받아도 연결을 얻지 못한다(위 "이 방식이 막는 것"). `--port`로 준 포트가 쓰이고 있으면 옮기지 않고 그만둔다.
 - **`--allow-origin`**: 이 컴퓨터의 주소(`http://127.0.0.1:3178`)를 허용하면 그 포트를 잡는 아무 프로그램이나 그 출처의 페이지를 내놓을 수 있다. 그 포트에서 내 개발 서버가 돌 때만 켠다.
 
+### 무슨 설정으로 만든 적재본인가
+
+`graph:read`를 승인받은 연결이면 `GET /v1/status`의 `load`에 그 적재본을 만든 설정이 더 붙는다. 다른 답의 `load`에는 붙지 않는다.
+
+```json
+"base": "https://example.org/data/",
+"inference": { "profile": "rdfs-plus", "derived": 120, "ruleSetHash": "sha256:…", "capped": null, "rules": { "subclass": true, "inverse": false, "…": true }, "exclude": ["https://example.org/ns#partOf"], "maxDerived": 100000 }
+```
+
+`rules`는 규칙 스위치, `exclude`는 뺀 용어, `maxDerived`는 그 적재본에 건 파생 상한이다. 적어 두지 않은 것은 `null`이다. `http(s):`, `urn:`, `tag:`가 아닌 IRI와 사용자 이름이나 비밀번호가 든 주소도 `null`로 준다(이 컴퓨터의 경로와 접속 주소가 나가지 않게). 항목이 아예 없으면 이것을 모르는 옛 프로그램이거나 `graph:read`가 없는 연결이다.
+
 ### 무엇으로 만든 적재본인가
 
 `load.files`는 그 적재본을 만든 매핑과 모델 파일이다. 페이지는 이것으로 "이 적재본이 프로젝트의 지금 모델로 만든 것인가"를 견준다. `GET /v1/status`의 `load`, `GET /v1/loads`의 적재본마다, 그래프의 답마다 붙는다(범위는 그대로 `graph:read`이고, `status`는 토큰이 있을 때만 준다).
