@@ -1,7 +1,10 @@
 // axioth llm: axioth serve --llm이 실행할 "내 AI"의 설정. 무엇이 준비됐는지 보고, API 키를 이 컴퓨터에 넣고, 먼저 쓸 것을 고르고, 한 번 불러 본다.
 // 키는 설정 폴더의 llm.json(나만 읽는 파일)에만 둔다. 이 명령은 Workspace를 부르지 않는다.
 import { parseArgs } from 'node:util';
+import { openBrowser } from '../browser.mjs';
 import { ask, tty } from '../prompt.mjs';
+import { safe } from '../screen.mjs';
+import { chatgptAuth, chatgptFile, planAllowed, readChatgpt, USAGE_URL } from '../serve/llm/chatgpt-auth.mjs';
 import { PROVIDERS } from '../serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { createLlm } from '../serve/llm/runner.mjs';
@@ -15,6 +18,11 @@ export const HELP = `axioth llm <명령> [옵션]
 
   axioth llm                          쓸 수 있는 AI와 그 상태(준비됨, 없음, 로그인 안 됨, 키 없음)
                                       이 컴퓨터에 깔린 Codex와 Claude Code는 로그인해 두었으면 바로 준비된 것으로 나온다
+  axioth llm login chatgpt            Codex 없이 ChatGPT 계정으로 로그인한다. 브라우저에서 허락하면 내 ChatGPT 요금제로 돈다
+      --new                           저장된 계정 말고 새 계정(또는 다른 워크스페이스)으로 로그인한다
+      --account <번호>                저장된 계정이 여럿일 때 고른다. 번호는 axioth llm에 보인다
+      --no-browser                    브라우저를 열지 않고 주소만 보인다(이 컴퓨터의 브라우저로 열어야 한다)
+  axioth llm logout chatgpt           ChatGPT 로그인을 해지하고 이 컴퓨터의 토큰을 지운다
   axioth llm key set <제공자>         API 키를 이 컴퓨터에 넣는다. 제공자: ${PROVIDER_NAMES}
       --model <모델>                  이 키로 쓸 모델. 여러 번 쓸 수 있다. 페이지는 여기 적은 모델만 고를 수 있다
                                       키는 묻는 말에 답하거나 표준 입력으로 준다(명령줄에 적지 않는다: 기록에 남는다)
@@ -26,7 +34,7 @@ export const HELP = `axioth llm <명령> [옵션]
       --model <모델>
       --echo                          가짜 드라이버 echo를 목록에 넣는다
 
-키와 설정은 이 컴퓨터의 설정 폴더(llm.json, 나만 읽는 파일)에 둔다. 브라우저에도 Axioth의 서버에도 가지 않는다.
+키와 설정은 이 컴퓨터의 설정 폴더(llm.json, ChatGPT 로그인은 chatgpt.json. 나만 읽는 파일)에 둔다. 브라우저에도 Axioth의 서버에도 가지 않는다.
 페이지가 이 AI를 쓰게 하려면 axioth serve --llm으로 띄운다. 켜지 않으면 페이지는 AI에 닿지 못한다.`;
 
 const stateText = (d) => (d.ready ? '준비됨' : !d.installed ? '없음' : !d.signedIn ? (d.kind === 'api-key' ? '키 없음' : '로그인 안 됨') : '모델 없음');
@@ -40,13 +48,52 @@ async function status(drivers) {
     if (d.detail && !d.ready) console.log(`${' '.repeat(22)}${d.detail}`);
     if (d.notice && (d.ready || d.kind !== 'cli')) console.log(`${' '.repeat(22)}${d.notice}`);
   }
+  const { accounts, session } = await readChatgpt();
+  if (accounts.length) {
+    console.log('\nChatGPT 계정');
+    accounts.forEach((a, i) => console.log(`  ${i + 1}  ${safe(a.email ?? '(이메일 없음)')}${a.clientId === session?.clientId ? '  로그인됨' : ''}`));
+  }
   console.log(`\n설정 파일  ${llmFile()}`);
   return 0;
 }
 
-export default async function llm(argv) {
+/** axioth llm login|logout chatgpt. 토큰은 화면에 내지 않는다. */
+async function chatgptLogin(command, values, { auth = chatgptAuth(), open = openBrowser } = {}) {
+  if (command === 'logout') {
+    const done = await auth.logout();
+    if (done === 'none') console.log('ChatGPT에 로그인돼 있지 않습니다.');
+    else if (done === 'revoked') console.log('ChatGPT 로그인을 해지하고 이 컴퓨터의 토큰을 지웠습니다.');
+    else console.error(`이 컴퓨터의 토큰은 지웠지만, OpenAI에서 해지됐는지 확인하지 못했습니다. ChatGPT의 설정에서 Axioth의 연결을 끊으세요: ${USAGE_URL}`);
+    return done === 'unconfirmed' ? 1 : 0;
+  }
+  const { accounts, session } = await readChatgpt();
+  if (values.new && values.account !== undefined) throw new Error('--new와 --account는 함께 쓰지 않습니다.');
+  const picked = values.account === undefined ? 0 : Number(values.account) - 1;
+  if (values.account !== undefined && !accounts[picked]) throw new Error(`그런 번호의 계정이 없습니다: ${values.account}. axioth llm으로 번호를 보세요.`);
+  const account = values.new ? null : accounts[picked] ?? null;
+  // 살아 있는 로그인을 말없이 덮지 않는다: 덮으면 해지할 길이 없어진다.
+  if (session && (planAllowed(session) || account?.clientId !== session.clientId)) {
+    const current = safe(accounts.find((a) => a.clientId === session.clientId)?.email ?? '저장된 계정');
+    if (account?.clientId === session.clientId) { console.log(`이미 ChatGPT에 로그인돼 있습니다: ${current}`); return 0; }
+    throw new Error(`이미 ${current}로 로그인돼 있습니다. 계정을 바꾸려면 먼저 axioth llm logout chatgpt를 실행하세요.`);
+  }
+  console.log('Continue with ChatGPT');
+  console.log('Axioth의 AI 기능이 내 ChatGPT 요금제를 쓰도록 허락합니다. 비밀번호는 ChatGPT의 화면에만 입력합니다.');
+  const who = await auth.login({ account, consent: Boolean(session), open: async (url) => {
+    const opened = !values['no-browser'] && (await open(url));
+    console.log(`${opened ? '브라우저를 열었습니다. 열리지 않았으면' : '이 컴퓨터의 브라우저에서'} 이 주소를 여세요:\n\n${url}\n\n기다리는 중입니다. 그만두려면 Ctrl+C.`);
+  } });
+  console.log(`로그인했습니다${who.email ? `: ${safe(who.email)}` : ''} (${chatgptFile()}, 나만 읽는 파일)`);
+  if (!who.plan) { console.error('ChatGPT 요금제를 쓰는 것은 허락되지 않아 아직 쓸 수 없습니다. axioth llm login chatgpt를 다시 실행해 허락하거나, API 키(axioth llm key set)를 쓰세요.'); return 1; }
+  console.log(`이제 Axioth의 AI 요청이 내 ChatGPT 요금제를 씁니다. 사용량을 보거나 한도를 정하는 곳: ${USAGE_URL}`);
+  if (!who.models.length) console.log('쓸 수 있는 모델의 목록은 아직 받지 못했습니다. axioth llm으로 다시 확인하세요.');
+  return 0;
+}
+
+/** @param {string[]} argv @param {{ auth?: ReturnType<typeof chatgptAuth>, open?: (url: string) => Promise<boolean> }} [chatgpt] 시험용 */
+export default async function llm(argv, chatgpt) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    model: { type: 'string', multiple: true }, driver: { type: 'string' }, echo: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    model: { type: 'string', multiple: true }, driver: { type: 'string' }, echo: { type: 'boolean' }, new: { type: 'boolean' }, account: { type: 'string' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const [command = 'status', ...rest] = positionals;
@@ -56,6 +103,11 @@ export default async function llm(argv) {
   const known = drivers.map((d) => d.id);
 
   if (command === 'status') return status(drivers);
+
+  if (command === 'login' || command === 'logout') {
+    if (rest.length !== 1 || rest[0] !== 'chatgpt') throw new Error(`axioth llm ${command} chatgpt. 로그인으로 쓰는 AI는 chatgpt뿐입니다(Codex와 Claude Code는 그 프로그램에서 로그인합니다).`);
+    return chatgptLogin(command, values, chatgpt).catch((e) => { throw e.extra?.detail === 'login_busy' ? new Error('다른 axioth가 ChatGPT 로그인을 고치고 있습니다. 잠시 뒤 다시 실행하세요.') : e; });
+  }
 
   if (command === 'key') {
     const [action, provider] = rest;

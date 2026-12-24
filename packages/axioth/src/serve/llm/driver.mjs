@@ -25,6 +25,7 @@
  * @property {string} user
  * @property {object} schema       checkSchema를 지난 JSON 스키마
  * @property {number} maxTokens
+ * @property {string} [origin]    글을 보낸 페이지의 출처(axioth llm test는 axioth-llm-test). 약관이 쓰는 곳을 정한 드라이버만 본다
  * @property {AbortSignal} signal  취소나 시간 초과면 꺼진다. 드라이버는 하던 일(요청, 자식 프로세스)을 끝내야 한다
  *
  * @typedef {object} DriverResult
@@ -36,7 +37,7 @@
  * @typedef {object} Driver
  * @property {string} id      이름. 영문 소문자, 숫자, 줄표
  * @property {string} label   사람에게 보일 이름
- * @property {'cli' | 'local' | 'api-key' | 'test'} kind
+ * @property {'cli' | 'local' | 'api-key' | 'test'} kind  cli: 내가 로그인한 구독으로 돈다(이 컴퓨터의 도구, ChatGPT 로그인)
  * @property {boolean} [experimental]  약관 확인 전인 길(화면이 따로 동의를 받는다)
  * @property {string} [notice]         연결 화면에 보일 한 줄: 누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유 같은 것
  * @property {boolean} [needsModel]    모델 목록이 비면 쓸 수 없는가

@@ -138,7 +138,7 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         if (driver.needsModel && !used) throw new LlmError('not_installed', s.detail ? { detail: s.detail } : {});
         // 4. 부른다. 여기서부터 사용량을 쓸 수 있으므로 센다.
         starts.push(now());
-        work = driver.run({ model: used, system, user, schema, maxTokens, signal: control.signal });
+        work = driver.run({ model: used, system, user, schema, maxTokens, signal: control.signal, origin });
         const result = await Promise.race([work, stopped]);
         // 5. 답: JSON 하나, 스키마에 맞아야 한다. 맞지 않는 답은 돌려주지 않는다.
         let data = result?.data;

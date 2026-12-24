@@ -141,7 +141,7 @@ async function server(t, llm) {
 }
 
 test('the registry lists the local tools first, each with a line about whose login runs where', () => {
-  assert.deepEqual(REGISTRY.map((e) => e.id), ['codex', 'claude-code', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
+  assert.deepEqual(REGISTRY.map((e) => e.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
   for (const notice of [CLAUDE_NOTICE, CODEX_NOTICE]) assert.match(notice, /내 컴퓨터에 깔린 .+를 내가 직접 로그인한 계정으로 실행합니다\. Axioth는 로그인 정보를 읽거나 보내지 않고/);
 });
 

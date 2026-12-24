@@ -192,7 +192,7 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   // 목록: 드라이버마다 상태가, 그리고 한도가 온다. 키도 주소도 없다.
   const list = await call(s.port, 'GET', '/v1/llm', { origin: DEV, token });
   assert.equal(list.status, 200);
-  assert.deepEqual(list.json.drivers.map((d) => d.id), ['codex', 'claude-code', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
+  assert.deepEqual(list.json.drivers.map((d) => d.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
   assert.deepEqual(list.json.drivers.at(-1), { id: 'echo', label: 'Echo (가짜 답)', kind: 'test', installed: true, signedIn: true, models: ['echo'], defaultModel: 'echo', detail: '스키마에 맞는 고정 답을 돌려줍니다. AI를 부르지 않습니다.', ready: true });
   assert.deepEqual(list.json.drivers.find((d) => d.id === 'anthropic'), { id: 'anthropic', label: 'Anthropic API 키', kind: 'api-key', installed: true, signedIn: false, models: [], defaultModel: null, detail: 'axioth llm key set anthropic --model <모델>로 키를 넣으세요.', ready: false });
   assert.deepEqual(list.json.limits, { concurrent: 1, perHour: 60, remaining: 60, busy: false, timeoutMs: { default: 120_000, min: 1000, max: 600_000 }, maxTokens: { default: 6000, min: 1, max: 32_000 } });
@@ -235,7 +235,7 @@ test('only one shape of request runs: text, a schema, and names from the list', 
     assert.deepEqual([r.status, r.json.ok, r.json.error, r.json.field], [400, false, 'request', field], JSON.stringify(change));
   }
   assert.deepEqual((await run({ ...ASK, model: 'gpt-unknown' })).json.allowed, ['echo']);
-  assert.deepEqual((await run({ ...ASK, driver: 'nope' })).json.allowed, ['codex', 'claude-code', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo', 'proc']);
+  assert.deepEqual((await run({ ...ASK, driver: 'nope' })).json.allowed, ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo', 'proc']);
   assert.deepEqual((await run({ ...ASK, schema: { type: 'object', not: {} } })).json, { ok: false, error: 'request', field: 'schema', reason: 'unsupported', path: '/not' });
   // 본문은 JSON 객체여야 하고, 서버의 크기 상한이 그대로 걸린다.
   assert.equal((await call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: '[]' })).status, 400);
@@ -479,7 +479,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
   assert.deepEqual(Object.keys((await readLlmSettings()).keys).sort(), ['gemini', 'openai', 'openrouter']);
   // 고정한 주소: 표에 적힌 https 주소뿐이다.
   assert.deepEqual(Object.values(PROVIDERS).map((p) => p.url), ['https://api.anthropic.com/v1/messages', 'https://api.openai.com/v1/chat/completions', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', 'https://openrouter.ai/api/v1/chat/completions']);
-  assert.deepEqual(builtinDrivers().map((d) => d.id), ['codex', 'claude-code', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama']);
+  assert.deepEqual(builtinDrivers().map((d) => d.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama']);
   // 드라이버를 직접 불러도 키 없이는 요청이 나가지 않는다.
   const lone = apiKeyDriver('anthropic', { settings: async () => ({ keys: {} }), url: `${stray.url}/x` });
   await assert.rejects(lone.run({ model: 'm', system: '', user: 'u', schema: SCHEMA, maxTokens: 1, signal: new AbortController().signal }), (e) => e.code === 'signed_out');
@@ -578,7 +578,7 @@ test('the commands: axioth llm keeps the key out of the screen, and axioth serve
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).keys.openrouter.key, KEY);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal((await run(['llm', 'use', 'openrouter', '--model', 'anthropic/claude-haiku-5.5'])).code, 0);
-  assert.match((await run(['llm', 'use', 'sh'])).err, /드라이버: codex, claude-code, anthropic, openai, gemini, openrouter, ollama/);
+  assert.match((await run(['llm', 'use', 'sh'])).err, /드라이버: codex, claude-code, chatgpt, anthropic, openai, gemini, openrouter, ollama/);
   const status = await run(['llm']);
   assert.match(status.out, /openrouter   준비됨 .*← 먼저 씀/);
   assert.match(status.out, /anthropic    키 없음/);
