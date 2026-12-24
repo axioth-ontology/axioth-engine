@@ -59,6 +59,14 @@ test('what slipped past the text check in review is refused: keywords hidden bet
   assert.equal(checkQuery('SELECT * FR\\U0000004FM <urn:x> WHERE { ?s ?p ?o }', wide), 'external');
   assert.equal(checkQuery('\\u0044ROP ALL', wide), 'update');
   assert.equal(checkQuery('SELECT * WHERE { ?s ?p "caf\\u00e9" }', wide), null);
+  // 이름 안의 역슬래시 글자(ex:a\\#): 그 #은 주석의 시작이 아니다. 주석으로 보고 줄 끝까지 지우면 뒤의 SERVICE가 숨는다(재검토에서 통과했던 꼴).
+  assert.equal(checkQuery('PREFIX ex:<http://e/> SELECT * { BIND(ex:a\\# AS ?z) SERVICE <http://127.0.0.1:18999/s> { ?a ?b ?c }\n}', wide), 'external');
+  assert.equal(checkQuery('PREFIX ex:<http://e/> SELECT * FROM <urn:x> { ?s ex:a\\#b ?o }', wide), 'external');
+  assert.equal(checkQuery('PREFIX ex:<http://e/> SELECT * { ?s ex:a\\# ?o } ; DROP ALL', wide), 'update');
+  assert.equal(bare('ex:a\\# SERVICE').includes('SERVICE'), true);
+  // 진짜 주석과 문자열 안의 역슬래시는 그대로다.
+  assert.equal(checkQuery('PREFIX ex:<http://e/> SELECT * { ?s ex:a\\#b ?o } # SERVICE in a comment', wide), null);
+  assert.equal(checkQuery('SELECT * { ?s ?p "a\\"b # not a comment" } # FROM here', wide), null);
   // 비교 연산자와 진짜 IRI는 그대로 읽힌다.
   for (const ok of ['SELECT ?s WHERE { ?s <http://e/p> ?o FILTER(?o < 3 && ?o > 1) }', 'SELECT ?s WHERE { ?s ?p ?o FILTER(1<2 && 2>1) }', 'SELECT ?s WHERE { ?s <http://e/from#service> <urn:x:insert> }', 'ASK { <http://e/a> <http://e/b> "x<y>z" }'])
     assert.equal(checkQuery(ok, wide), null, ok);

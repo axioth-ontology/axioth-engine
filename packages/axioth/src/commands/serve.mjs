@@ -8,7 +8,7 @@ import { storeDir } from '../loads.mjs';
 import { findRoot, readSettings } from '../project.mjs';
 import { MAX_BODY, createApp } from '../serve/app.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
-import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
+import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
 const SCOPE_TEXT = { 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)' };
 
@@ -27,7 +27,7 @@ export const HELP = `axioth serve [옵션]
 
 범위: graph:read(질의, 적재본 목록, 모델 요약, 사실의 근거), db:schema(테이블과 열), db:sample(표본 행).
 브라우저는 읽기만 한다. 적재하고 지우는 일은 이 터미널의 명령(axioth load, loads)으로만 한다.
-DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다.
+DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 db 범위의 연결 요청도 받지 않는다.
 다른 컴퓨터에서 붙을 수 있게 열지 않는다(0.0.0.0은 받지 않는다). 페이지는 http://127.0.0.1:<포트>로만 부른다(localhost는 받지 않는다).`;
 
 const listen = (server, port) => new Promise((resolve, reject) => {
@@ -40,12 +40,12 @@ const listen = (server, port) => new Promise((resolve, reject) => {
 
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
- * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function, iterations?: number }} options
- *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다). iterations: 열쇠를 만드는 반복 수(시험용).
+ * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function }} options
+ *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
  * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, pending: () => number, close: () => Promise<void> }>}
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
-export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, iterations }) {
+export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {} }) {
   const settings = await readSettings(root);
   const dir = await storeDir(root);
   // 주소가 정해지기 전에 허용 출처의 꼴부터 본다.
@@ -81,8 +81,9 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
     if (bound === null) throw new Error(`포트 ${DEFAULT_PORT}~${DEFAULT_PORT + PORT_TRIES - 1}이 모두 쓰이고 있습니다.`);
   }
   // 문지기는 주소가 정해진 뒤에 만든다: 짝짓기의 증명이 이 주소에 묶인다.
-  const gate = gatekeeper({ origins: allowed, port: bound, notify, ...(iterations ? { iterations } : {}) });
   const db = typeof settings.db === 'string' && settings.db ? settings.db : null;
+  // DB를 열지 않는 프로젝트에서는 db 범위를 내주지 않는다: 청해도 거절한다(열리지 않을 것을 터미널에 허락해 달라고 띄우지 않는다).
+  const gate = gatekeeper({ origins: allowed, port: bound, notify, scopes: db ? SCOPES : SCOPES.filter((s) => !s.startsWith('db:')) });
   handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).

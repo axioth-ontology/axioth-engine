@@ -10,8 +10,11 @@
 //   범위      graph:read(질의, 적재본 목록, 모델), db:schema(테이블과 열), db:sample(표본 행). 쓰는 일은 범위에 없다: 브라우저는 적재를 시작하거나 지우지 못한다.
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { PAIR_ATTEMPTS, PAIR_KDF, PAIR_SCOPES, PAIR_VERSION, normalizeCode, pairingTranscript } from '@axioth/core/pairing';
 
-export const SCOPES = ['graph:read', 'db:schema', 'db:sample'];
+export { PAIR_VERSION, normalizeCode, pairingTranscript };
+
+export const SCOPES = [...PAIR_SCOPES];
 export const DEFAULT_ORIGINS = ['https://workspace.axioth.com', 'https://studio.axioth.com'];
 export const DEFAULT_PORT = 17880;
 /** 기본 포트가 쓰이고 있을 때 옮겨 가 볼 수. */
@@ -26,12 +29,11 @@ export const TOKEN_HOURS = 12;
  *   perMinute    출처 하나가 1분에 청할 수 있는 횟수
  *   sessions     살아 있는 토큰의 수
  *   codeLength   코드의 글자 수. 글자는 32가지이므로 글자마다 5비트다(10글자면 50비트)
- *   iterations   코드에서 열쇠를 만드는 PBKDF2-HMAC-SHA256의 반복 수. 증명을 엿본 쪽이 코드를 맞춰 보는 값을 비싸게 만든다
  */
-export const PAIRING = { seconds: 120, attempts: 3, perOrigin: 3, pending: 12, perMinute: 6, sessions: 20, codeLength: 10, iterations: 600_000 };
+export const PAIRING = { seconds: 120, attempts: PAIR_ATTEMPTS, perOrigin: 3, pending: 12, perMinute: 6, sessions: 20, codeLength: 10 };
+/** 코드에서 열쇠를 만드는 계산은 버전에 묶인 상수다(@axioth/core/pairing의 PAIR_KDF). 바꿀 손잡이가 없다: 페이지도 서버도 응답이나 옵션으로 약하게 만들 수 없다. */
 /** 코드의 글자: 헷갈리는 것(0과 O, 1과 I)을 뺀 32가지. */
 export const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-export const PAIR_VERSION = 'axioth-pair/1';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1']);
 const derive = promisify(pbkdf2);
@@ -60,32 +62,29 @@ export function checkBind(host = '127.0.0.1') {
 const sha256 = (text) => createHash('sha256').update(text).digest();
 const b64url = (bytes) => bytes.toString('base64url');
 
-/** 사람이 적은 코드를 정해진 꼴로: 대문자로 바꾸고 코드의 글자가 아닌 것(줄표, 빈칸)을 뺀다. */
-export const normalizeCode = (text) => String(text).toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '');
 /** 코드를 읽기 좋게 다섯 글자씩 끊는다. */
 export const formatCode = (code) => code.replace(/(.{5})(?=.)/g, '$1-');
 
 /**
- * 짝짓기의 계산. 서버와 페이지가 같은 계산을 한다(페이지는 WebCrypto의 PBKDF2와 HMAC으로).
- *   열쇠   PBKDF2-HMAC-SHA256(코드, salt, iterations) 32바이트. 코드는 normalizeCode를 거친 글, salt는 base64url을 푼 바이트
- *   기록   아래 일곱 줄을 줄바꿈(\n)으로 이은 글. 무엇에 대한 증명인지를 못박는다
+ * 짝짓기의 계산. 페이지는 같은 계산을 WebCrypto로 한다(@axioth/core/pairing). 상수와 기록의 꼴은 거기서 가져오고, 계산은 여기서 Node의 crypto로 따로 한다.
+ *   열쇠   PBKDF2-HMAC-SHA256(코드, salt, 60만 번) 32바이트. 코드는 normalizeCode를 거친 글, salt는 base64url을 푼 바이트
+ *   기록   pairingTranscript의 일곱 줄. 무엇에 대한 증명인지를 못박는다
  *   증명   base64url(HMAC-SHA256(열쇠, 역할 + "\n" + 기록 [+ "\n" + 토큰]))
  */
-export async function pairingKey(code, salt, iterations) {
-  return derive(normalizeCode(code), Buffer.from(salt, 'base64url'), iterations, 32, 'sha256');
+export async function pairingKey(code, salt) {
+  return derive(normalizeCode(code), Buffer.from(salt, 'base64url'), PAIR_KDF.iterations, PAIR_KDF.bytes, 'sha256');
 }
-/** @param {{ origin: string, authority: string, request: string, client: string, server: string, scopes: string[] }} t authority: 페이지가 부른 주소 "127.0.0.1:<포트>" */
-export const pairingTranscript = ({ origin, authority, request, client, server, scopes }) => [PAIR_VERSION, origin, authority, request, client, server, scopes.join(' ')].join('\n');
 /** @param {Buffer} key @param {'client' | 'server'} role @param {string} transcript @param {string} [token] 서버의 증명에는 내주는 토큰도 넣는다 */
 export const pairingProof = (key, role, transcript, token) => createHmac('sha256', key).update(role + '\n' + transcript + (token ? '\n' + token : '')).digest('base64url');
 
 /**
  * 짝짓기와 토큰의 장부. 시계와 난수를 바꿔 끼울 수 있다(시험용).
- * @param {{ origins: string[], port: number, notify?: (event: object) => void, now?: () => number, random?: (n: number) => Buffer, iterations?: number }} options
+ * @param {{ origins: string[], port: number, scopes?: string[], notify?: (event: object) => void, now?: () => number, random?: (n: number) => Buffer }} options
+ *   scopes: 이 서버가 내줄 수 있는 범위. DB를 열지 않는 서버는 db 범위를 빼고 준다: 열리지 않을 것을 허락해 달라고 터미널에 띄우지 않는다.
  *   notify: 터미널에 알릴 일. { type: 'code', origin, scopes, code, seconds, waiting } | { type: 'paired', origin, scopes, expiresAt } | { type: 'locked' | 'expired', origin }
  *   코드는 notify로만 나간다. HTTP 응답에는 싣지 않는다.
  */
-export function gatekeeper({ origins, port, notify = () => {}, now = Date.now, random = randomBytes, iterations = PAIRING.iterations }) {
+export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = () => {}, now = Date.now, random = randomBytes }) {
   const allowed = new Set(origins.map(checkOrigin));
   const authority = authorityOf(port);
   /** @type {Map<string, { origin: string, scopes: string[], created: number, attempts: number, transcript: string, key: Buffer }>} */
@@ -110,11 +109,13 @@ export function gatekeeper({ origins, port, notify = () => {}, now = Date.now, r
      * 코드를 만들어 터미널에 알리고(notify), 페이지에는 증명을 만드는 데 쓸 값들만 돌려준다.
      * @returns {Promise<{ status: number, body: object }>}
      */
-    async request(origin, { scopes, client }) {
+    async request(origin, { scopes, client, version }) {
       sweep();
       if (!allowed.has(origin)) return { status: 403, body: { error: 'origin' } };
+      // 다른 버전의 계산을 기대하는 페이지와는 하지 않는다(버전을 적지 않은 요청은 이 버전으로 본다).
+      if (version !== undefined && version !== PAIR_VERSION) return { status: 400, body: { error: 'version', supported: PAIR_VERSION } };
       if (typeof client !== 'string' || !/^[A-Za-z0-9_-]{22,86}$/.test(client)) return { status: 400, body: { error: 'client' } };
-      if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !SCOPES.includes(s)) || new Set(scopes).size !== scopes.length) return { status: 400, body: { error: 'scopes', allowed: SCOPES } };
+      if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !offered.includes(s)) || new Set(scopes).size !== scopes.length) return { status: 400, body: { error: 'scopes', allowed: offered } };
       const t = now();
       const times = (recent.get(origin) ?? []).filter((x) => t - x < 60_000);
       if (times.length >= PAIRING.perMinute) return { status: 429, body: { error: 'too_many' } };
@@ -127,9 +128,9 @@ export function gatekeeper({ origins, port, notify = () => {}, now = Date.now, r
       entry.transcript = pairingTranscript({ origin, authority, request: id, client, server, scopes: entry.scopes });
       // 자리를 먼저 잡고(한도가 동시에 온 요청에도 지켜지게) 열쇠를 만든다.
       requests.set(id, entry);
-      try { entry.key = await pairingKey(code, salt, iterations); } catch (e) { requests.delete(id); throw e; }
+      try { entry.key = await pairingKey(code, salt); } catch (e) { requests.delete(id); throw e; }
       notify({ type: 'code', origin, scopes: entry.scopes, code: formatCode(code), seconds: PAIRING.seconds, waiting: requests.size });
-      return { status: 202, body: { request: id, server, salt, kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations }, scopes: entry.scopes, expiresIn: PAIRING.seconds, attempts: PAIRING.attempts } };
+      return { status: 202, body: { request: id, server, salt, version: PAIR_VERSION, scopes: entry.scopes, expiresIn: PAIRING.seconds, attempts: PAIRING.attempts } };
     },
     /**
      * 페이지의 증명이 맞으면 토큰을 한 번 내준다. 응답에는 서버도 코드를 안다는 증명이 들어간다.

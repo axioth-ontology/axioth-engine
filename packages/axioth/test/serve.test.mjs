@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { createHmac, pbkdf2Sync } from 'node:crypto';
+import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
@@ -12,7 +16,7 @@ import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
-import { MIN_ITERATIONS, pagePair } from './helpers/pairing.mjs';
+import { pagePair } from './helpers/pairing.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const APP = 'https://workspace.axioth.com', STUDIO = 'https://studio.axioth.com', DEV = 'http://127.0.0.1:3178';
@@ -35,25 +39,24 @@ function call(port, method, path, { origin, token, body, headers = {}, host } = 
   });
 }
 
-/** 시험에서는 열쇠를 만드는 반복 수를 줄인다(기본값으로 하는 시험은 따로 있다). */
-const FAST = 1000;
-
 /**
- * 짝짓기를 끝까지 해 토큰을 받는다. 페이지가 하는 일 그대로다(helpers/pairing.mjs).
+ * 짝짓기를 끝까지 해 토큰을 받는다. 페이지가 쓰는 공개 함수 그대로다(helpers/pairing.mjs가 Origin을 붙여 준다).
  * @param {{ port: number, events: object[] }} s 서버. 사람은 터미널(events)에서 그 출처의 가장 새 코드를 읽어 페이지에 적는다
- * @param {{ code?: string, dial?: number }} [options] code: 사람이 적는 코드(없으면 터미널의 것). dial: 페이지가 부르는 포트(없으면 서버의 포트)
+ * @param {{ code?: string, dial?: number }} [options] code: 사람이 적는 코드. 한 번 적고 그만둔다(없으면 터미널의 것). dial: 페이지가 부르는 포트(없으면 서버의 포트)
  */
-function pair(s, origin, scopes = ['graph:read'], { code, dial = s.port, minIterations = FAST } = {}) {
+function pair(s, origin, scopes = ['graph:read'], { code, dial = s.port } = {}) {
+  let typed = 0;
   return pagePair({
-    call: (method, path, body) => call(dial, method, path, { origin, body }), origin, authority: `127.0.0.1:${dial}`, scopes, minIterations,
-    readCode: () => code ?? s.events.findLast((e) => e.type === 'code' && e.origin === origin).code,
+    call: (port, method, path, options) => call(port, method, path, options), origin, port: dial, scopes,
+    codes: () => (code ? (typed++ ? undefined : code) : s.events.findLast((e) => e.type === 'code' && e.origin === origin).code),
   });
 }
 
-/** 서버 하나를 띄운다. events: 터미널에 알린 일(코드는 여기에만 나온다). */
-async function server(t, project, { origins = [DEV], ...options } = {}) {
+/** 서버 하나를 띄운다. events: 터미널에 알린 일(코드는 여기에만 나온다). db: 프로젝트 설정에 적을 연결 이름. */
+async function server(t, project, { origins = [DEV], db, ...options } = {}) {
   const events = [], logs = [];
-  const s = await startServer({ root: project, port: 0, origins, iterations: FAST, notify: (e) => events.push(e), log: (line) => logs.push(line), ...options });
+  if (db) writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db }));
+  const s = await startServer({ root: project, port: 0, origins, notify: (e) => events.push(e), log: (line) => logs.push(line), ...options });
   t.after(() => s.close());
   return { ...s, events, logs };
 }
@@ -85,14 +88,14 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   let clock = Date.parse('2026-12-24T00:00:00Z');
   const seen = [];
   const PORT = 17880;
-  const make = (origins = [APP, DEV]) => gatekeeper({ origins, port: PORT, iterations: FAST, now: () => clock, notify: (e) => seen.push(e) });
+  const make = (origins = [APP, DEV]) => gatekeeper({ origins, port: PORT, now: () => clock, notify: (e) => seen.push(e) });
   const gate = make();
   const nonce = () => randomBytes(32).toString('base64url');
   /** 청하고, 터미널에 뜬 코드를 읽는다. */
   const ask = async (g, origin, scopes) => { const client = nonce(); const r = await g.request(origin, { scopes, client }); return { client, ...r, code: seen.findLast((e) => e.type === 'code')?.code }; };
   /** 페이지의 증명: 코드, 페이지가 부른 주소, 출처, 주고받은 값들에서 나온다. */
   const proofFor = async (a, code, { origin = APP, authority = `127.0.0.1:${PORT}`, scopes = a.body.scopes } = {}) => {
-    const key = await pairingKey(code, a.body.salt, a.body.kdf.iterations);
+    const key = await pairingKey(code, a.body.salt);
     const transcript = pairingTranscript({ origin, authority, request: a.body.request, client: a.client, server: a.body.server, scopes });
     return { key, transcript, proof: pairingProof(key, 'client', transcript) };
   };
@@ -106,8 +109,22 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   // 코드는 터미널에만 뜬다. 응답에는 증명을 만드는 데 쓸 값뿐이고, 코드도 이 서버의 주소도 없다.
   const a = await ask(gate, APP, ['db:schema', 'graph:read']);
   assert.equal(a.status, 202);
-  assert.deepEqual(Object.keys(a.body), ['request', 'server', 'salt', 'kdf', 'scopes', 'expiresIn', 'attempts']);
-  assert.deepEqual([a.body.kdf, a.body.scopes, a.body.expiresIn, a.body.attempts], [{ name: 'PBKDF2', hash: 'SHA-256', iterations: FAST }, ['graph:read', 'db:schema'], PAIRING.seconds, PAIRING.attempts]);
+  assert.deepEqual(Object.keys(a.body), ['request', 'server', 'salt', 'version', 'scopes', 'expiresIn', 'attempts']);
+  // 계산(해시, 반복 수)은 응답에 없다. 버전 글자에 묶인 상수다: 요청이나 응답으로 약하게 만들 수 없다.
+  assert.deepEqual([a.body.version, a.body.scopes, a.body.expiresIn, a.body.attempts, 'kdf' in a.body], [PAIR_VERSION, ['graph:read', 'db:schema'], PAIRING.seconds, PAIRING.attempts, false]);
+  assert.deepEqual([PAIR_VERSION, PAIR_KDF], ['axioth-pair/1', { name: 'PBKDF2', hash: 'SHA-256', iterations: 600_000, bytes: 32 }]);
+  assert.ok(Object.isFrozen(PAIR_KDF) && !('iterations' in PAIRING));
+  const weak = await gate.request(DEV, { scopes: ['graph:read'], client: nonce(), iterations: 1, kdf: { iterations: 1 }, salt: 'AAAA', code: 'AAAAA-AAAAA' });
+  assert.deepEqual([weak.status, Object.keys(weak.body).includes('kdf')], [202, false]);
+  gate.redeem(DEV, { request: weak.body.request, proof: 'x' }); gate.redeem(DEV, { request: weak.body.request, proof: 'x' }); gate.redeem(DEV, { request: weak.body.request, proof: 'x' });
+  // 다른 버전을 말하는 페이지와는 하지 않는다. 버전을 적지 않으면 이 버전이다.
+  assert.deepEqual(await gate.request(APP, { scopes: ['graph:read'], client: nonce(), version: 'axioth-pair/0' }), { status: 400, body: { error: 'version', supported: PAIR_VERSION } });
+  // DB를 열지 않는 서버는 db 범위를 내주지 않는다: 청하면 거절하고 터미널에 아무것도 띄우지 않는다.
+  const noDb = gatekeeper({ origins: [APP], port: PORT, scopes: ['graph:read'], notify: (e) => seen.push(e) });
+  const shown = seen.length;
+  for (const scopes of [['db:sample'], ['graph:read', 'db:schema'], ['db:schema', 'db:sample']]) assert.deepEqual(await noDb.request(APP, { scopes, client: nonce() }), { status: 400, body: { error: 'scopes', allowed: ['graph:read'] } });
+  assert.equal(seen.length, shown);
+  assert.equal((await noDb.request(APP, { scopes: ['graph:read'], client: nonce() })).status, 202);
   assert.deepEqual(seen[0], { type: 'code', origin: APP, scopes: ['graph:read', 'db:schema'], code: a.code, seconds: PAIRING.seconds, waiting: 1 });
   assert.match(a.code, /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}$/);
   assert.ok(!JSON.stringify(a.body).includes(normalizeCode(a.code)) && !JSON.stringify(a.body).includes(String(PORT)));
@@ -233,7 +250,7 @@ test('a request is refused by its Host, then by its Origin; CORS answers name th
 test('pairing over HTTP: the code appears only at the terminal, the page proves it knows it, and the server proves it too; tokens open only what was shown, only for that origin', async (t) => {
   const { project } = sandbox(t);
   const load = await makeLoad(project, { model: MODEL, data: DATA });
-  const s = await server(t, project);
+  const s = await server(t, project, { db: 'main' });
   const p = s.port;
   const first = await pair(s, APP, ['graph:read']);
   assert.equal(first.redeemed.status, 200);
@@ -244,7 +261,7 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   const token = first.token;
   // 사람이 코드를 적지 않으면(또는 틀리게 적으면) 토큰이 없다. 세 번 틀리면 그 요청은 끝난다.
   const wrong = await pair(s, DEV, ['graph:read', 'db:schema', 'db:sample'], { code: 'AAAAA-AAAAA' });
-  assert.deepEqual([wrong.redeemed.status, wrong.redeemed.json, wrong.token], [403, { error: 'code', attemptsLeft: 2 }, undefined]);
+  assert.deepEqual([wrong.redeemed.status, wrong.redeemed.json, wrong.token, wrong.error.reason], [403, { error: 'code', attemptsLeft: 2 }, undefined, 'stopped']);
   assert.deepEqual(s.events.findLast((e) => e.type === 'code').scopes, ['graph:read', 'db:schema', 'db:sample']);
   for (const left of [1, 0]) assert.deepEqual((await call(p, 'POST', '/v1/pair/token', { origin: DEV, body: { request: wrong.asked.json.request, proof: wrong.proof } })).json, { error: 'code', attemptsLeft: left });
   assert.deepEqual(s.events.at(-1), { type: 'locked', origin: DEV });
@@ -252,6 +269,15 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   // 예전 방식(페이지가 만든 값의 해시를 보내고 터미널에서 y)은 더 없다.
   assert.deepEqual((await call(p, 'POST', '/v1/pair', { origin: DEV, body: { challenge: 'a'.repeat(64), scopes: ['graph:read'] } })).json, { error: 'client' });
   assert.equal((await call(p, 'POST', '/v1/pair/token', { origin: DEV, body: { request: wrong.asked.json.request, verifier: 'x' } })).status, 404);
+
+  // 틀린 코드를 세 번 적으면 함수가 그만둔다(코드가 틀렸다고 알린다). 서버가 남은 횟수를 뭐라고 하든 세 번까지만 낸다.
+  const thrice = await pagePair({ call, origin: DEV, port: p, scopes: ['graph:read'], codes: () => 'BBBBB-BBBBB' });
+  assert.deepEqual([thrice.error.reason, thrice.exchanges.filter((x) => x.path === '/v1/pair/token').map((x) => x.json.attemptsLeft)], ['code', [2, 1, 0]]);
+  // 받은 토큰은 짝지은 그 주소로만 간다: 돌려받은 fetch는 경로만 받는다.
+  assert.deepEqual([first.session.address, first.session.scopes], [`http://127.0.0.1:${p}`, ['graph:read']]);
+  assert.equal((await first.session.fetch('/v1/status')).status, 200);
+  for (const path of ['http://evil.example/v1/status', '//evil.example/v1/status', 'v1/status', `http://localhost:${p}/v1/status`]) assert.throws(() => first.session.fetch(path), TypeError, path);
+  assert.deepEqual(first.exchanges.map((x) => x.host), [`127.0.0.1:${p}`, `127.0.0.1:${p}`, `127.0.0.1:${p}`]);
 
   // 토큰이 없거나, 틀렸거나, 다른 출처에서 쓰면 401. 답은 모두 같다.
   const q = { query: 'ASK { ?s ?p ?o }' };
@@ -272,7 +298,7 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
 
   // 상태: 토큰이 있으면 프로젝트와 적재본과 내 범위가 보인다.
   const status = (await call(p, 'GET', '/v1/status', { origin: APP, token })).json;
-  assert.deepEqual([status.name, status.api, status.project, status.load.id, status.scopes, status.db], ['axioth', 1, 'project', load.id, ['graph:read'], null]);
+  assert.deepEqual([status.name, status.api, status.project, status.load.id, status.scopes, status.db], ['axioth', 1, 'project', load.id, ['graph:read'], 'main']);
   assert.ok(Date.parse(status.expiresAt) - Date.now() > (TOKEN_HOURS - 1) * 3600_000);
   // 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없고, 아는 주소도 다른 메서드로는 열리지 않는다.
   for (const [method, path] of [['POST', '/v1/loads'], ['DELETE', '/v1/loads'], ['DELETE', `/v1/loads/${load.id}`], ['POST', '/v1/load'], ['PUT', '/v1/query'], ['POST', '/v1/update'], ['POST', '/v1/loads/use'], ['POST', '/mcp'], ['GET', '/'], ['GET', '/v1/query']]) {
@@ -455,21 +481,21 @@ test('a program sitting between the page and the server gets no token: the revie
   const { project } = sandbox(t);
   await makeLoad(project, { model: MODEL, data: DATA });
   // 진짜 서버. 가짜는 다른 포트에 있고, 페이지는 가짜만 부른다(가짜가 기본 포트를 먼저 잡은 상황).
-  const real = await server(t, project, { iterations: PAIRING.iterations });
+  const real = await server(t, project);
   const fake = await relay(t, real.port);
 
   // 1. 검토에서 통했던 공격: 가짜가 페이지의 요청을 Origin을 붙여 진짜에 그대로 넘긴다. 사람은 진짜 터미널에 뜬 코드를 페이지에 적는다.
-  const victim = await pair(real, STUDIO, ['graph:read'], { dial: fake.port, minIterations: MIN_ITERATIONS });
+  const victim = await pair(real, STUDIO, ['graph:read'], { dial: fake.port });
   // 진짜 서버는 코드를 띄웠고(요청은 넘어왔다), 사람은 그 코드를 적었다. 그래도 토큰은 나오지 않는다:
   // 페이지의 증명은 페이지가 부른 주소(가짜의 포트)에 묶여 있고, 진짜 서버는 자기 주소에 대한 증명만 받는다.
   assert.equal(real.events.filter((e) => e.type === 'code').length, 1);
-  assert.deepEqual([victim.redeemed.status, victim.redeemed.json, victim.token], [403, { error: 'code', attemptsLeft: 2 }, undefined]);
-  assert.deepEqual(fake.seen.map((x) => [x.path, x.status]), [['/v1/pair', 202], ['/v1/pair/token', 403]]);
+  assert.deepEqual([victim.redeemed.status, victim.redeemed.json, victim.token, victim.error.reason], [403, { error: 'code', attemptsLeft: 0 }, undefined, 'code']);
+  assert.deepEqual(fake.seen.map((x) => [x.path, x.status]), [['/v1/pair', 202], ['/v1/pair/token', 403], ['/v1/pair/token', 403], ['/v1/pair/token', 403]]);
   // 가짜가 본 것: 요청 번호, 서버의 임의 값, salt, 페이지의 증명. 코드와 토큰은 없다.
   const captured = fake.seen.map((x) => x.request + x.response).join('\n');
   assert.ok(!captured.includes(normalizeCode(victim.code)) && !captured.includes(victim.code) && !/"token"/.test(captured));
-  // 가짜가 엿본 증명을 진짜에 직접 내 봐도(주소를 맞춰서) 통하지 않는다. 그 증명은 다른 주소에 대한 것이다. 횟수만 닳아 코드가 죽는다.
-  for (const left of [1, 0]) assert.deepEqual((await call(real.port, 'POST', '/v1/pair/token', { origin: STUDIO, body: { request: victim.asked.json.request, proof: victim.proof } })).json, { error: 'code', attemptsLeft: left });
+  // 가짜가 엿본 증명을 진짜에 직접 내 봐도 통하지 않는다. 그 증명은 다른 주소에 대한 것이고, 코드는 이미 죽었다.
+  assert.equal((await call(real.port, 'POST', '/v1/pair/token', { origin: STUDIO, body: { request: victim.asked.json.request, proof: victim.proof } })).status, 404);
   assert.deepEqual(real.events.map((e) => e.type), ['code', 'locked']);
   // 토큰이 없으니 가짜는 질의하지 못한다.
   assert.equal((await call(real.port, 'POST', '/v1/query', { origin: STUDIO, body: { query: 'SELECT ?o WHERE { ?s ?p ?o }' } })).status, 401);
@@ -477,31 +503,108 @@ test('a program sitting between the page and the server gets no token: the revie
   assert.deepEqual(real.pending(), 0);
 
   // 2. 페이지가 진짜 서버를 직접 부르면 같은 흐름이 통한다(막힌 것은 사이에 낀 프로그램이다).
-  const direct = await pair(real, STUDIO, ['graph:read'], { minIterations: MIN_ITERATIONS });
+  const direct = await pair(real, STUDIO, ['graph:read']);
   assert.equal(direct.redeemed.status, 200);
   assert.equal((await call(real.port, 'POST', '/v1/query', { origin: STUDIO, token: direct.token, body: { query: 'ASK { ?s ?p ?o }' } })).json.value, true);
+});
 
-  // 3. 코드를 모르는 가짜 서버가 스스로 답하는 경우: 토큰이라며 무엇을 주든 서버의 증명을 만들 수 없어 페이지가 버린다.
-  const liar = createHttpServer(async (req, res) => {
+/** 코드를 모르는 가짜 서버. 첫 답(answer)을 마음대로 꾸미고, 토큰을 달라는 요청에는 지어낸 토큰과 증명을 준다. 받은 것은 적어 둔다. */
+async function liar(t, first) {
+  const got = [];
+  const s = createHttpServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
+    got.push({ path: req.url, body: JSON.parse(body) });
     const answer = req.url === '/v1/pair'
-      ? { request: 'r1', server: randomBytes(32).toString('base64url'), salt: randomBytes(16).toString('base64url'), kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: PAIRING.iterations }, scopes: JSON.parse(body).scopes, expiresIn: 120, attempts: 3 }
+      ? { request: randomBytes(16).toString('base64url'), server: randomBytes(32).toString('base64url'), salt: randomBytes(16).toString('base64url'), version: PAIR_VERSION, scopes: JSON.parse(body).scopes, expiresIn: 120, attempts: 3, ...first }
       : { token: randomBytes(32).toString('base64url'), scopes: ['graph:read'], expiresAt: new Date().toISOString(), proof: randomBytes(32).toString('base64url') };
     res.writeHead(req.url === '/v1/pair' ? 202 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
   });
-  await new Promise((r) => liar.listen(0, '127.0.0.1', r));
-  t.after(() => liar.close());
-  await assert.rejects(pair(real, STUDIO, ['graph:read'], { dial: liar.address().port, code: 'ABCDE-23456', minIterations: MIN_ITERATIONS }), /server proof/);
-  // 4. 계산을 싸게 시키는 가짜(증명을 엿보고 코드를 빨리 맞춰 보려는 것): 페이지가 증명을 내기 전에 그만둔다.
-  const cheap = await server(t, project, { iterations: 1000 });
-  await assert.rejects(pair(cheap, STUDIO, ['graph:read'], { minIterations: MIN_ITERATIONS }), /kdf/);
-  assert.equal(MIN_ITERATIONS, PAIRING.iterations);
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  t.after(() => s.close());
+  return { port: s.address().port, got, answers: () => got };
+}
+
+test('the page function leaves no way to break the three conditions the defence rests on: the dialled address, the fixed key derivation, the server proof', async (t) => {
+  const { project } = sandbox(t);
+  await makeLoad(project, { model: MODEL, data: DATA });
+  const real = await server(t, project);
+  const fake = await relay(t, real.port);
+  const code = () => real.events.findLast((e) => e.type === 'code').code;
+  /** 페이지의 fetch 노릇: Origin을 붙여 보낸다. 보낸 주소를 적어 둔다. */
+  const dialled = [];
+  const fetch = async (url, init = {}) => { const u = new URL(url); dialled.push(u.host); const r = await call(Number(u.port), init.method, u.pathname, { origin: STUDIO, body: init.body }); return { status: r.status, json: async () => r.json }; };
+
+  // 조건 1(재검토 A-1): 가짜를 거치면서 증명에는 진짜 주소를 넣는 페이지는 뚫렸다. 이 함수로는 그렇게 부를 수 없다.
+  // 주소를 줄 자리는 포트 번호 하나뿐이고, 요청과 증명이 그 번호에서 만든 같은 주소를 쓴다. 다른 이름으로 주소를 건네도 쓰이지 않는다.
+  const tricked = pairWithLocal({ port: fake.port, authority: `127.0.0.1:${real.port}`, address: `http://127.0.0.1:${real.port}`, host: `127.0.0.1:${real.port}`, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code });
+  await assert.rejects(tricked, (e) => e instanceof PairingError && e.reason === 'code');
+  assert.deepEqual([...new Set(dialled)], [`127.0.0.1:${fake.port}`]);
+  assert.ok(!real.events.some((e) => e.type === 'paired'));
+  // 가짜가 본 증명은 가짜의 주소에 대한 것이다: 진짜 주소로 계산한 증명과 다르다(진짜 주소의 것이었다면 진짜 서버가 받았을 것이다).
+  const asked = JSON.parse(fake.seen[0].response), sent = JSON.parse(fake.seen[0].request);
+  const key = pbkdf2Sync(normalizeCode(code()), Buffer.from(asked.salt, 'base64url'), PAIR_KDF.iterations, 32, 'sha256');
+  const proofAt = (port, k = key) => createHmac('sha256', k).update('client\n' + pairingTranscript({ origin: STUDIO, authority: `127.0.0.1:${port}`, request: asked.request, client: sent.client, server: asked.server, scopes: ['graph:read'] })).digest('base64url');
+  assert.deepEqual(fake.seen.slice(1).map((x) => JSON.parse(x.request).proof), [proofAt(fake.port), proofAt(fake.port), proofAt(fake.port)]);
+  assert.notEqual(proofAt(fake.port), proofAt(real.port));
+  // 이름으로는 부를 수 없다: localhost(::1로 풀려 다른 프로그램에 닿을 수 있다), 주소 글, 범위를 벗어난 수.
+  for (const port of ['localhost', `localhost:${real.port}`, `127.0.0.1:${real.port}`, `http://127.0.0.1:${real.port}`, String(real.port), 80, 70000, 1.5, null, {}])
+    await assert.rejects(pairWithLocal({ port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'port', String(port));
+  assert.deepEqual([serveAuthority(17880), CLIENT_PORT, DEFAULT_PORT], ['127.0.0.1:17880', 17880, 17880]);
+  assert.throws(() => serveAuthority('localhost:17880'), PairingError);
+
+  // 조건 2(재검토 A-2): 가짜 서버가 반복 수 1을 부르면 증명을 엿본 쪽이 코드를 빨리 맞춰 본다. 이 함수는 응답의 계산을 쓰지 않는다:
+  // 반복 수는 버전에 묶인 상수라, 가짜가 무엇을 부르든 페이지가 내는 증명은 60만 번으로 만든 열쇠의 것이다.
+  const cheap = await liar(t, { kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 1 }, iterations: 1 });
+  await assert.rejects(pairWithLocal({ port: cheap.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'server');
+  const [knock] = cheap.got;
+  assert.deepEqual(cheap.got.map((x) => x.path), ['/v1/pair', '/v1/pair/token']);
+  // 가짜가 아는 값(자기가 준 salt와 임의 값)으로 견준다: 1번으로 만든 열쇠의 증명이 아니고, 60만 번으로 만든 열쇠의 증명이다.
+  const again = await liar(t, { request: 'R'.repeat(22), server: 'S'.repeat(43), salt: Buffer.alloc(16, 7).toString('base64url'), kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 1 } });
+  await assert.rejects(pairWithLocal({ port: again.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'server');
+  const made = (iterations) => createHmac('sha256', pbkdf2Sync('ABCDE23456', Buffer.alloc(16, 7), iterations, 32, 'sha256'))
+    .update('client\n' + pairingTranscript({ origin: STUDIO, authority: `127.0.0.1:${again.port}`, request: 'R'.repeat(22), server: 'S'.repeat(43), client: again.got[0].body.client, scopes: ['graph:read'] })).digest('base64url');
+  assert.equal(again.got[1].body.proof, made(600_000));
+  assert.notEqual(again.got[1].body.proof, made(1));
+  // 다른 버전을 말하는 상대(약한 계산의 옛 버전으로 끌어내리려는 것)에게는 증명을 내지 않는다. 답의 꼴이 다른 상대에게도 그렇다.
+  for (const first of [{ version: 'axioth-pair/0' }, { version: undefined }, { salt: 'not base64 !' }, { server: 'a\nb'.padEnd(30, 'x') }, { request: 5 }]) {
+    const other = await liar(t, first);
+    await assert.rejects(pairWithLocal({ port: other.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'version', JSON.stringify(first));
+    assert.deepEqual(other.got.map((x) => x.path), ['/v1/pair']);
+  }
+  // 페이지는 버전을 말하고 청한다. 응답이 돌려준 범위가 아니라 자기가 청한 범위를 증명에 넣는다.
+  assert.equal(knock.body.version, PAIR_VERSION);
+  const widened = await liar(t, { scopes: ['graph:read', 'db:schema', 'db:sample'] });
+  const w = await pairWithLocal({ port: widened.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).catch((e) => e);
+  assert.equal(w.reason, 'server');
+
+  // 조건 3: 서버의 증명이 맞아야만 토큰이 돌아온다. 가짜가 준 토큰은 어디로도 돌아오지 않는다(함수는 던질 뿐이다).
+  const plain = await liar(t, {});
+  const outcome = await pairWithLocal({ port: plain.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).then((v) => ({ value: v }), (e) => ({ error: e }));
+  assert.deepEqual([outcome.value, outcome.error.reason, Object.keys(outcome.error).sort()], [undefined, 'server', ['name', 'reason']]);
+  assert.ok(!JSON.stringify(outcome.error).includes('token') || !/[A-Za-z0-9_-]{43}/.test(outcome.error.message));
+
+  // 그 밖의 잘못: 답하는 프로그램이 없음, 허용되지 않은 출처, 모르는 범위, 출처를 알 수 없음.
+  const free = await new Promise((resolve) => { const probe = createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+  await assert.rejects(pairWithLocal({ port: free, scopes: ['graph:read'], origin: STUDIO, fetch: () => Promise.reject(new Error('ECONNREFUSED')), readCode: code }), (e) => e.reason === 'unreachable');
+  const evil = async (url, init) => { const u = new URL(url); const r = await call(Number(u.port), init.method, u.pathname, { origin: 'https://evil.example', body: init.body }); return { status: r.status, json: async () => r.json }; };
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: 'https://evil.example', fetch: evil, readCode: code }), (e) => e.reason === 'refused' && e.status === 403 && e.error === 'origin');
+  // DB를 열지 않는 서버에 db 범위를 청하면 거절이고, 터미널에는 아무것도 뜨지 않는다.
+  const before = real.events.length;
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read', 'db:sample'], origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'refused' && e.status === 400 && e.error === 'scopes');
+  assert.equal(real.events.length, before);
+  for (const scopes of [[], ['graph:write'], 'graph:read', undefined]) await assert.rejects(pairWithLocal({ port: real.port, scopes, origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'scopes');
+  for (const origin of [undefined, '', 'null']) await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin, fetch, readCode: code }), (e) => e.reason === 'origin');
+  // 제대로 부르면 된다.
+  const ok = await pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code });
+  assert.match(ok.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((await call(real.port, 'POST', '/v1/query', { origin: STUDIO, token: ok.token, body: { query: 'ASK { ?s ?p ?o }' } })).json.value, true);
 });
 
 test('the command refuses to open on other addresses, shows the code only at the terminal, and warns when it had to leave the default port', async (t) => {
   const { project, env } = sandbox(t);
   await makeLoad(project, { model: MODEL, data: DATA });
+  writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'main' }));
   const run = (args) => new Promise((resolve) => { const c = spawn(process.execPath, [bin, 'serve', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }); let err = ''; c.stderr.on('data', (d) => { err += d; }); c.on('exit', (code) => resolve({ code, err })); });
   for (const [args, message] of [[['--host', '0.0.0.0'], /이 컴퓨터\(127\.0\.0\.1\)에만 엽니다\. 0\.0\.0\.0에는 열지 않습니다/], [['--allow-origin', '*'], /출처는 https/], [['--allow-origin', 'http://example.com'], /http는 이 컴퓨터/],
     [['--port', '80'], /--port는 1024에서/], [['--query-timeout', '0'], /--query-timeout/]]) {
@@ -522,13 +625,10 @@ test('the command refuses to open on other addresses, shows the code only at the
   const port = Number((await tty.until(/axioth serve: http:\/\/127\.0\.0\.1:(\d+) \(이 컴퓨터에서만 닿습니다\)/))[1]);
   await tty.until(/끝내려면 Ctrl\+C/);
   assert.match(tty.out, new RegExp(`허용 출처  https://workspace.axioth.com, https://studio.axioth.com, ${DEV}`));
-  assert.match(tty.out, /DB         열지 않음 \(프로젝트 설정에 db가 없습니다\)/);
+  assert.match(tty.out, /DB         연결 "main" \(프로젝트 설정\)/);
   assert.doesNotMatch(tty.out, /경고/);
   // 페이지가 연결을 청하면 터미널에 출처, 범위, 코드가 뜬다. 사람은 그 코드를 페이지에 적는다(여기서는 화면에서 읽어 온다).
-  const done = await pagePair({
-    call: (method, path, body) => call(port, method, path, { origin: DEV, body }), origin: DEV, authority: `127.0.0.1:${port}`, scopes: ['graph:read', 'db:sample'],
-    readCode: async () => (await tty.until(/연결 요청: http:\/\/127\.0\.0\.1:3178\n  범위   graph:read  그래프 읽기.*\n  범위   db:sample  DB의 표본 행\(행의 값이 페이지로 갑니다\)\n  코드   ([2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5})\n  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요\..*\n  120초 동안, 3번까지만 통합니다\. 청한 적이 없으면 아무것도 하지 마세요\.\n/))[1],
-  });
+  const done = await pagePair({ call, origin: DEV, port, scopes: ['graph:read', 'db:sample'], codes: async () => (await tty.until(/연결 요청: http:\/\/127\.0\.0\.1:3178\n  범위   graph:read  그래프 읽기.*\n  범위   db:sample  DB의 표본 행\(행의 값이 페이지로 갑니다\)\n  코드   ([2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5})\n  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요\..*\n  120초 동안, 3번까지만 통합니다\. 청한 적이 없으면 아무것도 하지 마세요\.\n/))[1] });
   assert.equal(done.redeemed.status, 200, JSON.stringify(done.redeemed?.json));
   await tty.until(/연결됨: http:\/\/127\.0\.0\.1:3178 \(graph:read, db:sample\)\. \d{4}-\d\d-\d\dT/);
   assert.equal((await call(port, 'POST', '/v1/query', { origin: DEV, token: done.token, body: { query: 'ASK { ?s ?p ?o }' } })).json.value, true);

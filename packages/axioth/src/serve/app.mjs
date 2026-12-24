@@ -1,7 +1,7 @@
 // axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
 // 이 컴퓨터의 브라우저가, 허락받은 출처의 페이지에서, 승인받은 범위만 읽는다. 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없다.
 //
-//   POST /v1/pair            짝짓기를 청한다 { scopes, client } → 202 { request, server, salt, kdf, … }. 코드는 터미널에만 뜬다
+//   POST /v1/pair            짝짓기를 청한다 { scopes, client, version? } → 202 { request, server, salt, version, … }. 코드는 터미널에만 뜬다
 //   POST /v1/pair/token      사람이 입력한 코드로 만든 증명을 낸다 { request, proof } → 200 { token, scopes, expiresAt, proof } | 403 코드가 틀림
 //   POST /v1/pair/revoke     토큰을 버린다
 //   GET  /v1/status          무엇이 떠 있는가. 토큰이 없으면 이름과 버전만
