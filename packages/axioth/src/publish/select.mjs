@@ -2,8 +2,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LIMITS, needsLoop } from '@axioth/core/inference';
+import { ruleSecondsFor } from '../inference.mjs';
 import { loadDir } from '../loads.mjs';
-import { derivedGraph, openStore } from '../store/graph-store.mjs';
+import { derivedGraph, kindOf, openStore } from '../store/graph-store.mjs';
 
 const plain = (name) => { try { return decodeURIComponent(name); } catch { return name; } };
 /** IRI의 끝 이름. */
@@ -54,12 +55,12 @@ export async function derivedFacts(dir, manifest, files, leftOut) {
 프로젝트 설정의 inference.maxDerived를 올리거나 규칙을 줄여 axioth infer로 끝까지 추론한 뒤 다시 발행하세요. 추론 없이 적재해도(axioth load --inference none) 됩니다.`);
   if (same.capped) throw capped();
   const graph = derivedGraph(manifest.id);
-  const store = await openStore();
+  const store = await openStore(kindOf(manifest));
   try {
-    await store.put(manifest.id, { data: files.data, ...(files.model ? { model: files.model } : {}) });
+    await store.put(manifest.id, { data: files.data, ...(files.model ? { model: files.model } : {}) }, { index: null });
     const result = await store.derive(manifest.id, {
       rules, loop: needsLoop(rules), graphs: { data: manifest.graph, model: manifest.model?.graph ?? null, derived: graph },
-      limits: { rounds: LIMITS.rounds, ruleSeconds: LIMITS.ruleSeconds, maxDerived: manifest.inference.maxDerived },
+      limits: { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, manifest.triples.distinct), maxDerived: manifest.inference.maxDerived },
     });
     if (result.capped) throw capped();
     const texts = [];

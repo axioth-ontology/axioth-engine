@@ -5,7 +5,7 @@ import { explainTriple, termSparql } from '@axioth/core/inference';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { readJson } from '../config.mjs';
 import { projectRoot } from '../project.mjs';
-import { openStore } from '../store/graph-store.mjs';
+import { kindOf, openStore } from '../store/graph-store.mjs';
 import { join } from 'node:path';
 
 export const HELP = `axioth explain <주어> <술어> <목적어> [옵션]
@@ -48,7 +48,7 @@ export default async function explain(argv) {
   const graphs = graphsOf(manifest);
   // 이 적재본을 만든 규칙으로만 설명한다. 지금의 모델이 달라졌어도 이 적재본의 사실은 그 규칙에서 나왔다.
   const rules = manifest.inference?.derived ? (await readJson(join(loadDir(dir, id), 'rules.json')))?.rules ?? [] : [];
-  const store = await openStore();
+  const store = await openStore(kindOf(manifest));
   try {
     await store.put(id, filesOf(dir, id, manifest));
     const result = await explainTriple(rules, { s, p, o }, {

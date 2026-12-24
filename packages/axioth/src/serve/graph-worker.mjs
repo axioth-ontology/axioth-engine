@@ -1,17 +1,18 @@
-// 그래프 일꾼: 적재본 하나를 내장 저장소에 넣어 두고 질의에 답한다. axioth serve가 워커 스레드로 띄운다.
+// 그래프 일꾼: 적재본 하나를 저장소에 넣어 두고 질의에 답한다. axioth serve가 워커 스레드로 띄운다.
 // 내장 저장소의 질의는 끝날 때까지 스레드를 잡고 있고 중간에 끊을 수 없다. 그래서 따로 두고, 너무 오래 걸리면 이 스레드를 통째로 끝낸다.
+// 디스크 저장소로 만든 적재본이면 질의마다 엔진 프로세스를 띄운다. 이 스레드가 끝나면 돌던 엔진도 끝난다(native-process.mjs의 지킴이). 어느 쪽이든 새 포트를 열지 않는다.
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { explainTriple } from '@axioth/core/inference';
 import { filesOf, graphsOf, loadDir, readManifest } from '../loads.mjs';
-import { openStore } from '../store/graph-store.mjs';
+import { kindOf, openStore } from '../store/graph-store.mjs';
 
 const { dir, id } = workerData;
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#', OWL = 'http://www.w3.org/2002/07/owl#', RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const manifest = await readManifest(dir, id);
 const graphs = graphsOf(manifest);
-const store = await openStore();
+const store = await openStore(kindOf(manifest));
 await store.put(id, filesOf(dir, id, manifest));
 const rules = manifest.inference?.derived ? JSON.parse(await readFile(join(loadDir(dir, id), 'rules.json'), 'utf8')).rules : [];
 const scoped = (scope) => (scope === 'asserted' ? { graphs: graphs.asserted } : {});

@@ -39,6 +39,17 @@ Four questions already have what they need. Building `Reservation` and `reserved
 
 With your own PostgreSQL and an R2RML mapping in the project folder, the next steps are `axioth db add main --project`, `axioth load`, then `axioth query <file.rq>`. The [program's guide](packages/axioth/README.md) (Korean) walks through them.
 
+## Large data
+
+By default the graph lives in memory and is read again for every `axioth query`. That is fine up to about a million facts. Beyond that, `axioth load` prints one line telling you what to run:
+
+```sh
+axioth store install       # downloads the official Oxigraph program for your computer and checks its SHA-256
+axioth store use native    # new loads in this project use it
+```
+
+Answers are the same with either store. Nothing is downloaded or switched unless you run these, and the on-disk store opens no network port. Measurements up to 10 million facts are in the [program's guide](packages/axioth/README.md#디스크-저장소-큰-자료). There is also an experimental [Dockerfile](docker/Dockerfile) for Linux.
+
 ## Commands
 
 | Command | What it does |
@@ -49,6 +60,7 @@ With your own PostgreSQL and an R2RML mapping in the project folder, the next st
 | `axioth r2rml` | Runs an R2RML mapping on that database and writes N-Quads |
 | `axioth load`, `loads` | Runs the mappings into a new local graph; lists, switches and rolls back |
 | `axioth query` | Read-only SPARQL on the local graph |
+| `axioth store` | Installs an optional on-disk graph store for large data (the official Oxigraph build, checksum verified) |
 | `axioth infer`, `explain` | Re-runs inference; says whether a fact was stated or inferred, and from what |
 | `axioth serve` | Read-only API on 127.0.0.1 for pages in your browser |
 | `axioth llm`, `serve --llm` | Lets a paired page run a prompt on your own AI. Off by default. A page may ask to be remembered for 30 days; `axioth llm browsers` lists and ends these |

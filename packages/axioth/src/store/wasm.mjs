@@ -1,11 +1,12 @@
 // 내장 WASM Oxigraph로 만든 GraphStore. 설치할 것이 없지만 메모리에만 있다:
 // 적재본은 N-Quads 파일로 두고(loads.mjs), 쓸 때마다 그 파일을 다시 읽어 들인다. 적재본마다 Store 하나를 둔다.
-// 32비트 WASM의 메모리 한계 안에서만 쓸 수 있다. 큰 데이터는 네이티브 Oxigraph가 맡는다(뒤에 더한다).
+// 32비트 WASM의 메모리 한계 안에서만 쓸 수 있다. 큰 데이터는 디스크 저장소가 맡는다(native.mjs).
 import { createReadStream } from 'node:fs';
 import { Parser } from 'n3';
 import oxigraph from 'oxigraph';
 import { ruleAsk, ruleUpdate } from '@axioth/core/inference';
 import { cappedSelect, queryForm } from '@axioth/core/sparql-read';
+import { runRules } from './derive.mjs';
 
 /** 한 번에 파서에 넘기는 글의 크기(글자). 파일 전체를 문자열 하나로 만들지 않는다. */
 const CHUNK = 8 * 1024 * 1024;
@@ -48,7 +49,7 @@ async function loadFile(store, path, size = CHUNK) {
 /** WASM의 메모리가 바닥나면 엔진이 뜻 모를 말(unreachable)로 멈춘다. 무슨 일인지와 할 수 있는 일을 말해 준다. */
 function outOfMemory(e) {
   if (!(e instanceof WebAssembly.RuntimeError) && !/^unreachable$|out of memory|memory access out of bounds|Invalid string length|Array buffer allocation failed/i.test(String(e?.message))) return e;
-  return new Error('내장 저장소의 메모리 한계(32비트 WASM, 4GB)를 넘었습니다. 자료를 줄이거나(--only, --limit-rows), 추론의 범위를 줄이세요(--inference rdfs 또는 none, 설정의 inference.exclude와 maxDerived). 이 크기의 자료는 뒤에 더할 네이티브 저장소의 몫입니다.');
+  return new Error('내장 저장소의 메모리 한계(32비트 WASM, 4GB)를 넘었습니다. 자료를 줄이거나(--only, --limit-rows), 추론의 범위를 줄이세요(--inference rdfs 또는 none, 설정의 inference.exclude와 maxDerived), 디스크 저장소를 쓰세요: axioth store install 뒤에 axioth load --store native.');
 }
 const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, f]) => [name, typeof f !== 'function' || name === 'has' || name === 'view' ? f : async (...args) => { try { return await f(...args); } catch (e) { throw outOfMemory(e); } }]));
 
@@ -110,53 +111,21 @@ function rawStore({ chunk } = {}) {
       const json = JSON.parse(get(id).query(sparql, { ...options, results_format: 'json' }));
       return form === 'ASK' ? { form, value: json.boolean } : { form, variables: json.head.vars, rows: json.results.bindings };
     },
-    /**
-     * 규칙을 실행해 파생 사실을 파생 그래프에 쓴다. 원본과 모델 그래프는 읽기만 한다.
-     * 순서: 계층 사실 → 속성 규칙을 변화가 없을 때까지 → 정의역·치역 → 타입 상속. 타입 사실이 속성 규칙의 전제가 되는 모델이면(loop) 전체를 되풀이한다.
-     * 상한: 파생 총량(maxDerived. 규칙마다 남은 만큼만 더하게 LIMIT을 걸어 그 수를 넘지 않는다), 회차(rounds), 규칙 하나의 시간(ruleSeconds. 내장 저장소는 실행 중인
-     * 규칙을 끊지 못하므로, 넘긴 규칙이 끝난 뒤에 멈춘다). 상한에 걸리면 capped에 어디서 걸렸는지 적고 거기서 멈춘다.
-     */
+    /** 규칙을 실행해 파생 사실을 파생 그래프에 쓴다. 원본과 모델 그래프는 읽기만 한다. 차례와 상한은 derive.mjs에 있다. */
     async derive(id, { rules, loop, graphs, limits }) {
       const store = get(id);
       const sources = [graphs.data, graphs.model, graphs.derived].filter(Boolean);
-      const perRule = new Map(rules.map((r) => [r.id, 0]));
-      let total = 0, rounds = 0, capped = null;
-      const started = Date.now();
       const union = { default_graph: sources.map((g) => oxigraph.namedNode(g)) };
-      const more = (rule) => store.query(ruleAsk(rule), union);
-      const run = (rule) => {
-        const room = limits.maxDerived - total;
-        // 자리가 없으면 더하지 않는다. 이 규칙이 만들 것이 남아 있을 때만 상한에 걸린 것이다.
-        if (room <= 0) { if (more(rule)) capped = { by: 'maxDerived', rule: rule.id }; return 0; }
-        const before = store.size, t0 = Date.now();
-        store.update(ruleUpdate(rule, { derived: graphs.derived, sources, limit: room }));
-        const added = store.size - before;
-        total += added;
-        perRule.set(rule.id, perRule.get(rule.id) + added);
-        if (added === room && more(rule)) capped = { by: 'maxDerived', rule: rule.id };
-        else if ((Date.now() - t0) / 1000 > limits.ruleSeconds) capped = { by: 'ruleSeconds', rule: rule.id, seconds: Math.round((Date.now() - t0) / 100) / 10 };
-        return added;
-      };
-      const layer = (name) => rules.filter((r) => r.layer === name);
-      for (const r of layer('schema')) { if (capped) break; run(r); }
-      for (let pass = 0; !capped; pass++) {
-        let changed = 0;
-        // 속성 규칙은 서로의 결과를 전제로 삼는다: 한 회차에 아무것도 늘지 않을 때까지.
-        for (let quiet = false; !quiet && !capped; ) {
-          if (rounds >= limits.rounds) { capped = { by: 'rounds', rule: null }; break; }
-          rounds++;
-          let added = 0;
-          for (const r of layer('property')) { if (capped) break; added += run(r); }
-          changed += added;
-          quiet = added === 0;
-        }
-        for (const name of ['domainRange', 'type']) for (const r of layer(name)) { if (capped) break; changed += run(r); }
-        // 타입 사실이 다시 속성 규칙을 움직이는 모델이 아니면 한 번으로 끝난다.
-        if (!loop || changed === 0) break;
-        if (pass + 1 >= limits.rounds) { capped = { by: 'rounds', rule: null }; break; }
-      }
+      const result = await runRules({ rules, loop, limits }, {
+        more: (rule) => store.query(ruleAsk(rule), union),
+        apply(rule, room) {
+          const before = store.size;
+          store.update(ruleUpdate(rule, { derived: graphs.derived, sources, limit: room }));
+          return store.size - before;
+        },
+      });
       graphNames.delete(store);
-      return { derived: total, rounds, capped, seconds: Math.round((Date.now() - started) / 100) / 10, perRule: [...perRule].map(([rule, derived]) => ({ rule, derived })) };
+      return result;
     },
     /**
      * 적재본을 읽기만 하는 창. 기다리지 않고 답하는 질의가 필요한 곳(CQ 실행: @axioth/core/cq/run.mjs)이 브라우저의 Oxigraph Store처럼 쓴다.
@@ -190,6 +159,8 @@ function rawStore({ chunk } = {}) {
       }
       return lines;
     },
+    /** 메모리에만 있어 마무리할 것이 없다. */
+    async seal() {},
     async remove(id) { loads.delete(id); },
     async close() { loads.clear(); },
   };

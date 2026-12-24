@@ -1,5 +1,6 @@
 // 적재본 보관, 내장 저장소, 프로젝트 설정, loads와 query 명령. 데이터베이스 없이 돈다(적재본 파일을 손으로 만들어 쓴다).
 import './helpers/guard.mjs';
+import { KINDS } from './helpers/native.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -140,7 +141,7 @@ test('the built-in store loads a file in pieces without splitting blank nodes, c
   data += `_:x <http://e/p> "last" <${g}> .\n<http://e/s0> <http://e/text> "a _:b \\"quoted\\"\\nline" <${g}> .\n`;
   writeFileSync(made.data, data);
   writeFileSync(made.model, `<http://e/value> <http://www.w3.org/2000/01/rdf-schema#label> "value"@en <${modelGraph('m')}> .\n_:r <http://e/on> <http://e/value> <${modelGraph('m')}> .\n`);
-  for (const store of [wasmStore({ chunk: 4096 }), await openStore()]) {
+  for (const store of [wasmStore({ chunk: 4096 }), ...await Promise.all(KINDS.map((kind) => openStore(kind)))]) {
     assert.equal(store.has(id), false);
     await store.put(id, { data: made.data, model: made.model });
     assert.equal(store.has(id), true);
@@ -169,7 +170,7 @@ test('the built-in store loads a file in pieces without splitting blank nodes, c
   // 깨진 파일은 들어가지 않는다.
   writeFileSync(made.data, `<http://e/s> <http://e/p> "unterminated <${g}> .\n`);
   await assert.rejects(wasmStore().put(id, { data: made.data }));
-  await assert.rejects(openStore('native'), /아직 없습니다/);
+  await assert.rejects(openStore('other'), /저장소의 종류/);
 });
 
 test('project settings live in .axioth/project.json beside the Workspace link, and neither side drops the other\'s keys', async (t) => {

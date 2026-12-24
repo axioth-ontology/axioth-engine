@@ -9,10 +9,10 @@ import { MODEL_KINDS, kindOf } from '@axioth/core/file-kinds';
 import { LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
 import { readJson } from '../config.mjs';
 import { inputFingerprint, recordRun } from '../cq-record.mjs';
-import { modelPartsOf, sha256 } from '../inference.mjs';
+import { modelPartsOf, ruleSecondsFor, sha256 } from '../inference.mjs';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { projectRoot, projectFiles, readSettings, uploadPrefix } from '../project.mjs';
-import { openStore, shaclGraph } from '../store/graph-store.mjs';
+import { kindOf as storeOf, openStore, shaclGraph } from '../store/graph-store.mjs';
 
 export const HELP = `axioth cq run [옵션]
 
@@ -101,7 +101,7 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   const modelCurrent = !load.model?.hash || load.model.hash === modelNow;
   if (!modelCurrent) warnings.push(RUN_WARNINGS.model);
 
-  const store = await openStore();
+  const store = await openStore(storeOf(load));
   let withInference, without = null, shacl;
   try {
     await store.put(id, filesOf(dir, id, load));
@@ -111,7 +111,7 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
       const { rules, loop } = hierarchyRules((await readJson(join(loadDir(dir, id), 'rules.json')))?.rules ?? []);
       if (rules.length) {
         const made = await store.derive(id, { rules, loop, graphs: { data: load.graph, model: load.model?.graph ?? null, derived: shaclGraph(id) },
-          limits: { rounds: LIMITS.rounds, ruleSeconds: LIMITS.ruleSeconds, maxDerived: load.inference.maxDerived ?? defaultMaxDerived(load.triples.distinct) } });
+          limits: { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, load.triples.distinct), maxDerived: load.inference.maxDerived ?? defaultMaxDerived(load.triples.distinct) } });
         shacl = { scope: 'hierarchy', derived: made.derived, ...(made.capped ? { partial: true } : {}) };
         if (made.capped) warnings.push(RUN_WARNINGS.shaclCapped);
       }
@@ -119,8 +119,8 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
     // 지문에 들지 않는 판정 보고서는 질의로도 쓰지 못하게 뺀다(질문이 가리켜도 "없는 파일"이다).
     const readable = files.filter((f) => f.kind !== 'verification');
     const once = async (useInference) => {
-      const view = store.view(id, { graphs: useInference ? [...graphs.asserted, graphs.derived].filter(Boolean) : graphs.asserted });
-      const shaclView = store.view(id, { graphs: useInference && shacl.scope === 'hierarchy' ? [...graphs.asserted, shaclGraph(id)] : graphs.asserted });
+      const view = await store.view(id, { graphs: useInference ? [...graphs.asserted, graphs.derived].filter(Boolean) : graphs.asserted });
+      const shaclView = await store.view(id, { graphs: useInference && shacl.scope === 'hierarchy' ? [...graphs.asserted, shaclGraph(id)] : graphs.asserted });
       let core = null;
       if (needsCore) core = await coreShacl(shaclView, shapeFiles).catch((e) => { warnings.push(`${RUN_WARNINGS.shaclFailed.slice(0, -1)}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); return null; });
       return runAll({ list, manifestPath: manifestFile.path, files: readable, store: view, ownNs, shapes, core, shaclStore: shaclView });

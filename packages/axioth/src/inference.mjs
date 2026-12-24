@@ -10,6 +10,11 @@ import { quadLine } from '@axioth/core/r2rml-values';
 import { writeOut } from './out-file.mjs';
 import { derivedGraph } from './store/graph-store.mjs';
 
+/** 규칙 하나의 시간 상한. 디스크 저장소는 큰 자료를 맡으므로 원본 사실 100만 개마다 그만큼 늘린다. */
+export const ruleSecondsFor = (store, source) => LIMITS.ruleSeconds * (store.kind === 'native' ? Math.max(1, Math.ceil(source / 1e6)) : 1);
+/** 파생 총량의 기본 상한. 내장 저장소의 500만은 메모리 때문이다. 디스크 저장소는 원본의 두 배까지 둔다(5,000만을 넘지 않는다). */
+const maxDerivedFor = (store, source) => (store.kind === 'native' ? Math.max(defaultMaxDerived(source), Math.min(LIMITS.derivedFactor * source, 50_000_000)) : defaultMaxDerived(source));
+
 /**
  * 적재본에 추론을 실행한다. 그 적재본은 이미 저장소에 들어 있어야 한다(원본과 모델).
  * @param {object} store GraphStore @param {string} id
@@ -26,9 +31,9 @@ export async function runInference(store, id, { files, settings, graphs, source,
   const { axioms, warnings: read } = await readAxioms(files);
   warnings.push(...read);
   const { rules, loop, skipped } = compileRules(axioms, settings);
-  const maxDerived = settings.maxDerived ?? defaultMaxDerived(source);
+  const maxDerived = settings.maxDerived ?? maxDerivedFor(store, source);
   const graph = derivedGraph(id);
-  const limit = { rounds: LIMITS.rounds, ruleSeconds: LIMITS.ruleSeconds, ...limits, maxDerived };
+  const limit = { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, source), ...limits, maxDerived };
   const result = rules.length
     ? await store.derive(id, { rules, loop, graphs: { ...graphs, derived: graph }, limits: limit })
     : { derived: 0, rounds: 0, capped: null, seconds: 0, perRule: [] };

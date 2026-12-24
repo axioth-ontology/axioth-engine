@@ -39,6 +39,17 @@ axioth cq --questions questions.json --queries queries --ontology library.ttl --
 
 내 PostgreSQL과 R2RML 매핑이 있으면 프로젝트 폴더에서 `axioth db add main --project`, `axioth load`, `axioth query <파일.rq>` 순서로 이어 간다. [프로그램 안내](packages/axioth/README.md)에 자세히 있다.
 
+## 큰 자료
+
+그래프는 기본으로 메모리에 있고 `axioth query`마다 다시 읽는다. 사실 100만 개쯤까지는 이것으로 충분하다. 그보다 크면 `axioth load`가 무엇을 실행하면 되는지 한 줄로 알려 준다.
+
+```sh
+axioth store install       # 이 컴퓨터용 공식 Oxigraph 프로그램을 받아 SHA-256을 확인한다
+axioth store use native    # 이 프로젝트의 새 적재본을 디스크 저장소로 만든다
+```
+
+어느 쪽이든 답은 같다. 이 명령을 실행하지 않으면 아무것도 받거나 바꾸지 않고, 디스크 저장소는 네트워크 포트를 열지 않는다. 1,000만 사실까지 잰 값은 [프로그램 안내](packages/axioth/README.md#디스크-저장소-큰-자료)에 있다. Linux에서 쓰는 실험용 [Dockerfile](docker/Dockerfile)도 있다.
+
 ## 명령
 
 | 명령 | 하는 일 |
@@ -49,6 +60,7 @@ axioth cq --questions questions.json --queries queries --ontology library.ttl --
 | `axioth r2rml` | 그 데이터베이스에 R2RML 매핑을 실행해 N-Quads로 낸다 |
 | `axioth load`, `loads` | 매핑을 실행해 새 로컬 그래프를 만들고, 목록을 보고, 바꾸고, 되돌린다 |
 | `axioth query` | 로컬 그래프에 읽기 전용 SPARQL로 묻는다 |
+| `axioth store` | 큰 자료용 디스크 저장소를 설치한다(공식 Oxigraph, 해시 확인). 안 써도 된다 |
 | `axioth infer`, `explain` | 추론을 다시 돌리고, 사실이 적힌 것인지 추론된 것인지와 근거를 보여 준다 |
 | `axioth serve` | 브라우저의 페이지가 읽도록 127.0.0.1에 읽기 전용 API를 연다 |
 | `axioth llm`, `serve --llm` | 짝지은 페이지가 보낸 글을 내 AI로 실행한다. 기본은 꺼져 있다. 고르면 브라우저를 30일 기억하고, `axioth llm browsers`로 보고 끊는다 |

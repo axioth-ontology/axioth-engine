@@ -47,7 +47,7 @@ const lazyPackages = {
       if (real.errors.length) return { errors: real.errors };
       const names = Object.keys(await import(pathToFileURL(real.path).href)).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== 'default').sort();
       const from = JSON.stringify(spec);
-      return { resolveDir: dir, loader: 'js', contents: `import main, * as all from ${from};\nexport default main;\n${names.map((n) => `export const ${n} = all[${JSON.stringify(n)}];`).join('\n')}\n` };
+      return { resolveDir: dir, loader: 'js', contents: `import __lazyMain, * as __lazyAll from ${from};\nexport default __lazyMain;\n${names.map((n) => `export const ${n} = __lazyAll[${JSON.stringify(n)}];`).join('\n')}\n` };
     });
   },
 };
@@ -118,10 +118,11 @@ export async function dist({ out }) {
   try {
     const result = await build({
       absWorkingDir: ROOT, outdir: work, metafile: true, bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node22', charset: 'utf8',
-      // 워커와 자식 프로세스가 이름으로 부르는 파일(graph-worker, run-questions)은 부르는 코드와 같은 lib/에 그 이름으로 있어야 한다.
+      // 워커와 자식 프로세스가 이름으로 부르는 파일(graph-worker, run-questions, native-worker)은 부르는 코드와 같은 lib/에 그 이름으로 있어야 한다.
       entryPoints: {
         'bin/axioth': 'packages/axioth/bin/axioth.mjs', 'lib/index': 'packages/axioth/src/index.mjs',
         'lib/graph-worker': 'packages/axioth/src/serve/graph-worker.mjs', 'lib/run-questions': 'packages/axioth/src/mcp/run-questions.mjs',
+        'lib/native-worker': 'packages/axioth/src/store/native-worker.mjs',
       },
       chunkNames: 'lib/[name]-[hash]', outExtension: { '.js': '.mjs' }, banner: { js: BANNER },
       define: { __AXIOTH_VERSION__: JSON.stringify(pkg.version), __AXIOTH_COMMIT__: JSON.stringify(commit) },

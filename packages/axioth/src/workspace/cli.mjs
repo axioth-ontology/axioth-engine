@@ -297,6 +297,7 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
   axioth publish --class <C>   send chosen classes of the current load to the linked project as a data snapshot
                                (shows what leaves and asks first; --dry-run writes the files only)
   axioth serve                 open a read-only API on 127.0.0.1 for the Workspace pages in your browser
+  axioth store                 install the optional on-disk graph store for large data (official Oxigraph build, checksum verified)
   axioth llm                   set up your own AI for axioth serve --llm (keys stay on this computer; off by default)
 
   axioth connect <URL>         sign in, link a project and preview the file list (no upload)

@@ -1,11 +1,12 @@
 // axioth CLI의 배포물을 사용자가 받은 것처럼 돌려 본다: 저장소 밖의 새 폴더, 빈 HOME, 저장소의 것이 하나도 없는 환경.
-//   node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz [--compare] [--keep]
+//   node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz [--compare] [--native[=<파일>]] [--keep]
 //
 //   놓기      docs/cli-distribution.md의 계약대로: sha256을 확인하고, versions/<판>/에 풀고, 실행 파일(sh 또는 .cmd)을 만든다. 경로에 빈칸과 한글을 넣는다
 //   DB 없이   판, 도움말, 모르는 옵션, 질문 보드, SDK, 홈 폴더의 옛 설정, MCP(stdio)
 //   DB까지    AXIOTH_TEST_PG_URL(DB를 만들 수 있는 주소)이 있으면: db add --project → schema → load → loads → query → explain → cq run → serve(짝짓기, 워커의 질의, /mcp의 질문 실행, LLM 드라이버 echo).
 //             AXIOTH_TEST_PG_REQUIRED가 있는데 주소가 없으면 실패한다
 //   --compare 같은 일을 저장소의 소스로도 하고, 답과 적재본과 보고서가 같은지 본다
+//   --native  디스크 저장소로도 같은 일을 한다: `axioth store install`로 Oxigraph의 공식 릴리스에서 실제로 받아(파일을 주면 그것으로) 설치하고, 내장 저장소와 결과가 같은지 본다
 // Windows에서도 돈다. 임시 폴더와 임시 DB는 끝나면 지운다(--keep이면 폴더를 남긴다).
 import { STARTED_IN } from '../../packages/axioth/test/helpers/guard.mjs';
 import assert from 'node:assert/strict';
@@ -21,6 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const WIN = process.platform === 'win32';
 const tarball = path.resolve(STARTED_IN, process.argv[2] ?? path.join(ROOT, 'dist/cli/axioth-cli.tar.gz'));
 const COMPARE = process.argv.includes('--compare'), KEEP = process.argv.includes('--keep');
+const NATIVE = process.argv.find((a) => a === '--native' || a.startsWith('--native='));
 const PG = process.env.AXIOTH_TEST_PG_URL;
 if (process.env.AXIOTH_TEST_PG_REQUIRED && !PG) throw new Error('AXIOTH_TEST_PG_REQUIRED인데 AXIOTH_TEST_PG_URL이 없습니다.');
 
@@ -101,7 +103,7 @@ async function withoutDatabase(cli, about, launcher) {
     const help = cli.run(empty, ['--help']).stdout;
     for (const word of ['axioth connect', 'axioth db', 'axioth serve']) assert.ok(help.includes(word), word);
     for (const [args, code] of [[['serve', '--nope'], 1], [['nope'], 2]]) assert.match(cli.run(empty, args, { code }).stderr.trim().split('\n').at(-1), /workspace\.axioth\.com\/install\.(sh|ps1)/);
-    for (const c of ['cq', 'db', 'r2rml', 'load', 'loads', 'query', 'infer', 'explain', 'serve', 'mcp', 'llm']) assert.match(cli.run(empty, [c, '--help']).stdout, new RegExp('axioth ' + c));
+    for (const c of ['cq', 'db', 'r2rml', 'load', 'loads', 'query', 'infer', 'explain', 'serve', 'mcp', 'llm', 'store']) assert.match(cli.run(empty, [c, '--help']).stdout, new RegExp('axioth ' + c));
   });
   await step('질문 보드(묶은 스타일과 스크립트)', () => {
     const fixture = path.join(ROOT, 'packages/axioth/test/fixtures/library'), board = path.join(work, 'board.html');
@@ -159,7 +161,7 @@ ex:BookAuthor a sh:NodeShape ; sh:targetClass ex:Book ; ex:code "S-01" ; sh:prop
 };
 
 /** DB에서 답까지. 돌려주는 것은 실행마다 달라지는 값(적재본 ID, 시각, 걸린 시간, 폴더)을 뺀 결과다. */
-async function throughDatabase(label, cli, about, database) {
+async function throughDatabase(label, cli, about, database, { native } = {}) {
   const project = path.join(work, 'work ' + label, 'library');
   for (const [name, text] of Object.entries(FILES)) write(path.join(project, name), text);
   const seen = {};
@@ -172,6 +174,13 @@ async function throughDatabase(label, cli, about, database) {
     seen.schema = cli.run(project, ['db', 'schema']).stdout;
     assert.match(seen.schema, /CREATE TABLE "?book"?/i);
   });
+  if (native) await step(`${label}: store install (${native.includes('=') ? '받아 둔 파일' : '공식 릴리스에서 받는다'}), use, 상태`, () => {
+    const file = native.split('=')[1];
+    const r = cli.run(project, ['store', 'install', ...(file ? ['--file', path.resolve(STARTED_IN, file)] : [])]);
+    console.log('    ' + r.stdout.trim().split('\n').slice(0, 3).join('\n    '));
+    cli.run(project, ['store', 'use', 'native']);
+    assert.match(cli.run(project, ['store']).stdout, /설치됨 \(Oxigraph [\d.]+, sha256 확인함\)[\s\S]*native \(axioth store use\)/);
+  });
   let id;
   await step(`${label}: load(추론 포함), loads, query, explain`, () => {
     const r = cli.run(project, ['load', '--base', 'https://example.org/data/', '--save']);
@@ -179,6 +188,7 @@ async function throughDatabase(label, cli, about, database) {
     const { loads } = JSON.parse(cli.run(project, ['loads', 'list', '--json']).stdout);
     assert.equal(loads.length, 1);
     assert.equal(loads[0].executor, 'axioth ' + about.version);
+    assert.match(loads[0].store, native ? /\(native\)$/ : /\(wasm\)$/);
     const { triples, maps, warnings, model, mappings, inference } = loads[0];
     seen.load = { triples, maps, warnings, model, mappings, inference: { ...inference, graph: null, seconds: 0 } };
     assert.ok(triples.derived > 0);
@@ -286,10 +296,12 @@ try {
       INSERT INTO author VALUES (1, '김'), (2, 'Lee'); INSERT INTO book VALUES (10, '하나', 1), (11, 'Two', 2), (12, '셋', NULL), (13, '셋', 1);`, db.name);
     // 두 벌은 폴더와 HOME이 따로이고 DB는 읽기만 하므로 함께 돌린다.
     const source = runner(path.join(ROOT, 'packages/axioth/bin/axioth.mjs'), path.join(work, 'home source'));
-    const [got, want] = await Promise.all([
+    const [got, want, disk] = await Promise.all([
       throughDatabase('배포물', cli, about, db.name),
       COMPARE ? throughDatabase('소스', source, { version: source.run(work, ['--version']).stdout.trim().slice('axioth '.length) }, db.name) : null,
+      NATIVE ? throughDatabase('디스크 저장소', runner(entry, path.join(work, 'home disk')), about, db.name, { native: NATIVE }) : null,
     ]);
+    if (NATIVE) await step(`디스크 저장소와 내장 저장소의 결과가 같다: ${Object.keys(got).join(', ')}`, () => assert.deepEqual(disk, got));
     if (COMPARE) await step(`배포물과 소스의 결과가 같다: ${Object.keys(got).join(', ')}`, () => assert.deepEqual(got, want));
   } else console.log('건너뜀  DB까지의 길 (AXIOTH_TEST_PG_URL이 없습니다)');
 } catch (e) { failed = e; } finally {

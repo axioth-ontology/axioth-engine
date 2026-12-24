@@ -1,0 +1,9 @@
+// 기다리지 않고 답해야 하는 곳(CQ 실행: GraphStore의 view)을 위해, 다른 스레드에서 엔진을 실행하고 부른 스레드를 깨운다.
+import { parentPort } from 'node:worker_threads';
+import { runEngine } from './native-process.mjs';
+
+parentPort.on('message', async ({ file, args, options, port, flag }) => {
+  try { port.postMessage({ ok: true, text: await runEngine(file, args, options) }); } catch (e) { port.postMessage({ ok: false, error: e.message }); }
+  Atomics.store(flag, 0, 1);
+  Atomics.notify(flag, 0);
+});
