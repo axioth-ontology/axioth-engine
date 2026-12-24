@@ -218,6 +218,17 @@ test('a load that fails leaves the current load, the list and the store folder a
   assert.match(lost.stderr, /매핑 파일\(R2RML\)을 찾지 못했습니다: .*empty-.*\n.*Workspace에서 파일을 받지 않습니다/);
 });
 
+test('a load that fails before its data file has even opened still leaves nothing behind', { skip }, async () => {
+  const before = loadsOnDisk();
+  writeFileSync(join(work, 'late.ttl'), P + '<#Late> rr:logicalTable [ rr:sqlQuery "SELECT 1 / 0 AS k" ] ; rr:subject ex:Late ; rr:predicateObjectMap [ rr:predicate ex:p ; rr:objectMap [ rr:column "k" ] ] .');
+  const slowOpen = new URL('./helpers/slow-open.mjs', import.meta.url).href;
+  const r = await axioth(['load', join(work, 'late.ttl')], { extra: { NODE_OPTIONS: `--import=${slowOpen}` } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^axioth: .*(0으로|division by zero)/m);
+  assert.doesNotMatch(r.stderr, /REMOVED_WHILE_OPENING/);
+  assert.deepEqual(loadsOnDisk(), before);
+});
+
 test('a load killed half way changes nothing; the next load clears what it left and goes through', { skip }, async () => {
   const before = pointer(), listed = loadsOnDisk();
   const facts = await count('?s ?p ?o');

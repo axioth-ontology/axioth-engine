@@ -114,7 +114,7 @@ export function mcpSettings(config = {}, flags = {}) {
 }
 
 /** MCP를 띄울 때 사람에게 보이는 글: 행 값을 꺼 두어도 나가는 것. */
-export const STRUCTURE_NOTE = '행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨·주석과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.';
+export const STRUCTURE_NOTE = '행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.';
 /** 프로젝트 설정의 mcp.allowRows를 쓰지 않는다고 알리는 글. */
 export const PROJECT_SWITCH_NOTE = '프로젝트 설정의 mcp.allowRows는 읽지 않습니다(프로젝트 폴더의 파일은 에이전트가 고칠 수 있습니다). 행 값은 이 터미널에서 `axioth mcp rows on`으로 켭니다.';
 
@@ -370,7 +370,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
         const { files } = await filesOf(s);
         const now = inputFingerprint(files), ran = await lastRun(dir), manifest = findManifest(files);
         const how = 'Ask the user to run "axioth cq run" in a terminal in the project folder. After that this tool runs the same questions again (for example on a newer load).';
-        if (!ran) throw new ToolProblem('Not run: with row values disabled, this tool only re-runs questions the user has already run themselves, and they have not run any yet.', [how, 'Saved verdicts, if any, are in axioth_get_cq_verdicts.']);
+        if (!ran) throw new ToolProblem('Not run: with row values disabled, this tool only re-runs questions the user has already run themselves, and no run of theirs is on record. Runs made with an earlier version of axioth do not count: they have to run the questions once with this version.', [how, 'Saved verdicts, if any, are in axioth_get_cq_verdicts.']);
         if (ran.fingerprint !== now || ran.manifest !== manifest?.path) throw new ToolProblem('Not run: the question list, a query, a shape or a model file changed since the user last ran the questions themselves.', [
           'Why: even pass/fail and counts reveal data when the queries can be chosen freely, so with row values disabled only the user decides which queries run.', how, 'Saved verdicts from before the change are in axioth_get_cq_verdicts (marked stale).']);
         inputs = now;

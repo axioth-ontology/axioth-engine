@@ -9,6 +9,7 @@ import { readSample, readSchema } from '../db/schema.mjs';
 import { TIMEOUTS, inspect, openReadOnly, readerRoleSql } from '../db/session.mjs';
 import { defaultDb, isHome } from '../project.mjs';
 import { ask, tty } from '../prompt.mjs';
+import { safe, screen } from '../screen.mjs';
 
 export const HELP = `axioth db <명령> [옵션]
 
@@ -147,7 +148,7 @@ async function add(argv) {
   // 프로젝트의 기본 DB: 비어 있을 때만 적는다. 이름만 적고 접속 정보는 적지 않는다.
   const project = await defaultDb(name, { create: values.project }).catch((e) => { throw new Error(`연결은 저장했지만 프로젝트 설정을 고치지 못했습니다: ${e.message}`); });
   // 윗폴더에 적었으면 어느 폴더인지부터 말한다. 홈 폴더의 .axioth(옛 CLI의 link가 만든다)에 뜻하지 않게 적는 일이 있었다.
-  if (project.parent && project.state !== 'no-project') console.log(`프로젝트 폴더는 지금 폴더가 아니라 윗폴더${project.home ? '인 홈 폴더' : ''}입니다: ${project.root}\n지금 폴더를 따로 프로젝트로 쓰려면 axioth db add ${name} --project 로 다시 실행하세요.`);
+  if (project.parent && project.state !== 'no-project') screen.log(`프로젝트 폴더는 지금 폴더가 아니라 윗폴더${project.home ? '인 홈 폴더' : ''}입니다: ${project.root}\n지금 폴더를 따로 프로젝트로 쓰려면 axioth db add ${name} --project 로 다시 실행하세요.`);
   console.log({
     written: `이 프로젝트의 기본 DB를 "${name}"으로 적었습니다: ${project.file}`,
     same: `이 프로젝트의 기본 DB는 이미 "${name}"입니다: ${project.file}`,
@@ -156,8 +157,8 @@ async function add(argv) {
   }[project.state]);
   if (project.hides) {
     const { root, home, links, settings } = project.hides;
-    const has = [...links.map((l) => `Workspace 연결 "${l.name}"`), ...(settings.length ? [`설정 ${settings.join(', ')}`] : [])];
-    console.log(`주의: 이제 이 폴더에서는 윗폴더${home ? '인 홈 폴더' : ''}의 프로젝트(${root}${has.length ? ': ' + has.join(', ') : ''})를 쓰지 않습니다.${links.length ? ` 이 폴더도 이으려면 ${links.map((l) => `axioth connect ${l.page}`).join(' 또는 ')}` : ''}`);
+    const has = [...links.map((l) => `Workspace 연결 "${safe(l.name, 60)}"`), ...(settings.length ? [`설정 ${settings.join(', ')}`] : [])];
+    screen.log(`주의: 이제 이 폴더에서는 윗폴더${home ? '인 홈 폴더' : ''}의 프로젝트(${safe(root)}${has.length ? ': ' + has.join(', ') : ''})를 쓰지 않습니다.${links.length ? ` 이 폴더도 이으려면 ${links.map((l) => `axioth connect ${safe(l.page)}`).join(' 또는 ')}` : ''}`);
   }
   return 0;
 }

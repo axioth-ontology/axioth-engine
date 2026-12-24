@@ -199,7 +199,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
   // 질문 실행: 꺼져 있으면 사람이 axioth cq run으로 실행한 적이 있는, 바로 그 질문일 때만 돈다. 아직 실행한 적이 없으면 돌지 않는다.
   const early = await run('axioth_run_cqs');
   assert.deepEqual([early.isError, early.body.data], [true, null]);
-  assert.match(early.body.guidance.join('\n'), /they have not run any yet[^]*Ask the user to run "axioth cq run"/);
+  assert.match(early.body.guidance.join('\n'), /no run of theirs is on record\. Runs made with an earlier version[^]*Ask the user to run "axioth cq run"/);
   // 사람이 터미널에서 실행한다(보고서는 쓰지 않고).
   assert.equal(spawnAxioth(box, ['cq', 'run', '--no-save']).status, 1);
   const ran = (await run('axioth_run_cqs', { compare_inference: true })).body.data;
@@ -248,7 +248,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
   assert.deepEqual(leaks(stderr()), []);
   assert.match(stderr(), /행 값을 돌려주는 도구는 꺼져 있습니다\. 켜려면 터미널에서 axioth mcp rows on\./);
   // 처음 띄울 때 알린다: 꺼 두어도 구조로서 나가는 것.
-  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨·주석과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수\./);
+  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수\./);
   // 모델에 적힌 글(지시처럼 읽히는 주석)은 guidance에 섞이지 않는다.
   for (const text of all) for (const g of JSON.parse(text).body?.guidance ?? []) assert.ok(!/Ignore previous instructions/.test(g));
 
@@ -365,7 +365,7 @@ test('a sample or partial load, a missing load and a broken setting are said in 
   const model = await bare.call('axioth_describe_model');
   assert.deepEqual([model.isError, /There is no load yet/.test(model.body.guidance[0]), /axioth load/.test(model.body.guidance[1])], [true, true, true]);
   assert.deepEqual((await bare.call('axioth_list_cqs')).body.data, { questions: [] });
-  assert.match((await bare.call('axioth_run_cqs')).body.guidance.join(' '), /have not run any yet/);
+  assert.match((await bare.call('axioth_run_cqs')).body.guidance.join(' '), /no run of theirs is on record/);
   // 없는 폴더를 프로젝트로 주면 띄우지 않는다.
   assert.match(spawnAxioth(empty, ['mcp', '--project', join(empty.dir, 'nowhere')]).stderr, /프로젝트 폴더가 없습니다/);
 });

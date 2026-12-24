@@ -20,6 +20,7 @@ import { ADMIN_URL, admin, dataset, mustNotSkip, skip, sql, tempDatabase } from 
 mustNotSkip(test);
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+const slowOpen = new URL('./helpers/slow-open.mjs', import.meta.url).href;
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
 const P = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix ex: <http://example.com/ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
 const BASE = 'http://example.com/base/';
@@ -234,14 +235,22 @@ test('a value that cannot become an IRI stops the run and says which row', { ski
 
 // 명령줄.
 const printed = [];
-function axioth(args, { cwd = work, database = db.name } = {}) {
+function axioth(args, { cwd = work, database = db.name, extra = {} } = {}) {
   return new Promise((done) => {
     execFile(process.execPath, [bin, 'r2rml', ...args], {
       cwd, encoding: 'utf8', timeout: 60000,
-      env: { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_PG_URL: `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${database}` },
+      env: { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_PG_URL: `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${database}`, ...extra },
     }, (error, stdout, stderr) => { printed.push(stdout, stderr); done({ status: error ? error.code ?? 1 : 0, stdout, stderr }); });
   });
 }
+
+test('a run that fails before its file has even opened still leaves no file behind', { skip }, async () => {
+  writeFileSync(join(work, 'late.ttl'), P + '<#Author> rr:logicalTable [ rr:tableName "author" ] ; rr:subjectMap [ rr:column "name" ] ; rr:predicateObjectMap [ rr:predicate ex:id ; rr:objectMap [ rr:column "id" ] ] .');
+  const r = await axioth(['late.ttl', '--base', 'https://example.org/data/', '--out', 'late.nq'], { extra: { NODE_OPTIONS: `--import=${slowOpen}` } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^axioth: Author, 3번째 행: IRI로 쓸 수 없는 값입니다/);
+  assert.deepEqual(readdirSync(work).filter((f) => f.startsWith('late.nq')), []);
+});
 
 test('axioth r2rml writes N-Quads to the screen or to a file, runs chosen maps, and shows the plan without connecting', { skip }, async () => {
   writeFileSync(join(work, 'books.ttl'), P + `<#Book> rr:logicalTable [ rr:tableName "book" ] ; rr:subjectMap [ rr:template "book/{id}" ; rr:class ex:Book ; rr:graph ex:Books ] ;

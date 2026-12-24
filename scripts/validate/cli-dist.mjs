@@ -192,6 +192,23 @@ async function throughDatabase(label, cli, about, database) {
     seen.verdicts = r.results.map(({ ms, seconds, ...x }) => x);
     assert.equal(seen.verdicts.length, 3);
   });
+  await step(`${label}: publish (--dry-run, 그리고 가짜 Workspace로 보내기)`, async () => {
+    const list = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort().map((f) => [path.relative(dir, f), f.endsWith('.json') ? json(f) : readFileSync(f, 'utf8')]));
+    const out = path.join(work, 'published ' + label);
+    cli.run(project, ['publish', '--class', 'Book', '--exclude', 'title', '--dry-run', '--out', out]);
+    seen.published = list(out);
+    const text = JSON.stringify(seen.published);
+    assert.ok(text.includes('data/book/10') && !text.includes('하나'), text.slice(0, 2000));
+    const { PROJECT, TOKEN, fakeWorkspace } = await import('../../packages/axioth/test/helpers/workspace.mjs');
+    const ws = await fakeWorkspace(null);
+    try {
+      // 받는 서버가 이 프로세스에 있으므로 기다리는 동안 막지 않는다.
+      const s = start({ ...cli, env: { ...cli.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT } }, project, ['publish', '--class', 'Book', '--exclude', 'title', '--yes']);
+      assert.equal(await s.gone, 0, s.out.text + s.out.errors);
+      seen.sent = [...ws.files].map(([name, f]) => [name, f.kind, name.endsWith('.json') ? JSON.parse(f.text) : f.text]);
+      assert.ok(seen.sent.length >= 2);
+    } finally { await ws.close(); }
+  });
   await step(`${label}: mcp (stdio)`, async () => {
     const s = start(cli, project, ['mcp']);
     try {

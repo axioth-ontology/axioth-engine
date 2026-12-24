@@ -243,10 +243,11 @@ export function compileRules(axioms, settings) {
   for (const [c, subs] of superClasses) grouped('cax-sco', 'type', 'subclass', c, subs, { s: '?x', p: iri(RDF_TYPE), o: iri(c) }, { s: '?x', p: iri(RDF_TYPE), o: '?sub' });
   const order = { schema: 0, property: 1, domainRange: 2, type: 3 };
   rules.sort((a, b) => order[a.layer] - order[b.layer] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  // 타입 사실(rdf:type)을 전제로 삼는 속성·정의역·치역 규칙이 있으면, 타입 상속의 결과가 다시 그 규칙을 움직인다.
-  const loop = rules.some((r) => r.layer !== 'type' && r.layer !== 'schema' && (r.body.some((t) => t.p === iri(RDF_TYPE)) || r.values?.iris.includes(RDF_TYPE)));
-  return { rules, loop, skipped };
+  return { rules, loop: needsLoop(rules), skipped };
 }
+
+/** 타입 사실(rdf:type)을 전제로 삼는 속성·정의역·치역 규칙이 있으면, 타입 상속의 결과가 다시 그 규칙을 움직인다: 전체를 되풀이해야 한다. @param {Rule[]} rules */
+export const needsLoop = (rules) => rules.some((r) => r.layer !== 'type' && r.layer !== 'schema' && (r.body.some((t) => t.p === `<${RDF_TYPE}>`) || Boolean(r.values?.iris.includes(RDF_TYPE))));
 
 /**
  * 컴파일된 규칙 가운데 계층만 닫는 것: 하위 클래스·하위 속성의 전이(동치 포함), 타입 상속, 상위 속성으로 전파.

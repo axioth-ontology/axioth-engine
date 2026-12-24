@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
 import { readJson } from './config.mjs';
+import { safe, screen } from './screen.mjs';
 
 /** 로컬 프로그램의 설정 항목: 기준 IRI, DB 연결의 이름, 지난 적재본을 몇 개 남길지, 추론(프로필, 규칙 스위치, 제외할 용어, 파생 상한), MCP(행 값을 내줄지, 행 상한, 가릴 열). */
 export const SETTINGS = ['base', 'db', 'keep', 'inference', 'mcp'];
@@ -27,7 +28,7 @@ export const isHome = async (dir) => (await realpath(dir).catch(() => dir)) === 
  */
 export async function projectRoot(from = process.cwd()) {
   const root = await findRoot(from);
-  if (root !== resolve(from)) console.error(`프로젝트 폴더: ${root} (지금 폴더가 아니라 윗폴더${await isHome(root) ? '인 홈 폴더' : ''}의 .axioth를 씁니다. 지금 폴더를 따로 쓰려면 axioth db add <이름> --project)`);
+  if (root !== resolve(from)) screen.error(`프로젝트 폴더: ${safe(root)} (지금 폴더가 아니라 윗폴더${await isHome(root) ? '인 홈 폴더' : ''}의 .axioth를 씁니다. 지금 폴더를 따로 쓰려면 axioth db add <이름> --project)`);
   return root;
 }
 
