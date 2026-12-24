@@ -16,7 +16,7 @@ import { errorFromText } from '../src/serve/llm/drivers/cli.mjs';
 import { CODEX_ARGS, CODEX_NOTICE, readCodex } from '../src/serve/llm/drivers/codex.mjs';
 import { REGISTRY } from '../src/serve/llm/drivers/index.mjs';
 import { PASSED_ENV, RUN_MARK } from '../src/serve/llm/process.mjs';
-import { NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
+import { ANSWER_MODELS, NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
 import { sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
 
@@ -95,6 +95,7 @@ withStdin(() => {
   writeFileSync(join(dir, 'codex'), `#!${process.execPath}
 ${common}
 if (argv[0] === '--version') { out('codex-cli 9.9.9'); process.exit(0); }
+${ANSWER_MODELS}
 if (argv[0] === 'login') { if (mode === 'signed-out') { out('Not logged in'); process.exit(1); } out('Logged in using ChatGPT'); process.exit(0); }
 withStdin(() => {
   process.stderr.write('WARNING: This thread is configured to ask a human for approval.\\n');
@@ -187,7 +188,7 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   // 목록: 깔려 있고 로그인했다. 감지는 --version과 로그인 상태 명령뿐이다(모델을 부르지 않는다).
   const l = await s.list();
   assert.deepEqual(l.drivers[1], { id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, installed: true, signedIn: true, models: ['sonnet', 'haiku', 'opus'], defaultModel: 'sonnet', ready: true });
-  if (!NO_BOX) assert.deepEqual(l.drivers[0], { id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: [], defaultModel: null, ready: true });
+  if (!NO_BOX) assert.deepEqual(l.drivers[0], { id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: ['m-first', 'm-second', 'm-third'], defaultModel: 'm-first', ready: true });
   assert.equal(l.default, TOOLS[0]);
   assert.deepEqual(fake.calls(), []);
   assert.equal(l.drivers[1].experimental, undefined);
@@ -195,15 +196,18 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   // Codex: 격리 안에서 돈다. 작업 폴더는 언제나 /work이고, 환경 변수는 바깥의 것이 하나도 없다.
   if (!NO_BOX) {
     const c = await s.run({ driver: 'codex' });
-    assert.deepEqual([c.status, c.json.data, c.json.usage, c.json.model], [200, ANSWER, { inputTokens: 14291, outputTokens: 235 }, null], c.text);
+    assert.deepEqual([c.status, c.json.data, c.json.usage, c.json.model], [200, ANSWER, { inputTokens: 14291, outputTokens: 235 }, 'm-first'], c.text);
     const codex = fake.calls().at(-1);
-    assert.deepEqual(codex.argv, CODEX_ARGS);
+    const argv = (model) => ['exec', '-c', `model="${model}"`, ...CODEX_ARGS.slice(1)];
+    assert.deepEqual(codex.argv, argv('m-first'));
     assert.equal(codex.stdin, `${SYSTEM}\n\n${USER}`);
     assert.equal(codex.cwd, '/work');
     assert.deepEqual(codex.files, { 'schema.json': JSON.stringify(SCHEMA) });
     assert.deepEqual(codex.env.filter((n) => n !== 'PWD'), ['CODEX_HOME', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'HOME', 'LANG', 'PATH', 'SSL_CERT_FILE']);
-    // 모델은 고를 수 없다(목록이 비었다).
-    assert.deepEqual([(await s.run({ driver: 'codex', model: 'gpt-x' })).status, (await s.run({ driver: 'codex', model: 'gpt-x' })).json.allowed], [400, []]);
+    // 모델은 목록에 있는 것만 고른다. 숨은 모델은 목록에 없다.
+    const second = await s.run({ driver: 'codex', model: 'm-second' });
+    assert.deepEqual([second.status, second.json.model, fake.calls().at(-1).argv], [200, 'm-second', argv('m-second')], second.text);
+    for (const model of ['gpt-x', 'm-hidden']) { const r = await s.run({ driver: 'codex', model }); assert.deepEqual([r.status, r.json.allowed], [400, ['m-first', 'm-second', 'm-third']]); }
   }
 
   // Claude Code.

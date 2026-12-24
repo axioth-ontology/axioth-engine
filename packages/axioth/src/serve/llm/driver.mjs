@@ -31,7 +31,7 @@
  * @property {string} [text]   모델이 낸 글(JSON 하나여야 한다). runner가 읽고 스키마에 대 본다
  * @property {unknown} [data]  이미 읽은 값. text 대신 줄 수 있다
  * @property {{ inputTokens?: number, outputTokens?: number, cachedInputTokens?: number }} [usage]
- *   도구가 붙이는 자체 문맥까지 센 수다(실측: codex exec는 60토큰짜리 글에 입력 약 14,000토큰을 보고했다). 페이지가 사용자에게 보일 수 있게 그대로 돌려준다
+ *   도구가 붙이는 자체 문맥까지 센 수다(실측: codex exec는 짧은 글에 입력 7,872토큰을 보고했다). 페이지가 사용자에게 보일 수 있게 그대로 돌려준다
  *
  * @typedef {object} Driver
  * @property {string} id      이름. 영문 소문자, 숫자, 줄표
