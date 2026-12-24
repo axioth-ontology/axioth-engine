@@ -270,6 +270,28 @@ test('--only picks triples maps by name or IRI and names what exists when it fin
   assert.throws(() => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), {}), /기준 IRI/);
 });
 
+test('a date that is infinite or before the common era leaves out only its own literal, says why, and stays text where no datatype is meant', () => {
+  const [step] = plan(`<#M> rr:logicalTable [ rr:tableName "m" ] ; rr:subjectMap [ rr:template "m/{id}/{v}" ; rr:class ex:M ] ;
+    rr:predicateObjectMap [ rr:predicate ex:natural ; rr:objectMap [ rr:column "v" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:dateTime ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:dateTime ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:string ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:string ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:text ; rr:objectMap [ rr:template "until {v}" ; rr:termType rr:Literal ] ] .`);
+  const run = (v, kind, skip) => step.quads(step.columns.map((c) => (c === 't.v' ? v : '1')), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), skip);
+  const own = { date: 'date', timestamp: 'dateTime', timestamptz: 'dateTime' };
+  for (const [v, reason] of [['infinity', 'infinity'], ['-infinity', 'infinity'], ['0044-03-15 BC', 'bc'], ['0044-03-15 12:00:00 BC', 'bc'], ['0044-03-15 12:00:00+00 BC', 'bc']])
+    for (const kind of Object.keys(own)) {
+      const left = [];
+      const quads = run(v, kind, (column, datatype, why) => left.push([column, datatype.slice(XSD.length), why]));
+      assert.equal(quads[0].s.value, 'http://example.com/base/m/1/' + encodeURIComponent(v));
+      assert.deepEqual(quads.slice(1).map((q) => [q.p.value.split('#')[1], q.o.value]), [['string', v], ['text', `until ${v}`]]);
+      assert.deepEqual(left, [['v', own[kind], reason], ['v', 'dateTime', reason]]);
+      assert.throws(() => run(v, kind), R2rmlDataError, 'nobody to tell: not left out in silence');
+    }
+  // 다섯 자리 연도는 XSD의 값이다. 글자 열의 infinity는 날짜가 아니어서 전처럼 매핑의 잘못이다.
+  assert.deepEqual(run('12345-01-01 00:00:00', 'timestamp', assert.fail).slice(1, 3).map((q) => q.o.value), ['12345-01-01T00:00:00', '12345-01-01T00:00:00']);
+  assert.throws(() => run('infinity', 'string', assert.fail), R2rmlDataError);
+});
+
 test('a number that is not finite stays where the datatype has a word for it, and elsewhere only that value is left out and reported', () => {
   const [step] = plan(`<#M> rr:logicalTable [ rr:tableName "m" ] ; rr:subjectMap [ rr:template "m/{id}" ; rr:class ex:M ] ;
     rr:predicateObjectMap [ rr:predicate ex:natural ; rr:objectMap [ rr:column "v" ] ] ;

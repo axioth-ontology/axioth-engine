@@ -12,6 +12,7 @@ import { inputFingerprint, recordRun } from '../cq-record.mjs';
 import { modelPartsOf, ruleSecondsFor, sha256 } from '../inference.mjs';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { projectRoot, projectFiles, readSettings, uploadPrefix } from '../project.mjs';
+import { lastReceived, withReceived } from '../received.mjs';
 import { kindOf as storeOf, openStore, shaclGraph } from '../store/graph-store.mjs';
 
 export const HELP = `axioth cq run [옵션]
@@ -82,7 +83,9 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   if (onlyInputs !== undefined && onlyInputs !== fingerprint) throw new Error('질문 목록이나 질의 파일이 사람이 마지막으로 실행한 뒤에 바뀌었습니다. 실행하지 않았습니다.');
   const shapeFiles = files.filter((f) => f.kind === 'shapes');
   const shapes = shapeQueries(shapeFiles);
-  const ownNs = values.ns ?? projectNamespace(files);
+  // 폴더에 모델이 없으면 적재가 받아 둔 프로젝트의 것으로 본다. 판정의 기준(inputs)에는 폴더의 파일만 적는다.
+  const withModel = withReceived(files, await lastReceived(root));
+  const ownNs = values.ns ?? projectNamespace(withModel);
   // SPARQL 제약이 없는 셰이프로 검사하는 질문이 있을 때만 SHACL Core 검증기를 돌린다(그래프 전체를 넘겨야 해서 무겁다).
   const needsCore = list.some((e) => !e.file && e.shape && shapes[e.shape] && !shapes[e.shape].query && !shapes[e.shape].sparql);
 
@@ -97,7 +100,7 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   const warnings = [];
   if (load.limitRows) warnings.push(RUN_WARNINGS.sample);
   if (load.inference?.capped) warnings.push(RUN_WARNINGS.capped);
-  const modelNow = 'sha256:' + modelPartsOf(files).hash;
+  const modelNow = 'sha256:' + modelPartsOf(withModel).hash;
   const modelCurrent = !load.model?.hash || load.model.hash === modelNow;
   if (!modelCurrent) warnings.push(RUN_WARNINGS.model);
 

@@ -290,6 +290,7 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
   axioth r2rml <mapping.ttl>   run an R2RML mapping on that database and write N-Quads
                                (read-only; axioth r2rml --help)
   axioth load                  run the mappings into a new local load and make it current
+                               (a linked folder without a mapping takes the project's)
   axioth loads                 list loads, switch (use <id>), rollback, rm <id>
   axioth query <file.rq>       read-only SPARQL on the current load
   axioth infer                 re-run inference on a load's facts with the model as it is now

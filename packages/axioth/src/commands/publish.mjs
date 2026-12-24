@@ -14,6 +14,7 @@ import { modelPartsOf } from '../inference.mjs';
 import { filesOf, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { projectRoot, modelFiles, readSettings, uploadPrefix } from '../project.mjs';
 import { ask, tty } from '../prompt.mjs';
+import { lastReceived, withReceived } from '../received.mjs';
 import { blankKey } from '../publish/blank-key.mjs';
 import { buildSnapshot, survey } from '../publish/build.mjs';
 import { exposedValues } from '../publish/exposed.mjs';
@@ -220,7 +221,7 @@ export default async function publish(argv) {
   const prefix = uploadPrefix(settings.link, folder);
   // 경로는 프로젝트 안의 것만 적는다. 절대 경로나 밖을 가리키는 경로가 적재본에 적혀 있으면 파일 이름만 남긴다(이 컴퓨터의 폴더 구조를 보내지 않는다).
   const inside = (path) => (/^([/\\]|[A-Za-z]:)|(^|[/\\])\.\.([/\\]|$)/.test(path) ? path.split(/[/\\]/).pop() : path);
-  const hashes = (list) => (list ?? []).map((f) => ({ path: prefix + inside(f.path), sha256: f.sha256, ...(f.contentHash ? { contentHash: f.contentHash } : {}) }));
+  const hashes = (list) => (list ?? []).map((f) => ({ path: (f.from === 'project' ? '' : prefix) + inside(f.path), sha256: f.sha256, ...(f.contentHash ? { contentHash: f.contentHash } : {}) }));
   const manifest = {
     format: SNAPSHOT_FORMAT, kind: 'data', loadId: id, asOf: load.asOf, publishedAt: new Date().toISOString(), publisher: { client: 'axioth ' + (await version()) },
     source: { ...(load.source ? { kind: load.source.kind } : {}), ...(load.limitRows ? { limitRows: load.limitRows } : {}), ...(load.only?.length ? { only: load.only } : {}) },
@@ -273,7 +274,7 @@ http(s), urn, tag로 시작하고, 보이지 않는 글자가 없고, 2,000자�
   const away = sending.filter((p) => p.away);
   if (away.length) notes.push(`적재본에 객체로 없는 주소가 관계의 값으로 나갑니다(${away.map((p) => `${safe(short(p.property), NAME)} ${n(p.away)}개`).join(', ')}). 적재하지 않은 객체의 키일 수 있습니다.`);
   if (coverage.some((c) => c.included < c.total && c.reasons.includes('budget'))) notes.push('표본인 클래스의 건수와 합계는 전체의 것이 아닙니다.');
-  const current = await modelFiles(folder).catch(() => []);
+  const current = withReceived(await modelFiles(folder).catch(() => []), await lastReceived(root));
   if (load.model?.hash && 'sha256:' + modelPartsOf(current).hash !== load.model.hash) notes.push('적재한 뒤에 모델 파일이 바뀌었습니다. 스냅샷은 적재할 때의 모델 기준입니다.');
   const others = to?.files.filter((f) => f.kind === 'data' && !isSnapshotPath(f.path)) ?? [];
   if (others.length) notes.push(`프로젝트에 다른 자료 파일이 ${others.length}개 있습니다(${others.slice(0, 3).map((f) => safe(f.path, NAME)).join(', ')}${others.length > 3 ? ' …' : ''}). 화면에서 스냅샷과 합쳐 셀 수 있습니다.`);

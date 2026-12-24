@@ -7,7 +7,7 @@
 // 다루지 않는 것: rr:inverseExpression(결과에 영향이 없는 최적화 힌트라 읽지 않는다), rr:sqlVersion에 따른 분기, PostgreSQL 밖의 방언.
 import { Parser } from 'n3';
 import { TRIPLES_MAP_PROPERTIES } from './file-kinds.mjs';
-import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, holdsNonFinite, iriSafe, naturalLexical, nonFinite, toIri, wellTyped } from './r2rml-values.mjs';
+import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, holdsNonFinite, holdsUndated, iriSafe, naturalLexical, nonFinite, toIri, undated, wellTyped } from './r2rml-values.mjs';
 
 const RR = 'http://www.w3.org/ns/r2rml#';
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
@@ -208,20 +208,24 @@ const from = (logical, alias, limit) => {
 /** 매핑에 적힌 그래프 맵(rr:graph, rr:graphMap)의 수. */
 export const graphMapCount = (mapping) => mapping.maps.reduce((n, m) => n + m.subject.graphs.length + m.poms.reduce((k, pom) => k + pom.graphs.length, 0), 0);
 
+/** @typedef {(column: string, datatype: string, reason: 'number' | 'infinity' | 'bc') => void} Skip */
 /**
  * 용어 맵을 "행 → 용어" 함수로. get(열)은 { text, kind }나 null(NULL)을 준다.
- * skip(열, 데이터타입): 유한하지 않은 수를 그 데이터타입으로 적을 수 없어 이 용어를 만들지 않는다고 알린다. 주지 않으면 던진다(조용히 빼지 않는다).
- * @returns {(get: (column: string) => { text: string, kind: string } | null, skip?: (column: string, datatype: string) => void) => import('./r2rml-values.mjs').Term | null}
+ * skip(열, 데이터타입, 까닭): 그 값(유한하지 않은 수, 무한대나 기원전인 날짜)을 그 데이터타입으로 적을 수 없어 이 용어를 만들지 않는다고 알린다. 주지 않으면 던진다(조용히 빼지 않는다).
+ * @returns {(get: (column: string) => { text: string, kind: string } | null, skip?: Skip) => import('./r2rml-values.mjs').Term | null}
  */
 function generator(map, base) {
   if (map.kind === 'constant') return () => map.term;
   // 데이터타입이 정해지지 않는 자리(IRI, 빈 노드, 틀로 만든 글)에서는 유한하지 않은 수도 글이다: 실수 열이든 numeric 열이든 NaN, INF, -INF로 적는다.
-  const natural = (v) => nonFinite(v.text, v.kind) ?? naturalLexical(v.text, v.kind);
+  // 무한대나 기원전인 날짜도 거기서는 데이터베이스가 적은 글 그대로 쓴다.
+  const natural = (v) => nonFinite(v.text, v.kind) ?? (undated(v.text, v.kind) ? v.text : naturalLexical(v.text, v.kind));
+  /** 이 값을 이 데이터타입으로 적을 수 없는 까닭. @returns {'number' | 'infinity' | 'bc' | null} */
+  const why = (v, datatype) => (nonFinite(v.text, v.kind) ? (holdsNonFinite(datatype) ? null : 'number') : holdsUndated(datatype) ? null : undated(v.text, v.kind));
   const unwritable = (get, datatype, skip) => {
-    const columns = holdsNonFinite(datatype) ? [] : columnsOf(map).filter((c) => { const v = get(c); return v && nonFinite(v.text, v.kind); });
+    const columns = columnsOf(map).map((c) => { const v = get(c); return [c, v && why(v, datatype)]; }).filter(([, reason]) => reason);
     if (!columns.length) return false;
-    if (!skip) throw new R2rmlDataError(`열 ${columns.join(', ')}의 유한하지 않은 수(${get(columns[0]).text})는 <${datatype}>로 적을 수 없습니다.`);
-    for (const c of columns) skip(c, datatype);
+    if (!skip) throw new R2rmlDataError(`열 ${columns.map(([c]) => c).join(', ')}의 값(${get(columns[0][0]).text})은 <${datatype}>로 적을 수 없습니다.`);
+    for (const [c, reason] of columns) skip(c, datatype, reason);
     return true;
   };
   const lexical = map.kind === 'column'
@@ -269,7 +273,7 @@ const DEFAULT_GRAPH = RR + 'defaultGraph';
  *   graphs: false면 매핑의 그래프 맵을 없는 것으로 친다. 모든 쿼드가 그래프 없이 한 번씩 나온다(그래프 맵이 NULL인 행도 나온다).
  *   limitRows: 논리 테이블마다 읽을 행 수의 상한(표본 실행). 조인 질의에서는 자식과 부모의 논리 테이블 각각에 걸리므로,
  *   부모 쪽 앞의 limitRows행 안에 짝이 없는 자식 행은 이어지지 않는다. 전체를 읽었을 때보다 관계가 적게 나온다.
- * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[], skip?: (column: string, datatype: string) => void) => { s: object, p: object, o: object, g: object | null }[] }[]}
+ * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[], skip?: Skip) => { s: object, p: object, o: object, g: object | null }[] }[]}
  *   views: 이 단계가 읽는 R2RML 뷰(rr:sqlQuery)의 SQL. 실행하는 쪽이 결과에 같은 이름의 열이 없는지 확인한다(권고안 5.2절).
  *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
  *     skip: 유한하지 않은 수(NaN, Infinity)를 담을 수 없는 데이터타입이라 그 값만 뺄 때 열과 데이터타입을 알린다. 주지 않으면 R2rmlDataError를 던진다.

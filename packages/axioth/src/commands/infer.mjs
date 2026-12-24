@@ -8,6 +8,9 @@ import { version } from '../cli.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference } from '../inference.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, filesOf, listLoads, lock, newId, prune, readCurrent, readManifest, setCurrent, storeDir } from '../loads.mjs';
 import { projectRoot, modelFiles, readSettings } from '../project.mjs';
+import { lastReceived, withReceived } from '../received.mjs';
+import { screen } from '../screen.mjs';
+import { receive } from '../workspace/receive.mjs';
 import { chooseStore, kindOf, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth infer [옵션]
@@ -19,12 +22,13 @@ export const HELP = `axioth infer [옵션]
   --inference <프로필> none | rdfs | rdfs-plus. 기본은 프로젝트 설정의 inference.profile, 없으면 rdfs-plus
   --store <저장소>     새 적재본을 만들 저장소: wasm | native. 없으면 axioth store use로 정한 것, 그것도 없으면 원래 적재본의 것.
                        DB를 다시 읽지 않고 적재본을 다른 저장소로 옮길 때도 쓴다
+  --env <dev|prod>     모델을 받을 연결(연결이 여럿이고 폴더에 모델이 없을 때)
   --allow-partial      추론이 상한에 걸려 일부만 되어도 지금 쓰는 적재본으로 올린다
   --keep <수>          지금 쓰는 것 말고 남겨 둘 지난 적재본의 수. 기본 ${KEEP}`;
 
 export default async function infer(argv) {
   const { values } = parseArgs({ args: argv, options: {
-    from: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, keep: { type: 'string' }, store: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    from: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, keep: { type: 'string' }, store: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const keepOption = values.keep === undefined ? undefined : Number(values.keep);
@@ -40,8 +44,11 @@ export default async function infer(argv) {
   const kind = await chooseStore(dir, values.store, kindOf(from));
   const store = await openStore(kind);
 
-  const found = await modelFiles(resolve(root, settings.dir ?? '.')).catch((e) => { if (e.code === 'ENOENT') return []; throw e; });
-  const { files, hash: modelHash } = modelPartsOf(found);
+  const inFolder = await modelFiles(resolve(root, settings.dir ?? '.')).catch((e) => { if (e.code === 'ENOENT') return []; throw e; });
+  // 폴더에 매핑도 모델도 없으면 연결한 프로젝트의 지금 모델로 추론한다. 받지 못하면 까닭을 말하고 지난번에 받은 것을 쓴다.
+  const ours = inFolder.some((f) => ['mapping', 'ontology', 'alignment', 'vendor', 'rules'].includes(f.kind));
+  const got = ours ? await lastReceived(root) : await receive(root, { env: values.env }).catch(async (e) => { screen.error(e.message); return lastReceived(root); });
+  const { files, hash: modelHash } = modelPartsOf(withReceived(inFolder, got));
   const warnings = (from.warnings ?? []).filter((w) => !/^추론|^표본 적재본에서 추론|^모델 파일|^온톨로지 파일/.test(w));
   if (!files.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 추론했습니다(만들 규칙이 없습니다).');
 
