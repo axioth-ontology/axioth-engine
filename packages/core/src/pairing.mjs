@@ -23,6 +23,8 @@ export const PAIR_ATTEMPTS = 3;
 /** 청할 수 있는 범위. 기록에는 이 차례로 적는다. */
 export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample']);
 export const DEFAULT_PORT = 17880;
+/** 요청 하나를 기다리는 시간(밀리초)과, 답 하나에서 읽는 크기의 끝(바이트). 답하지 않거나 끝없이 보내는 상대가 페이지를 붙잡아 두지 못하게 한다. */
+export const PAIR_LIMITS = Object.freeze({ timeoutMs: 15_000, maxBytes: 64 * 1024 });
 
 /** 사람이 적은 코드를 정해진 꼴로: 대문자로 바꾸고 코드의 글자(2-9, I와 O를 뺀 A-Z)가 아닌 것(줄표, 빈칸)을 뺀다. */
 export const normalizeCode = (text) => String(text).toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '');
@@ -48,6 +50,8 @@ export function serveAuthority(port) {
  *   code                  코드가 틀렸고 남은 횟수가 없다
  *   expired               요청이 사라졌다(2분이 지났거나 횟수를 다 썼다)
  *   server                답한 쪽이 코드를 알지 못한다: 진짜 axioth serve가 아니다. 토큰은 버렸다
+ *   timeout               상대가 정한 시간 안에 답하지 않았다
+ *   aborted               부른 쪽이 그만두었다(signal)
  */
 export class PairingError extends Error {
   constructor(reason, message, extra = {}) {
@@ -63,6 +67,30 @@ const fromB64url = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replac
 const utf8 = (text) => new TextEncoder().encode(text);
 const TOKEN68 = /^[A-Za-z0-9_-]{16,200}$/;
 
+/** 답의 본문을 정한 크기까지만 읽어 JSON으로. 넘치거나 JSON이 아니면 null. */
+async function readJson(response) {
+  try {
+    const reader = response.body?.getReader?.();
+    if (!reader) return await response.json();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > PAIR_LIMITS.maxBytes) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+    return JSON.parse(new TextDecoder().decode(all));
+  } catch (e) {
+    if (e?.name === 'AbortError' || e?.name === 'TimeoutError') throw e;
+    return null;
+  }
+}
+
 async function keyOf(code, salt) {
   const { subtle } = globalThis.crypto;
   const material = await subtle.importKey('raw', utf8(normalizeCode(code)), 'PBKDF2', false, ['deriveBits']);
@@ -75,15 +103,16 @@ const same = (a, b) => { let diff = a.length ^ b.length; for (let i = 0; i < a.l
 
 /**
  * 이 컴퓨터의 axioth serve와 짝짓고 토큰을 받는다.
- * @param {{ port?: number, scopes: string[], readCode: (state: { attemptsLeft: number, expiresIn: number }) => string | Promise<string>, origin?: string, fetch?: typeof fetch }} options
+ * @param {{ port?: number, scopes: string[], readCode: (state: { attemptsLeft: number, expiresIn: number }) => string | Promise<string>, origin?: string, fetch?: typeof fetch, signal?: AbortSignal, timeoutMs?: number }} options
  *   port: axioth serve의 포트. 주소는 이 번호에서만 만든다.
  *   scopes: 청할 범위. readCode: 사람이 터미널에서 읽어 적은 코드를 돌려준다. 코드가 틀리면 남은 횟수와 함께 다시 불린다.
  *   origin: 이 페이지의 출처. 브라우저에서는 주지 않는다(location.origin). fetch: 브라우저 밖에서 돌릴 때 넣는다.
+ *   signal: 그만두게 할 때. timeoutMs: 요청 하나를 기다리는 시간(기본 15초). 사람이 코드를 적는 동안은 재지 않는다.
  * @returns {Promise<{ token: string, scopes: string[], expiresAt: string, address: string, fetch: (path: string, init?: RequestInit) => Promise<Response> }>}
  *   서버의 증명을 확인한 뒤의 토큰. fetch는 그 토큰을 짝지은 주소로만 보낸다(path는 "/v1/…").
  * @throws {PairingError}
  */
-export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, origin = globalThis.location?.origin, fetch: send = globalThis.fetch } = {}) {
+export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, origin = globalThis.location?.origin, fetch: send = globalThis.fetch, signal, timeoutMs = PAIR_LIMITS.timeoutMs } = {}) {
   // 주소는 여기서 한 번 만든다. 아래의 모든 요청과 증명이 이 값을 쓴다.
   const authority = serveAuthority(port);
   const address = `http://${authority}`;
@@ -91,9 +120,29 @@ export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, ori
   if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !PAIR_SCOPES.includes(s))) throw new PairingError('scopes', `범위는 ${PAIR_SCOPES.join(', ')} 가운데서 고릅니다.`);
   const wanted = PAIR_SCOPES.filter((s) => scopes.includes(s));
   const post = async (path, body) => {
-    let response;
-    try { response = await send(address + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); } catch { throw new PairingError('unreachable', `${address}에 답하는 프로그램이 없습니다.`); }
-    return { status: response.status, json: await response.json().catch(() => null) };
+    if (signal?.aborted) throw new PairingError('aborted', '그만두었습니다.');
+    // 요청마다 시간을 잰다. 답의 머리만이 아니라 본문을 다 읽을 때까지다.
+    const control = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; control.abort(); }, timeoutMs);
+    const stop = () => control.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      let response;
+      const gone = new Promise((_, reject) => { control.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }); });
+      try { response = await Promise.race([send(address + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: control.signal }), gone]); } catch {
+        if (timedOut) throw new PairingError('timeout', `${address}가 ${Math.round(timeoutMs / 1000)}초 안에 답하지 않았습니다.`);
+        if (signal?.aborted) throw new PairingError('aborted', '그만두었습니다.');
+        throw new PairingError('unreachable', `${address}에 답하는 프로그램이 없습니다.`);
+      }
+      // 답하지 않는 상대를 fetch가 스스로 끊지 못할 때(끊는 신호를 모르는 fetch)에도 정한 시간에 끝낸다.
+      const late = new Promise((_, reject) => { control.signal.addEventListener('abort', () => reject(new PairingError(timedOut ? 'timeout' : 'aborted', timedOut ? `${address}가 ${Math.round(timeoutMs / 1000)}초 안에 답하지 않았습니다.` : '그만두었습니다.')), { once: true }); });
+      const json = await Promise.race([readJson(response).catch(() => null), late]);
+      return { status: response.status, json };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
   };
 
   const client = b64url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
@@ -109,7 +158,9 @@ export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, ori
   let attemptsLeft = PAIR_ATTEMPTS;
   while (attemptsLeft > 0) {
     const code = await readCode({ attemptsLeft, expiresIn: Number(asked.json.expiresIn) || 0 });
-    const key = await keyOf(code, salt);
+    let key;
+    // salt가 정해진 글자여도 풀리지 않는 꼴일 수 있다. 그것도 상대가 이 버전을 제대로 말하지 않는 것이다.
+    try { key = await keyOf(code, salt); } catch { throw new PairingError('version', '상대의 답이 정해진 꼴이 아닙니다.'); }
     const answer = await post('/v1/pair/token', { request, proof: await proofOf(key, 'client\n' + transcript) });
     if (answer.status === 200) {
       const { token, proof, expiresAt } = answer.json ?? {};
@@ -120,7 +171,10 @@ export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, ori
         token, scopes: wanted, expiresAt: String(expiresAt ?? ''), address,
         fetch(path, init = {}) {
           if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new TypeError('경로는 /로 시작합니다.');
-          return send(address + path, { ...init, headers: { ...(init.headers ?? {}), authorization: `Bearer ${token}` } });
+          // 부른 쪽의 머리는 그대로 두고(객체든 Headers든 쌍의 목록이든) 토큰만 더한다.
+          const headers = new Headers(init.headers ?? {});
+          headers.set('authorization', `Bearer ${token}`);
+          return send(address + path, { ...init, headers });
         },
       };
     }

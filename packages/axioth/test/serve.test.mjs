@@ -8,7 +8,7 @@ import { createServer as createHttpServer, request as httpRequest } from 'node:h
 import { createHmac, pbkdf2Sync } from 'node:crypto';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
+import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_LIMITS, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
@@ -595,8 +595,32 @@ test('the page function leaves no way to break the three conditions the defence 
   assert.equal(real.events.length, before);
   for (const scopes of [[], ['graph:write'], 'graph:read', undefined]) await assert.rejects(pairWithLocal({ port: real.port, scopes, origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'scopes');
   for (const origin of [undefined, '', 'null']) await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin, fetch, readCode: code }), (e) => e.reason === 'origin');
-  // 제대로 부르면 된다.
-  const ok = await pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code });
+  // 답하지 않는 상대는 정한 시간에 끝난다(fetch가 끊는 신호를 모르는 것이어도). 부른 쪽이 그만두게 할 수도 있다.
+  const silent = () => new Promise(() => {});
+  const started = Date.now();
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, timeoutMs: 150 }), (e) => e.reason === 'timeout');
+  assert.ok(Date.now() - started < 2000);
+  const hung = { status: 202, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel: async () => {} }) } };
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => hung, readCode: code, timeoutMs: 150 }), (e) => e.reason === 'timeout');
+  const stopper = new AbortController();
+  setTimeout(() => stopper.abort(), 50);
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, signal: stopper.signal }), (e) => e.reason === 'aborted');
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code, signal: AbortSignal.abort() }), (e) => e.reason === 'aborted');
+  // 끝없이 보내는 답은 정한 크기까지만 읽고 버린다(정해진 꼴이 아닌 답이다).
+  let flooded = 0;
+  const flood = { status: 202, body: { getReader: () => ({ read: async () => { flooded += 65536; return { done: false, value: new Uint8Array(65536).fill(32) }; }, cancel: async () => {} }) } };
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => flood, readCode: code }), (e) => e.reason === 'version');
+  assert.ok(flooded <= PAIR_LIMITS.maxBytes + 65536, String(flooded));
+  // salt가 글자는 맞는데 풀리지 않는 꼴이어도 같은 종류의 오류다(다른 예외가 새지 않는다).
+  const badSalt = await liar(t, { salt: 'A'.repeat(17) });
+  await assert.rejects(pairWithLocal({ port: badSalt.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e instanceof PairingError && e.reason === 'version');
+  assert.deepEqual(badSalt.got.map((x) => x.path), ['/v1/pair']);
+  // 제대로 부르면 된다. 돌려받은 fetch는 부른 쪽의 머리를 지킨다: 객체로 주든 Headers로 주든.
+  const ok = await pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async (url, init = {}) => { const u = new URL(url); const h = new Headers(init.headers ?? {}); const r = await call(Number(u.port), init.method ?? 'GET', u.pathname, { origin: STUDIO, body: init.body, headers: Object.fromEntries(h) }); return { status: r.status, json: async () => r.json }; }, readCode: code });
+  for (const headers of [{ 'content-type': 'application/json' }, new Headers({ 'content-type': 'application/json' }), [['content-type', 'application/json']]]) {
+    const r = await ok.fetch('/v1/query', { method: 'POST', headers, body: JSON.stringify({ query: 'ASK { ?s ?p ?o }' }) });
+    assert.deepEqual([r.status, (await r.json()).value], [200, true]);
+  }
   assert.match(ok.token, /^[A-Za-z0-9_-]{43}$/);
   assert.equal((await call(real.port, 'POST', '/v1/query', { origin: STUDIO, token: ok.token, body: { query: 'ASK { ?s ?p ?o }' } })).json.value, true);
 });
