@@ -145,7 +145,7 @@ export function readCodex({ code, stdout }) {
 /** 모델 목록은 모델마다 딸린 지시문까지 담아 1MB쯤이다. */
 const CATALOG_BYTES = 16 * 1024 * 1024;
 const CHANGED = '확인한 뒤에 Codex의 실행 파일이 바뀌어 실행하지 않았습니다. 잠시 뒤 다시 하세요.';
-const unusable = (detail) => ({ installed: false, signedIn: false, models: [], defaultModel: null, detail });
+const unusable = (reason, detail) => ({ installed: false, signedIn: false, models: [], defaultModel: null, reason, detail });
 
 /**
  * @param {{ file: string | null, runtime?: typeof codexRuntime, bwrap?: string | null, args?: string[], watch?: typeof watchCodex | null }} options
@@ -183,21 +183,21 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
     // 감지 규칙: 격리 안에서 codex --version이 확인한 판을 내면 쓸 수 있고, codex login status가 0으로 끝나며 "Logged in"(ChatGPT)이나 "API key configured"(사용자가 codex에 넣은 API 키)를 내면 로그인한 것이다.
     // 실행과 같은 격리 안에서 묻는다: 격리를 만들 수 없는 컴퓨터는 여기서 걸린다.
     async detect({ signal } = {}) {
-      if (!file) return unusable('Codex를 찾지 못했습니다. 설치하고 터미널에서 codex login을 실행한 뒤 다시 띄우세요.');
-      if (process.platform !== 'linux') return unusable('이 운영체제에서는 Codex를 쓸 수 없습니다. 내 파일이 읽히지 않게 가두는 방법을 Linux(WSL 포함)에서만 확인했습니다. OpenAI API 키는 쓸 수 있습니다.');
-      if (!bwrap) return unusable('Codex를 가둘 bubblewrap이 없어 쓸 수 없습니다. 배포판의 bubblewrap 꾸러미를 설치하세요(/usr/bin/bwrap).');
+      if (!file || !existsSync(file)) return unusable('not_found', 'Codex를 찾지 못했습니다. 설치하고 터미널에서 codex login을 실행한 뒤 다시 띄우세요.');
+      if (process.platform !== 'linux') return unusable('unsupported_os', '이 운영체제에서는 Codex를 쓸 수 없습니다. 내 파일이 읽히지 않게 가두는 방법을 Linux(WSL 포함)에서만 확인했습니다. OpenAI API 키는 쓸 수 있습니다.');
+      if (!bwrap) return unusable('no_isolation', 'Codex를 가둘 bubblewrap이 없어 쓸 수 없습니다. 배포판의 bubblewrap 꾸러미를 설치하세요(/usr/bin/bwrap).');
       const rt = runtime(file);
-      if (!rt) return unusable('깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.');
+      if (!rt) return unusable('unsupported_version', '깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.');
       let files;
-      try { files = identity(rt); } catch { return unusable('깔린 Codex를 읽지 못해 쓸 수 없습니다.'); }
+      try { files = identity(rt); } catch { return unusable('unsupported_version', '깔린 Codex를 읽지 못해 쓸 수 없습니다.'); }
       const ask = (it, argv, maxOutput) => probe(bwrap, (dir) => boxed(it, dir, argv), { signal, maxOutput });
       const [version, login, bundled] = await Promise.all([ask(nested(rt), [...(rt.inner ? [...NESTED_ARGS, rt.exe] : []), '--version']), ask(rt, ['login', 'status']), ask(rt, ['debug', 'models', '--bundled'], CATALOG_BYTES)]);
       const v = version?.code === 0 ? /^codex-cli (\S+)\s*$/m.exec(version.stdout)?.[1] : undefined;
-      if (!v) return unusable('Codex를 가둔 채로 실행하지 못해 쓸 수 없습니다. 이 컴퓨터가 bubblewrap의 격리(사용자 이름 공간)를 막고 있을 수 있습니다(Ubuntu의 AppArmor 등).');
-      if (!rt.versions.includes(v)) return unusable(`Codex ${v.slice(0, 40)}은 내 파일이 읽히지 않는지 확인하지 않은 판이라 쓰지 않습니다. 확인한 판: ${rt.versions.join(', ')}. OpenAI API 키는 쓸 수 있습니다.`);
+      if (!v) return unusable('no_isolation', 'Codex를 가둔 채로 실행하지 못해 쓸 수 없습니다. 이 컴퓨터가 bubblewrap의 격리(사용자 이름 공간)를 막고 있을 수 있습니다(Ubuntu의 AppArmor 등).');
+      if (!rt.versions.includes(v)) return unusable('unsupported_version', `Codex ${v.slice(0, 40)}은 내 파일이 읽히지 않는지 확인하지 않은 판이라 쓰지 않습니다. 확인한 판: ${rt.versions.join(', ')}. OpenAI API 키는 쓸 수 있습니다.`);
       const catalog = bundled?.code === 0 ? readCatalog(bundled.stdout) : [];
-      if (!catalog.length) return unusable('Codex의 모델 목록을 읽지 못해 쓸 수 없습니다. 이 목록으로 모델의 도구를 끕니다.');
-      if (!sameFiles(rt, files)) return unusable(CHANGED);
+      if (!catalog.length) return unusable('unsupported_version', 'Codex의 모델 목록을 읽지 못해 쓸 수 없습니다. 이 목록으로 모델의 도구를 끕니다.');
+      if (!sameFiles(rt, files)) return unusable('unsupported_version', CHANGED);
       checked = { files, catalog };
       const signedIn = login?.code === 0 && /^\s*(Logged in|API key configured)/m.test(login.stdout + login.stderr);
       const models = signedIn ? await selectable(catalog, /^\s*Logged in/m.test(login.stdout + login.stderr)) : [];
@@ -205,9 +205,9 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
     },
     async run({ model, system, user, schema, signal }) {
       const rt = file && bwrap ? runtime(file) : null, chosen = checked?.catalog.find((m) => m.slug === model);
-      if (!rt || !checked || !chosen) throw new LlmError('not_installed');
+      if (!rt || !checked || !chosen) throw new LlmError('not_installed', { reason: file && existsSync(file) ? 'unsupported_version' : 'not_found' });
       // 감지하고 나서 실행 파일이 바뀌었으면(그 사이의 업데이트, 링크 바꿔치기) 확인하지 않은 것이다. 다음 감지가 새 파일을 본다.
-      if (!sameFiles(rt, checked.files)) throw new LlmError('not_installed', { detail: CHANGED });
+      if (!sameFiles(rt, checked.files)) throw new LlmError('not_installed', { reason: 'unsupported_version', detail: CHANGED });
       try { return readCodex(await runCommand({
         file: bwrap, watch: watch?.(), input: system ? `${system}\n\n${user}` : user, signal,
         // 모델 이름은 codex가 가진 목록에 있는 것뿐이고, 따옴표가 들어갈 수 없다(MODEL_NAME).

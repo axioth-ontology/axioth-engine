@@ -32,7 +32,7 @@ export function ollamaDriver({ url = ollamaUrl(process.env.OLLAMA_HOST), fetch: 
         const models = (Array.isArray(body.models) ? body.models : []).map((m) => m?.name).filter((n) => typeof n === 'string' && MODEL_NAME.test(n)).slice(0, 200);
         return { installed: true, signedIn: true, models, defaultModel: models[0] ?? null, ...(models.length ? {} : { detail: '내려받은 모델이 없습니다. ollama pull <모델>로 받으세요.' }) };
       } catch {
-        return { installed: false, signedIn: true, models: [], defaultModel: null, detail: 'Ollama가 떠 있지 않습니다. ollama serve를 실행하세요.' };
+        return { installed: false, signedIn: true, models: [], defaultModel: null, reason: 'not_running', detail: 'Ollama가 떠 있지 않습니다. ollama serve를 실행하세요.' };
       }
     },
     async run({ model, system, user, schema, maxTokens, signal }) {
@@ -42,7 +42,7 @@ export function ollamaDriver({ url = ollamaUrl(process.env.OLLAMA_HOST), fetch: 
           body: JSON.stringify({ model, stream: false, format: schema, options: { num_predict: maxTokens }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) });
       } catch (e) {
         if (signal.aborted) throw e;
-        throw new LlmError('not_installed');
+        throw new LlmError('not_installed', { reason: 'not_running' });
       }
       if (!r.ok) throw new LlmError('upstream_error', { upstreamStatus: r.status });
       let body;

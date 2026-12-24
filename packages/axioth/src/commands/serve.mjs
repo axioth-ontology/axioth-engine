@@ -12,6 +12,7 @@ import { createMcp } from '../mcp/protocol.mjs';
 import { rowsSwitch } from '../cq-record.mjs';
 import { localToken, tokenWatcher } from '../mcp/token.mjs';
 import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
+import { renewed } from '../serve/llm/chatgpt-auth.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { killAllRunning } from '../serve/llm/process.mjs';
 import { LLM_LIMITS, createLlm } from '../serve/llm/runner.mjs';
@@ -194,12 +195,12 @@ export default async function serve(argv) {
   console.log(`LLM 실행   ${server.llm ? `켜짐 (한 번에 하나, 한 시간에 ${perHour}번까지${values['llm-echo'] ? ', 가짜 드라이버 echo 포함' : ''}). 짝지은 페이지가 보낸 글을 내 AI로 실행합니다. 준비된 AI는 axioth llm으로 봅니다` : '꺼짐 (--llm으로 켭니다)'}`);
   for (const tool of server.tools) console.log(`  ${tool.id.padEnd(12)} ${tool.file ?? '찾지 못함 (프로젝트 폴더 안과 node_modules/.bin은 보지 않습니다)'}`);
   console.log('끝내려면 Ctrl+C. 페이지가 연결을 청하면 여기에 코드가 뜹니다.');
-  // 첫 신호(Ctrl+C, 끝내라는 요청, 터미널을 닫음)에는 차례로 닫는다. 기다리는 동안 신호가 또 오면 도는 AI를 바로 끝내고 나간다.
+  // 첫 신호(Ctrl+C, 끝내라는 요청, 터미널을 닫음)에는 차례로 닫는다. 기다리는 동안 신호가 또 오면 도는 AI를 바로 끝내고 나간다(ChatGPT 로그인을 갱신하는 중이면 저장까지만 기다린다: 그 사이에 끝나면 로그인을 잃는다).
   // 신호를 받는 것은 다 닫을 때까지 떼지 않는다: 떼면 두 번째 신호가 이 프로그램만 끝내고 띄운 것을 남긴다.
   await new Promise((resolve) => {
     let asked = false;
     for (const [name, number] of Object.entries({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 })) process.on(name, () => {
-      if (asked) { killAllRunning(); process.exit(128 + number); }
+      if (asked) { killAllRunning(); renewed().then(() => process.exit(128 + number)); return; }
       asked = true;
       resolve(undefined);
     });

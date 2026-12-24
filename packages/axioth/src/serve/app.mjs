@@ -129,7 +129,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
     // LLM 실행. 켜지 않았으면 표에 넣지 않는다: 토큰이 있든 없든 없는 주소(404)다.
     // 그래프와 이어지지 않는다: 이 세 주소는 graph도 withDb도 부르지 않고, 답은 { status, body }로 runner가 정한다(raw).
     ...(llm ? {
-      'GET /v1/llm': { scope: 'llm:run', run: () => llm.describe() },
+      'GET /v1/llm': { scope: 'llm:run', run: (_input, _url, { origin }) => llm.describe({ origin }) },
       'POST /v1/llm/run': { scope: 'llm:run', raw: true, run: (input, _url, { session, signal, origin }) => llm.run(session, input, { signal, origin }) },
       'POST /v1/llm/cancel': { scope: 'llm:run', raw: true, run: (input, _url, { session }) => llm.cancel(session, input) },
     } : {}),

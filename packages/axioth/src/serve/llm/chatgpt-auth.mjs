@@ -56,8 +56,15 @@ export async function readChatgpt() {
   const session = s && text(s.clientId) && text(s.accessToken) && text(s.refreshToken) && accounts.some((a) => a.clientId === s.clientId)
     ? { clientId: s.clientId, accessToken: s.accessToken, refreshToken: s.refreshToken, scopes: (Array.isArray(s.scopes) ? s.scopes : []).filter(text), expiresAt: Number(s.expiresAt) || 0,
       models: (Array.isArray(s.models) ? s.models : []).filter((m) => typeof m === 'string' && MODEL_NAME.test(m)), modelsAt: Number(s.modelsAt) || 0 } : null;
-  return { hostId: text(raw.hostId), accounts, session };
+  return { hostId: text(raw.hostId), accounts, session, pendingClient: text(raw.pendingClient) };
 }
+
+/** 갱신 토큰을 바꾸는 중인 일들. 서버가 옛것을 무효로 만든 뒤 새것을 저장하기 전에 프로그램이 끝나면 로그인을 잃는다. @type {Set<Promise<unknown>>} */
+const renewing = new Set();
+/** 바꾸는 중인 일이 있는가. */
+export const isRenewing = () => renewing.size > 0;
+/** 프로그램을 끝내기 전에 기다린다. 요청의 시간 제한(requestMs)이 있어 오래 걸리지 않는다. */
+export const renewed = () => Promise.allSettled(renewing);
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
@@ -192,10 +199,16 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
   let refreshing = null;
 
   // 갱신은 부른 쪽이 취소해도 끊지 않는다: 서버가 이미 새 토큰을 내줬는데 받지 않으면 로그인이 풀린다. 제 시간 제한(requestMs)은 있다.
+  // 프로그램을 끝내는 쪽도 renewed()로 이것을 기다린다.
   const refresh = (stale) => locked(async () => {
     const state = await readChatgpt(), s = state.session;
     if (!s) throw signedOut();
     if (usable(s, stale)) return s; // 기다리는 동안 다른 프로세스가 갱신했다
+    const work = renew(state, s);
+    renewing.add(work);
+    try { return await work; } finally { renewing.delete(work); }
+  }, limits);
+  async function renew(state, s) {
     const { status, body, code } = await post(at.token, { grant_type: 'refresh_token', client_id: s.clientId, refresh_token: s.refreshToken, resource: RESOURCE });
     if (status !== 200) {
       if (status >= 400 && status < 500 && DEAD.has(code)) {
@@ -208,7 +221,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
     if (!session) throw new LlmError('upstream_error', { detail: 'login_server' });
     await replaceSecret(FILE, { ...state, session });
     return session;
-  }, limits);
+  }
 
   return {
     /**
@@ -236,16 +249,19 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
     /**
      * 브라우저로 로그인한다.
      * @param {{ open: (url: string) => Promise<unknown>, account?: { clientId: string, subject: string } | null, consent?: boolean }} options
+     *   이미 있던, 요금제를 허락하지 않은 세션은 새 허락을 받기 전에 해지한다(oldRevoked: 그 해지를 확인했는가).
      *   open: 로그인할 주소를 사용자에게 보인다. account: 다시 로그인할 계정. 없으면 새로 등록한다. consent: 허락을 다시 묻는다(전에 요금제 사용을 허락하지 않았을 때)
      */
     async login({ open, account = null, consent = false }) {
       // 이 컴퓨터의 이름표는 첫 로그인 전에 정해 저장하고 계속 쓴다. 아무 뜻이 없는 난수다.
-      const hostId = await locked(async () => {
-        const state = await readChatgpt();
-        if (state.hostId) return state.hostId;
-        const made = `urn:uuid:${randomUUID()}`;
-        await replaceSecret(FILE, { ...state, hostId: made });
-        return made;
+      const { hostId, known, oldRevoked } = await locked(async () => {
+        const state = await readChatgpt(), hostId = state.hostId ?? `urn:uuid:${randomUUID()}`;
+        // 지난번에 등록까지 하고 끝내지 못했으면 그때 발급된 ID를 이어 쓴다. 한 번만 써 본다: 통하지 않는 ID에 묶이지 않게, 여기서 지우고 콜백이 오면 다시 적는다.
+        const known = account?.clientId ?? state.pendingClient, pendingClient = account ? state.pendingClient : null;
+        if (hostId !== state.hostId || pendingClient !== state.pendingClient) await replaceSecret(FILE, { ...state, hostId, pendingClient });
+        // 새 세션을 받은 뒤에 해지하면 같은 등록의 새 세션까지 끊길 수 있어, 먼저 한다. 저장된 것은 새 로그인이 끝날 때 바뀐다.
+        const old = state.session && !planAllowed(state.session) ? state.session : null;
+        return { hostId, known, oldRevoked: !old || await revoke(old.clientId, old.refreshToken) };
       }, limits);
       const state = b64url(32), nonce = b64url(32), verifier = b64url(48);
       const back = await callbackServer(state);
@@ -253,7 +269,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
       try {
         const url = new URL(at.authorize);
         for (const [k, v] of Object.entries({
-          client_id: account?.clientId ?? FIRST_CLIENT, ...(account ? {} : { agent_name_hint: APP_NAME }), ext_agent_host_id: hostId, response_type: 'code', redirect_uri: back.redirect, scope: SCOPE, resource: RESOURCE,
+          client_id: known ?? FIRST_CLIENT, ...(known ? {} : { agent_name_hint: APP_NAME }), ext_agent_host_id: hostId, response_type: 'code', redirect_uri: back.redirect, scope: SCOPE, resource: RESOURCE,
           state, nonce, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), ...(consent ? { prompt: 'consent' } : {}),
         })) url.searchParams.set(k, v);
         await open(url.href);
@@ -261,9 +277,11 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
         if (q.get('iss') !== null && q.get('iss') !== ISSUER) throw new Error('OpenAI가 보낸 응답이 아닙니다.');
         if (q.get('error')) throw new Error(q.get('error') === 'access_denied' ? 'ChatGPT에서 허락하지 않아 로그인하지 않았습니다.' : 'ChatGPT가 로그인을 끝내지 못했습니다. 다시 실행하세요.');
         const code = text(q.get('code')), issued = text(q.get('client_id'));
-        if (account && issued && issued !== account.clientId) throw new Error('고른 계정의 응답이 아닙니다. 저장된 로그인은 바꾸지 않았습니다.');
-        const clientId = account?.clientId ?? issued;
+        if (known && issued && issued !== known) throw new Error('고른 계정의 응답이 아닙니다. 저장된 로그인은 바꾸지 않았습니다.');
+        const clientId = known ?? issued;
         if (!code || !clientId || clientId === FIRST_CLIENT || !/^[\x21-\x7e]{1,256}$/.test(clientId)) throw new Error('ChatGPT의 응답에 필요한 값이 없습니다. 다시 실행하세요.');
+
+        if (!account) await locked(async () => replaceSecret(FILE, { ...(await readChatgpt()), pendingClient: clientId }), limits);
 
         const { status, body } = await post(at.token, { grant_type: 'authorization_code', client_id: clientId, code, code_verifier: verifier, redirect_uri: back.redirect, resource: RESOURCE });
         if (status !== 200) throw new Error(`토큰을 받지 못했습니다(${status ? `HTTP ${status}` : '연결 실패'}). 다시 실행하세요.`);
@@ -284,9 +302,9 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
           await locked(async () => {
             const saved = await readChatgpt();
             // 지금 계정이 맨 앞에 온다. ID 토큰은 남기지 않는다(다음 로그인에서 계정을 한 번 고르면 된다).
-            await replaceSecret(FILE, { hostId, accounts: [{ clientId, ...who }, ...saved.accounts.filter((a) => a.clientId !== clientId)], session });
+            await replaceSecret(FILE, { ...saved, hostId, pendingClient: account ? saved.pendingClient : null, accounts: [{ clientId, ...who }, ...saved.accounts.filter((a) => a.clientId !== clientId)], session });
           }, limits);
-          return { email: who.email, plan: planAllowed(session), models: session.models };
+          return { email: who.email, plan: planAllowed(session), models: session.models, oldRevoked };
         } catch (e) {
           // 받았지만 쓰지 않을 토큰은 살려 두지 않는다.
           if (text(body.refresh_token)) await revoke(clientId, body.refresh_token);

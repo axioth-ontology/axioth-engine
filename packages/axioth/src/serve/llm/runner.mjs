@@ -9,7 +9,7 @@
 //   시간당 상한    지난 한 시간에 드라이버를 부른 수(기본 60). 넘으면 429 rate_limited와 retryAfter. 실패한 실행도 센다(사용량을 썼을 수 있다)
 //   시간 제한      실행 하나에 timeoutMs(기본 120초, 최대 600초). 넘기면 드라이버를 끊고 504 timeout
 //   본문 크기      서버의 요청 본문 상한(256KB)이 그대로 걸린다
-import { LLM_ERRORS, LlmError, MODEL_NAME } from './driver.mjs';
+import { LLM_ERRORS, LlmError, MODEL_NAME, REASONS, TERMINAL } from './driver.mjs';
 import { checkSchema, validate } from './schema.mjs';
 
 export const LLM_LIMITS = {
@@ -58,6 +58,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
     const defaultModel = wanted ?? (typeof s?.defaultModel === 'string' && models.includes(s.defaultModel) ? s.defaultModel : null);
     const value = { installed: Boolean(s?.installed), signedIn: Boolean(s?.signedIn), models, defaultModel, ...(typeof s?.detail === 'string' ? { detail: s.detail.slice(0, 300) } : {}) };
     value.ready = value.installed && value.signedIn && (!driver.needsModel || models.length > 0);
+    const reason = value.ready ? null : value.installed && !value.signedIn ? 'signed_out' : s?.reason;
+    if (REASONS.includes(reason)) value.reason = reason;
     cache.set(driver.id, { at: now(), value });
     return { value, work };
   }
@@ -77,12 +79,22 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
     return entry.value;
   }
 
+  const barred = (driver, origin) => Boolean(driver.origins && !driver.origins.allowed(origin));
+  /** 이 출처에서 본 상태. 실행할 수 없는 출처에는 준비됐다고도, 고를 모델이 있다고도 하지 않는다. */
+  async function statusFor(driver, origin) {
+    const s = await status(driver);
+    return barred(driver, origin) ? { ...s, models: [], defaultModel: null, ready: false, reason: 'origin_not_allowed', detail: driver.origins.detail } : s;
+  }
+
   return {
-    /** GET /v1/llm: 쓸 수 있는 드라이버와 상태, 한도. */
-    async describe() {
+    /**
+     * GET /v1/llm: 쓸 수 있는 드라이버와 상태, 한도.
+     * @param {{ origin?: string }} [context] origin: 묻는 페이지의 출처. 없으면 터미널이다
+     */
+    async describe({ origin = TERMINAL } = {}) {
       const pick = await preferred().catch(() => undefined);
       const ordered = [...drivers].sort((a, b) => (b.id === pick?.driver) - (a.id === pick?.driver));
-      const list = await Promise.all(ordered.map(async (d) => ({ id: d.id, label: d.label, kind: d.kind, ...(d.experimental ? { experimental: true } : {}), ...(d.notice ? { notice: d.notice } : {}), ...(await status(d)) })));
+      const list = await Promise.all(ordered.map(async (d) => ({ id: d.id, label: d.label, kind: d.kind, ...(d.experimental ? { experimental: true } : {}), ...(d.notice ? { notice: d.notice } : {}), ...(await statusFor(d, origin)) })));
       return { drivers: list, default: list.find((d) => d.ready)?.id ?? null,
         limits: { concurrent: LLM_LIMITS.concurrent, perHour, remaining: Math.max(perHour - recent().length, 0), busy: active !== null, timeoutMs: LLM_LIMITS.timeoutMs, maxTokens: LLM_LIMITS.maxTokens } };
     },
@@ -129,16 +141,18 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         signal?.addEventListener('abort', onGone, { once: true });
         const stopped = new Promise((_, reject) => { control.signal.addEventListener('abort', () => reject(control.signal.reason), { once: true }); });
         stopped.catch(() => {});
+        if (barred(driver, origin)) throw new LlmError('not_installed', { reason: 'origin_not_allowed', detail: driver.origins.detail });
         // 3. 드라이버가 준비됐는가, 모델이 그 드라이버가 알려 준 목록에 있는가.
         const s = await Promise.race([status(driver), stopped]);
-        if (!s.installed) throw new LlmError('not_installed', s.detail ? { detail: s.detail } : {});
-        if (!s.signedIn) throw new LlmError('signed_out', s.detail ? { detail: s.detail } : {});
+        const lack = { ...(s.reason ? { reason: s.reason } : {}), ...(s.detail ? { detail: s.detail } : {}) };
+        if (!s.installed) throw new LlmError('not_installed', lack);
+        if (!s.signedIn) throw new LlmError('signed_out', lack);
         if (model !== undefined && !s.models.includes(model)) { outcome = 'refused'; return refuse(400, 'request', { field: 'model', allowed: s.models }); }
         used = model ?? s.defaultModel;
-        if (driver.needsModel && !used) throw new LlmError('not_installed', s.detail ? { detail: s.detail } : {});
+        if (driver.needsModel && !used) throw new LlmError('not_installed', lack);
         // 4. 부른다. 여기서부터 사용량을 쓸 수 있으므로 센다.
         starts.push(now());
-        work = driver.run({ model: used, system, user, schema, maxTokens, signal: control.signal, origin });
+        work = driver.run({ model: used, system, user, schema, maxTokens, signal: control.signal });
         const result = await Promise.race([work, stopped]);
         // 5. 답: JSON 하나, 스키마에 맞아야 한다. 맞지 않는 답은 돌려주지 않는다.
         let data = result?.data;
@@ -158,7 +172,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         const err = why ? new LlmError(why) : e instanceof LlmError && Object.hasOwn(LLM_ERRORS, e.code) ? e : new LlmError('upstream_error');
         outcome = err.code;
         const { detail, upstreamStatus, retryAfter, resetsAt, path } = err.extra;
-        return refuse(LLM_ERRORS[err.code], err.code, { ...(typeof detail === 'string' ? { detail: detail.slice(0, 300) } : {}), ...(Number.isInteger(upstreamStatus) ? { upstreamStatus } : {}),
+        const reason = err.code === 'signed_out' ? 'signed_out' : err.code === 'not_installed' && REASONS.includes(err.extra.reason) ? err.extra.reason : null;
+        return refuse(LLM_ERRORS[err.code], err.code, { ...(reason ? { reason } : {}), ...(typeof detail === 'string' ? { detail: detail.slice(0, 300) } : {}), ...(Number.isInteger(upstreamStatus) ? { upstreamStatus } : {}),
           ...(Number.isFinite(retryAfter) ? { retryAfter } : {}), ...(typeof resetsAt === 'string' ? { resetsAt } : {}), ...(typeof path === 'string' ? { path: path.slice(0, 300) } : {}),
           driver: driver.id, model: used, ms: now() - started, ...(id ? { id } : {}) });
       } finally {

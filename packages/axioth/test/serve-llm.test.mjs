@@ -194,7 +194,7 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   assert.equal(list.status, 200);
   assert.deepEqual(list.json.drivers.map((d) => d.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
   assert.deepEqual(list.json.drivers.at(-1), { id: 'echo', label: 'Echo (가짜 답)', kind: 'test', installed: true, signedIn: true, models: ['echo'], defaultModel: 'echo', detail: '스키마에 맞는 고정 답을 돌려줍니다. AI를 부르지 않습니다.', ready: true });
-  assert.deepEqual(list.json.drivers.find((d) => d.id === 'anthropic'), { id: 'anthropic', label: 'Anthropic API 키', kind: 'api-key', installed: true, signedIn: false, models: [], defaultModel: null, detail: 'axioth llm key set anthropic --model <모델>로 키를 넣으세요.', ready: false });
+  assert.deepEqual(list.json.drivers.find((d) => d.id === 'anthropic'), { id: 'anthropic', label: 'Anthropic API 키', kind: 'api-key', installed: true, signedIn: false, models: [], defaultModel: null, detail: 'axioth llm key set anthropic --model <모델>로 키를 넣으세요.', ready: false, reason: 'signed_out' });
   assert.deepEqual(list.json.limits, { concurrent: 1, perHour: 60, remaining: 60, busy: false, timeoutMs: { default: 120_000, min: 1000, max: 600_000 }, maxTokens: { default: 6000, min: 1, max: 32_000 } });
   assert.equal(list.json.default, 'echo');
 
@@ -206,7 +206,9 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   assert.equal(run.headers['access-control-allow-origin'], DEV);
   // 준비되지 않은 드라이버: 이름으로 알린다.
   const none = await call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { ...ASK, driver: 'anthropic' } });
-  assert.deepEqual([none.status, none.json.ok, none.json.error], [409, false, 'signed_out']);
+  assert.deepEqual([none.status, none.json.ok, none.json.error, none.json.reason], [409, false, 'signed_out', 'signed_out']);
+  // 준비되지 않은 이유의 이름은 준비되지 않은 것에만 붙는다.
+  assert.deepEqual(list.json.drivers.map((d) => d.reason), ['not_found', 'not_found', ...Array(5).fill('signed_out'), 'not_running', undefined]);
   // 기록에는 글도 답도 없다. 드라이버와 결과와 걸린 시간만.
   const text = s.logs.join('\n');
   assert.match(text, /llm http:\/\/127\.0\.0\.1:3178 echo echo ok \d+ms/);
@@ -452,7 +454,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
 
   // 실패의 이름. 제공자가 보낸 오류 글(키가 되비칠 수 있다)은 싣지 않고 상태만 싣는다.
   const all = [a, o, g, r];
-  for (const [m, status, error, extra] of [['401', 409, 'signed_out', { upstreamStatus: 401 }], ['429', 429, 'upstream_limit', { upstreamStatus: 429, retryAfter: 17 }], ['402', 429, 'upstream_limit', { upstreamStatus: 402 }],
+  for (const [m, status, error, extra] of [['401', 409, 'signed_out', { reason: 'signed_out', upstreamStatus: 401 }], ['429', 429, 'upstream_limit', { upstreamStatus: 429, retryAfter: 17 }], ['402', 429, 'upstream_limit', { upstreamStatus: 402 }],
     ['500', 502, 'upstream_error', { upstreamStatus: 500 }], ['garbage', 502, 'bad_output', { detail: 'not_json' }], ['wrong', 502, 'bad_output', { detail: 'schema', path: '/title' }], ['prose', 502, 'bad_output', { detail: 'not_json' }],
     ['cut', 502, 'bad_output', { detail: 'truncated' }], ['refusal', 502, 'bad_output', { detail: 'refusal' }], ['redirect', 502, 'upstream_error', { detail: 'network' }]]) {
     mode = m;

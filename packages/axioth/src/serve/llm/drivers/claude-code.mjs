@@ -56,7 +56,7 @@ export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }) {
     id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, file,
     // 감지 규칙: claude --version이 되면 깔려 있고, claude auth status가 loggedIn: true를 내면 로그인한 것이다.
     async detect({ signal } = {}) {
-      const missing = { installed: false, signedIn: false, models: [], defaultModel: null, detail: 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.' };
+      const missing = { installed: false, signedIn: false, models: [], defaultModel: null, reason: 'not_found', detail: 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.' };
       if (!file) return missing;
       const [version, auth] = await Promise.all([probe(file, ['--version'], { env: env(), signal }), probe(file, ['auth', 'status'], { env: env(), signal })]);
       if (!version || version.code !== 0) return missing;
@@ -65,7 +65,7 @@ export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }) {
       return { installed: true, signedIn, models: MODELS, defaultModel: MODELS[0], ...(signedIn ? {} : { detail: 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.' }) };
     },
     async run({ model, system, user, schema, signal }) {
-      if (!file) throw new LlmError('not_installed');
+      if (!file) throw new LlmError('not_installed', { reason: 'not_found' });
       const sent = JSON.stringify(withoutConstraints(schema));
       if (Buffer.byteLength(sent) > MAX_SCHEMA_ARG) throw new LlmError('upstream_error', { detail: 'schema_too_large' });
       const r = await runCommand({

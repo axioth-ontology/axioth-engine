@@ -536,9 +536,11 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 - `axioth llm login chatgpt`가 브라우저에서 OpenAI의 로그인 화면을 연다. 비밀번호는 거기에만 입력한다. 브라우저는 `127.0.0.1`의 빈 포트로 돌아오므로 **브라우저와 `axioth`가 같은 컴퓨터에 있어야 한다**(문서에 기기 코드 방식이 없다).
 - 미리 등록해 둔 클라이언트 ID가 없다. 처음 로그인할 때 사용자마다 하나씩 발급되고, 다음 로그인부터 그것을 쓴다. 계정이 여럿이면 `--new`로 더하고 `--account <번호>`로 고른다.
 - 토큰은 설정 폴더의 `chatgpt.json`(나만 읽는 파일, 0600)에만 있다. 인증 서버와 요청의 머리로만 나가고, 페이지, 화면, 기록, 오류에는 나오지 않는다. ID 토큰은 저장하지 않는다. 계정의 이메일은 저장하고 터미널에만 보인다.
-- 접근 토큰은 1시간짜리이고 만료 2분 전부터 스스로 갱신한다. 갱신 토큰은 한 번 쓰면 바뀌므로, 여러 `axioth`가 함께 돌아도 한 번만 갱신하도록 잠근다(`chatgpt.lock`). 30일 동안 쓰지 않으면 다시 로그인한다.
+- 접근 토큰은 1시간짜리이고 만료 2분 전부터 스스로 갱신한다. 갱신 토큰은 한 번 쓰면 바뀌므로, 여러 `axioth`가 함께 돌아도 한 번만 갱신하도록 잠근다(`chatgpt.lock`). 30일 동안 쓰지 않으면 다시 로그인한다. 갱신하는 중에 Ctrl+C를 누르면 새 토큰을 저장한 뒤에 끝난다.
+- 등록은 됐는데 로그인을 끝내지 못했으면, 다음 로그인이 그때 발급된 ID를 한 번 이어 쓴다. 요금제를 허락하지 않은 로그인 위에 다시 로그인하면 옛 로그인을 먼저 해지한다.
 - `axioth llm logout chatgpt`는 OpenAI에 해지를 청하고 토큰을 지운다. 해지를 확인하지 못하면 토큰은 지우되 그렇다고 말하고 1로 끝난다.
-- **Axioth의 화면이 보낸 글만 실행한다**(`workspace.axioth.com`, `studio.axioth.com`, 이 컴퓨터의 `localhost`·`127.0.0.1`, `axioth llm test`). 약관이 연결한 앱의 일에만 요금제를 쓰라고 하기 때문이다. `--allow-origin`으로 더한 다른 사이트에는 `not_installed`로 답한다.
+- **`workspace.axioth.com`과 `studio.axioth.com`, 이 컴퓨터의 `http://localhost`·`http://127.0.0.1`, `axioth llm test`가 보낸 글만 실행한다.** 약관이 연결한 앱의 일에만 요금제를 쓰라고 하기 때문이다. `--allow-origin`으로 더한 다른 사이트에는 목록에서 준비 안 됨(`origin_not_allowed`)으로 나오고 `default`도 되지 않으며, 실행은 `not_installed`로 거절한다.
+- **이 컴퓨터의 주소는 포트와 앱을 가리지 않는다.** `--allow-origin http://localhost:<포트>`로 더하고 코드를 입력해 짝지으면, Axioth가 아닌 로컬 앱도 내 ChatGPT 요금제를 쓴다. Axioth를 이 컴퓨터에서 띄워 쓰기 위한 것이다. 다른 앱은 더하지 않는다.
 - 도구를 싣지 않는다. JSON 스키마 출력이 이 길에서 되는지 OpenAI의 문서에 없어, 스키마를 글로 알려 주고 **받은 뒤에 검사한다**. 맞지 않으면 `bad_output`이다.
 - `maxTokens`는 이 길이 받지 않아 무시된다.
 - 모델은 OpenAI가 이 계정에 보여 주는 목록이고 하루에 한 번 새로 받는다.
@@ -547,7 +549,7 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 **주고받는 것**(모두 `llm:run` 토큰이 필요하다)
 
 ```
-GET  /v1/llm         → { drivers: [{ id, label, kind, installed, signedIn, ready, models, defaultModel, detail?, notice?, experimental? }], default, limits }
+GET  /v1/llm         → { drivers: [{ id, label, kind, installed, signedIn, ready, models, defaultModel, reason?, detail?, notice?, experimental? }], default, limits }
 POST /v1/llm/run     { driver, model?, system, user, schema, maxTokens?, timeoutMs?, id? }
                      → 200 { ok: true, data, usage?, driver, model, ms, id? }
                      → 그 밖 { ok: false, error, … }
@@ -555,6 +557,19 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 ```
 
 - `drivers`의 순서가 고르는 순서다(`axioth llm use`로 고른 것이 맨 앞). `default`는 준비된 것 가운데 맨 위의 이름이고, 없으면 `null`이다. `ready`는 `installed`와 `signedIn`이 참이고 고를 모델이 있다는 뜻이다. `kind`는 `api-key`, `local`, `cli`(내가 로그인한 구독으로 돈다: 이 컴퓨터의 도구, ChatGPT 로그인), `test` 가운데 하나다. `detail`은 준비되지 않았을 때 무엇을 하면 되는지, `notice`는 연결 화면에 보일 한 줄(누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유)이다. 목록에는 키도 주소도 없다.
+- `reason`은 준비되지 않은 이유의 이름이다. 준비됐으면 없다. 409 `not_installed`와 `signed_out`의 응답에도 같은 이름이 실린다. 화면은 `detail`의 글이 아니라 이것으로 갈라 본다.
+
+  | `reason` | 뜻 |
+  | --- | --- |
+  | `not_found` | 프로그램을 찾지 못했다 |
+  | `unsupported_version` | 깔려 있지만 안전한지 확인하지 않은 판이나 꼴이다(Codex). 확인한 뒤에 실행 파일이 바뀐 것도 이것이다 |
+  | `unsupported_os` | 이 운영체제에서는 쓸 수 없다(Codex) |
+  | `no_isolation` | 가둘 수 없다: bubblewrap이 없거나 격리가 막혀 있다(Codex) |
+  | `not_running` | 로컬 서버가 떠 있지 않다(Ollama) |
+  | `signed_out` | 로그인하지 않았다, 키가 없거나 거절됐다, ChatGPT 요금제를 쓰는 것을 허락하지 않았다 |
+  | `origin_not_allowed` | 이 페이지의 출처에서는 쓸 수 없다(`chatgpt`) |
+
+  맞는 이름이 없으면 준비되지 않았어도 `reason`이 없다: 쓸 수 있는 모델이 없을 때(`installed`와 `signedIn`은 참)와, 상태를 묻는 것이 시간 안에 끝나지 않았을 때다.
 - `limits`: `{ concurrent: 1, perHour, remaining, busy, timeoutMs: { default: 120000, min: 1000, max: 600000 }, maxTokens: { default: 6000, min: 1, max: 32000 } }`.
 - `model`은 그 드라이버의 `models`에 있는 이름이어야 한다. 적지 않으면 `defaultModel`을 쓴다.
 - `schema`는 뿌리가 객체인 JSON 스키마다. 답을 이 스키마에 대 보고, 맞지 않으면 돌려주지 않는다(`bad_output`). 검사하는 낱말: `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `oneOf`, `allOf`, `$ref`(`#/$defs/…`, `#/definitions/…`), `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`. `format`과 `pattern`은 받되 검사하지 않는다(페이지가 준 정규식을 여기서 돌리지 않는다). 설명용 낱말(`title`, `description`, `default` 등)은 읽고 넘긴다. 그 밖의 낱말이 있으면 400이다. 페이지는 받은 답을 제 검사(zod 등)로 한 번 더 봐야 한다.
@@ -569,8 +584,8 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 | `request` | 400 | 요청의 꼴이 틀렸다 | `field`(틀린 항목. 모르는 이름이 있으면 `unknown`), 경우에 따라 `allowed`, `reason`, `path` |
 | `busy` | 429 | 이미 하나가 돌고 있다. 줄을 세우지 않는다 | |
 | `rate_limited` | 429 | 이 프로그램의 시간당 상한을 넘었다 | `retryAfter`(초), `perHour` |
-| `not_installed` | 409 | 그 AI가 없다(Ollama가 떠 있지 않다, 모델이 없다). 깔려 있어도 안전하게 실행할 수 없는 Codex(다른 운영체제, 확인하지 않은 판, 확인한 뒤에 바뀐 실행 파일)도 이것이다 | `detail` |
-| `signed_out` | 409 | 키가 없거나 제공자가 거절했다 | `upstreamStatus`, Codex의 로그인이 만료됐으면 `detail: "run_codex_once"` |
+| `not_installed` | 409 | 그 AI가 없다(Ollama가 떠 있지 않다, 모델이 없다). 깔려 있어도 안전하게 실행할 수 없는 Codex(다른 운영체제, 확인하지 않은 판, 확인한 뒤에 바뀐 실행 파일)와, 이 출처에서 쓸 수 없는 `chatgpt`도 이것이다 | `reason`, `detail` |
+| `signed_out` | 409 | 키가 없거나 제공자가 거절했다 | `reason: "signed_out"`, `upstreamStatus`, Codex의 로그인이 만료됐으면 `detail: "run_codex_once"` |
 | `upstream_limit` | 429 | 제공자의 사용 한도에 걸렸다 | `retryAfter`(초)나 `resetsAt`(ISO 시각)이 있으면 함께 |
 | `upstream_error` | 502 | 제공자가 실패했다 | `upstreamStatus`, Codex가 도구를 쓰려 해서 끊었으면 `detail: "tool_blocked"`. `chatgpt`의 `detail`: `plan_not_eligible`(이 계정이나 요금제로는 쓸 수 없다. 다시 로그인해도 같다), `try_later`, `not_permitted`, `unsupported`, `interrupted`, `network`, `login_server`, `login_busy` |
 | `bad_output` | 502 | 답이 JSON이 아니거나 스키마에 맞지 않는다 | `detail`: `not_json`, `schema`(+`path`), `truncated`, `refusal`, `empty`, `too_large` |

@@ -4,13 +4,13 @@ import { parseArgs } from 'node:util';
 import { openBrowser } from '../browser.mjs';
 import { ask, tty } from '../prompt.mjs';
 import { safe } from '../screen.mjs';
-import { chatgptAuth, chatgptFile, planAllowed, readChatgpt, USAGE_URL } from '../serve/llm/chatgpt-auth.mjs';
+import { chatgptAuth, chatgptFile, isRenewing, planAllowed, readChatgpt, renewed, USAGE_URL } from '../serve/llm/chatgpt-auth.mjs';
 import { PROVIDERS } from '../serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { createLlm } from '../serve/llm/runner.mjs';
 import { checkModels, llmFile, readLlmSettings, removeKey, saveDefault, saveKey } from '../serve/llm/settings.mjs';
 import { findRoot } from '../project.mjs';
-import { MODEL_NAME } from '../serve/llm/driver.mjs';
+import { MODEL_NAME, TERMINAL } from '../serve/llm/driver.mjs';
 
 const PROVIDER_NAMES = Object.keys(PROVIDERS).join(', ');
 
@@ -84,6 +84,7 @@ async function chatgptLogin(command, values, { auth = chatgptAuth(), open = open
     console.log(`${opened ? '브라우저를 열었습니다. 열리지 않았으면' : '이 컴퓨터의 브라우저에서'} 이 주소를 여세요:\n\n${url}\n\n기다리는 중입니다. 그만두려면 Ctrl+C.`);
   } });
   console.log(`로그인했습니다${who.email ? `: ${safe(who.email)}` : ''} (${chatgptFile()}, 나만 읽는 파일)`);
+  if (!who.oldRevoked) console.error(`전에 받은 로그인이 OpenAI에서 해지됐는지 확인하지 못했습니다. 연결을 살펴보는 곳: ${USAGE_URL}`);
   if (!who.plan) { console.error('ChatGPT 요금제를 쓰는 것은 허락되지 않아 아직 쓸 수 없습니다. axioth llm login chatgpt를 다시 실행해 허락하거나, API 키(axioth llm key set)를 쓰세요.'); return 1; }
   console.log(`이제 Axioth의 AI 요청이 내 ChatGPT 요금제를 씁니다. 사용량을 보거나 한도를 정하는 곳: ${USAGE_URL}`);
   if (!who.models.length) console.log('쓸 수 있는 모델의 목록은 아직 받지 못했습니다. axioth llm으로 다시 확인하세요.');
@@ -99,7 +100,13 @@ export default async function llm(argv, chatgpt) {
   const [command = 'status', ...rest] = positionals;
   const drivers = builtinDrivers({ echo: Boolean(values.echo) || values.driver === 'echo', root: await findRoot() });
   // 도중에 끊으면(Ctrl+C, 터미널을 닫음) process의 'exit'를 지나게 한다: 거기서 띄운 도구를 끝낸다(serve/llm/process.mjs).
-  for (const [name, number] of Object.entries({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 })) process.once(name, () => process.exit(128 + number));
+  // ChatGPT의 로그인을 갱신하는 중이면 그것만 마치고 나간다: 새 토큰을 저장하기 전에 끝나면 로그인을 잃는다.
+  const stop = new AbortController();
+  for (const [name, number] of Object.entries({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 })) process.on(name, () => {
+    if (isRenewing() && !stop.signal.aborted) console.error('ChatGPT 로그인을 갱신하는 중입니다. 저장하고 끝냅니다.');
+    stop.abort();
+    renewed().then(() => process.exit(128 + number));
+  });
   const known = drivers.map((d) => d.id);
 
   if (command === 'status') return status(drivers);
@@ -148,7 +155,7 @@ export default async function llm(argv, chatgpt) {
       system: 'Reply only with JSON that matches the given schema.',
       user: 'Name one primary color and say in one short sentence why it is called primary.',
       schema: { type: 'object', properties: { color: { type: 'string' }, reason: { type: 'string' } }, required: ['color', 'reason'], additionalProperties: false },
-    }, { origin: 'axioth-llm-test' });
+    }, { origin: TERMINAL, signal: stop.signal });
     if (!r.body.ok) {
       console.error(`실패: ${r.body.error}${r.body.detail ? ` (${r.body.detail})` : ''}${r.body.upstreamStatus ? ` HTTP ${r.body.upstreamStatus}` : ''} · ${driver}`);
       return 1;

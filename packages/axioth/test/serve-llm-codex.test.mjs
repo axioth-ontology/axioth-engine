@@ -267,7 +267,7 @@ test('a codex swapped after it was checked is not run: another file behind the l
     swap();
     // 감지는 5초 동안 다시 하지 않는다: 그 사이의 실행이다.
     const r = await ask();
-    assert.deepEqual([r.status, r.body.error], [409, 'not_installed'], name);
+    assert.deepEqual([r.status, r.body.error, r.body.reason], [409, 'not_installed', 'unsupported_version'], name);
     assert.match(r.body.detail, /실행 파일이 바뀌어/);
     assert.equal(readFileSync(ran, 'utf8'), 'good ', name);
   }
@@ -280,15 +280,15 @@ test('codex fails closed: a version nobody checked, no bubblewrap, a box that ca
   writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
   // 가짜 codex: 실행되면 자국을 남긴다. 감지에서는 그 안에서 바깥의 파일이 보이는지도 적는다.
   writeFileSync(file, `#!${process.execPath}\nconst fs = require('fs'), a = process.argv.slice(2);\n${ANSWER_MODELS}\nif (a[0] === '--version') { fs.writeFileSync(${JSON.stringify(join(dir, 'sees'))}, JSON.stringify([${JSON.stringify(homedir())}, '/etc/passwd', '/tmp/.X11-unix', '/run', '/var'].filter((p) => fs.existsSync(p)))); console.log('codex-cli 9.9.10'); }\nelse if (a[0] === 'login') console.log('Logged in using ChatGPT');\nelse fs.writeFileSync(${JSON.stringify(join(dir, 'ran'))}, '');\n`, { mode: 0o755 });
-  const cases = [[{ runtime: fakeRuntime }, /9\.9\.10.*확인하지 않은 판.*확인한 판: 9\.9\.9/], [{ runtime: fakeRuntime, bwrap: null }, /bubblewrap이 없어/], [{ runtime: fakeRuntime, bwrap: '/bin/false' }, /가둔 채로 실행하지 못해/], [{}, /꼴을 알지 못해/]];
-  for (const [options, reason] of cases) {
+  const cases = [[{ runtime: fakeRuntime }, /9\.9\.10.*확인하지 않은 판.*확인한 판: 9\.9\.9/, 'unsupported_version'], [{ runtime: fakeRuntime, bwrap: null }, /bubblewrap이 없어/, 'no_isolation'], [{ runtime: fakeRuntime, bwrap: '/bin/false' }, /가둔 채로 실행하지 못해/, 'no_isolation'], [{}, /꼴을 알지 못해/, 'unsupported_version']];
+  for (const [options, detail, reason] of cases) {
     const llm = createLlm({ drivers: [codexDriver({ file, ...options })] });
     const d = (await llm.describe()).drivers[0];
-    assert.deepEqual([d.installed, d.ready], [false, false]);
-    assert.match(d.detail, reason);
+    assert.deepEqual([d.installed, d.ready, d.reason], [false, false, reason]);
+    assert.match(d.detail, detail);
     assert.equal('file' in d, false);
     const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
-    assert.deepEqual([r.status, r.body.error], [409, 'not_installed']);
+    assert.deepEqual([r.status, r.body.error, r.body.reason], [409, 'not_installed', reason]);
   }
   assert.equal(existsSync(join(dir, 'ran')), false);
   // 격리 안에는 홈 폴더도 시스템의 다른 폴더도 없다(node가 홈 아래에 깔려 있으면 그 길만 있다).

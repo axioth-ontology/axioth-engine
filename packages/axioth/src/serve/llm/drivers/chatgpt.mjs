@@ -3,10 +3,10 @@
 //   - 이 길에는 도구를 싣지 않는다. 글 하나를 보내 글 하나를 받는다.
 //   - OpenAI의 문서는 이 길에서 JSON 스키마 출력(text.format)이 되는지 적지 않았다. 그래서 스키마를 글로 알려 주고, 받은 답을 runner가 스키마에 대 본다.
 //   - 이 길은 max_output_tokens를 받지 않는다(문서의 Preview limitations). maxTokens는 쓰이지 않고, 긴 답은 timeoutMs와 크기 상한이 막는다.
-//   - 약관(3.1)은 사용자가 연결한 앱의 일에만 요금제를 쓰라고 한다. 그래서 Axioth의 화면(과 이 컴퓨터에서 띄운 화면)이 보낸 것만 실행한다. --allow-origin으로 더한 다른 사이트는 받지 않는다.
+//   - 약관(3.1)은 사용자가 연결한 앱의 일에만 요금제를 쓰라고 한다. 그래서 Axioth의 사이트와 이 컴퓨터에서 띄운 화면(포트와 앱을 가리지 않는다)이 보낸 것만 실행한다. --allow-origin으로 더한 다른 사이트는 받지 않는다.
 import { DEFAULT_ORIGINS } from '../../security.mjs';
 import { chatgptAuth, CHATGPT_ENDPOINTS, planAllowed, readChatgpt, USAGE_URL } from '../chatgpt-auth.mjs';
-import { LlmError, readLimited, retryAfter } from '../driver.mjs';
+import { LlmError, TERMINAL, readLimited, retryAfter } from '../driver.mjs';
 
 export const CHATGPT_NOTICE = `내가 직접 로그인한 ChatGPT 계정으로 이 컴퓨터에서 OpenAI를 부릅니다. 로그인 토큰은 이 컴퓨터에만 있고, 사용량은 내 ChatGPT 요금제에서 나갑니다. 사용량과 한도: ${USAGE_URL}`;
 const MAX_STREAM = 32 * 1024 * 1024, MAX_TEXT = 1024 * 1024;
@@ -14,7 +14,7 @@ const MODELS_MS = 24 * 3600_000, MODELS_RETRY_MS = 60_000;
 
 /** 요금제를 쓰게 할 출처인가. 터미널의 axioth llm test도 된다. */
 export function originAllowed(origin) {
-  if (origin === 'axioth-llm-test' || DEFAULT_ORIGINS.includes(origin)) return true;
+  if (origin === TERMINAL || DEFAULT_ORIGINS.includes(origin)) return true;
   try { const u = new URL(origin); return u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname); } catch { return false; }
 }
 
@@ -100,9 +100,11 @@ export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now =
   let nextTry = 0;
   return {
     id: 'chatgpt', label: 'ChatGPT 로그인 (내 ChatGPT 요금제)', kind: 'cli', needsModel: true, experimental: true, notice: CHATGPT_NOTICE,
+    origins: { allowed: originAllowed, detail: 'ChatGPT 로그인은 Axioth의 화면에서만 쓸 수 있습니다. 다른 AI를 고르세요.' },
     async detect({ signal } = {}) {
-      const { session } = await readChatgpt();
       const no = (detail) => ({ installed: true, signedIn: false, models: [], defaultModel: null, detail });
+      let session;
+      try { ({ session } = await readChatgpt()); } catch { return no('저장된 ChatGPT 로그인을 읽을 수 없습니다. 터미널에서 axioth llm을 실행하면 이유가 나옵니다.'); }
       if (!session) return no('axioth llm login chatgpt로 ChatGPT에 로그인하세요.');
       if (!planAllowed(session)) return no('ChatGPT 요금제를 쓰는 것이 허락되지 않았습니다. axioth llm login chatgpt로 다시 로그인해 허락하세요.');
       let { models } = session;
@@ -113,8 +115,7 @@ export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now =
       }
       return { installed: true, signedIn: true, models, defaultModel: models[0] ?? null, ...(models.length ? {} : { detail: '이 계정이 쓸 수 있는 모델의 목록을 받지 못했습니다. 잠시 뒤 다시 보세요.' }) };
     },
-    async run({ model, system, user, schema, signal, origin }) {
-      if (!originAllowed(origin)) throw new LlmError('not_installed', { detail: 'ChatGPT 로그인은 Axioth의 화면에서만 쓸 수 있습니다. 다른 AI를 고르세요.' });
+    async run({ model, system, user, schema, signal }) {
       const body = JSON.stringify({
         model, store: false, stream: true,
         instructions: `${system}\n\nReply with exactly one JSON object that matches this JSON Schema. No other text and no code fences.\n${JSON.stringify(schema)}`,
