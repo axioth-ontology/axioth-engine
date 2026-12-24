@@ -26,6 +26,7 @@ import { sha256 } from '../inference.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { projectFiles, readSettings, uploadPrefix } from '../project.mjs';
+import { lastReceived, withReceived } from '../received.mjs';
 import { NoLoad, Timeout, describe } from '../serve/graph-host.mjs';
 
 /** 행 상한: 기본값과, 설정으로 올릴 수 있는 끝. */
@@ -287,8 +288,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       ] };
     },
     async axioth_list_mappings(_args, s) {
-      const { files } = await filesOf(s);
-      const mappings = files.filter((f) => f.kind === 'mapping');
+      const mappings = withReceived((await filesOf(s)).files, await lastReceived(root)).filter((f) => f.kind === 'mapping');
       if (!mappings.length) return { data: { maps: [] }, guidance: ['The project has no R2RML mapping file.'] };
       let read;
       try { read = readR2rml(mappings.map((f) => ({ path: f.path, text: f.text }))); } catch (e) { throw new ToolProblem('The mapping files could not be read.', ['The reader\'s message is in data.error; it quotes names from the mapping file.'], String(e.message).split('\n')[0]); }

@@ -28,6 +28,20 @@ export function nonFinite(text, kind) {
   if (kind !== 'double' && kind !== 'decimal') return null;
   return /^nan$/i.test(text) ? 'NaN' : /^-inf(inity)?$/i.test(text) ? '-INF' : /^\+?inf(inity)?$/i.test(text) ? 'INF' : null;
 }
+/**
+ * 날짜와 시각의 값 가운데 XSD로 적지 않는 것이면 그 까닭, 아니면 null.
+ *   infinity  PostgreSQL의 infinity, -infinity. XSD의 날짜에는 무한대가 없다
+ *   bc        기원전. 연도 0이 있는 판(XSD 1.1)과 없는 판(1.0)에서 같은 글이 다른 해라서, 한쪽으로 정해 적지 않는다
+ * 다섯 자리가 넘는 연도(12345-01-01)는 XSD의 값이라 여기에 들지 않는다.
+ * @param {string} text @param {string} kind @returns {'infinity' | 'bc' | null}
+ */
+export function undated(text, kind) {
+  if (!['date', 'timestamp', 'timestamptz'].includes(kind)) return null;
+  return /^-?infinity$/i.test(text) ? 'infinity' : / BC$/i.test(text) ? 'bc' : null;
+}
+/** 이 데이터타입에 그런 날짜를 데이터베이스가 적은 글 그대로 둘 수 있는가. */
+export const holdsUndated = (datatype) => !datatype.startsWith(XSD) || datatype === XSD + 'string';
+
 /** 이 데이터타입에 유한하지 않은 수를 적을 수 있는가. XSD 밖의 데이터타입은 알 수 없으므로 막지 않는다. */
 export const holdsNonFinite = (datatype) => !datatype.startsWith(XSD) || ['double', 'float', 'string'].includes(datatype.slice(XSD.length));
 

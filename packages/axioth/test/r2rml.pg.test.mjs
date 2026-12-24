@@ -206,12 +206,17 @@ test('the SQL in a mapping runs as written: what it can reach is decided by the 
   }
 });
 
-test('a date or time that XSD cannot write is a data error, not a wrong literal', { skip }, async () => {
+test('a date or time that XSD does not write is left out and reported, not written wrong', { skip }, async () => {
   const one = (expr) => execute(`<#D> rr:logicalTable [ rr:sqlQuery "SELECT 1 AS id, ${expr} AS v" ] ; rr:subjectMap [ rr:template "http://example.com/d/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:v ; rr:objectMap [ rr:column "v" ] ] .`);
   for (const expr of ["date 'infinity'", "date '-infinity'", "date '0044-03-15 BC'", "timestamp 'infinity'", "timestamptz 'infinity'", "timestamp '0044-03-15 12:00:00 BC'"]) {
-    await assert.rejects(one(expr), (e) => e.name === 'R2rmlDataError' && /D, 1번째 행: .*로 적을 수 없는 값입니다/.test(e.message), expr);
+    const { text, counts } = await one(expr);
+    assert.equal(text, '', expr);
+    const datatype = `http://www.w3.org/2001/XMLSchema#${expr.startsWith('date ') ? 'date' : 'dateTime'}`;
+    assert.deepEqual(counts, [{ map: 'D', rows: 1, quads: 0, skipped: [{ column: 'v', datatype, reason: / BC'/.test(expr) ? 'bc' : 'infinity', rows: 1 }] }], expr);
   }
-  // 적을 수 있는 가장자리 값은 그대로 나온다.
+  // 적을 수 있는 가장자리 값은 그대로 나온다. 다섯 자리 연도도 XSD의 값이다.
+  assert.match((await one("date '12345-01-01'")).text, /"12345-01-01"\^\^<[^>]+#date>/);
+  assert.match((await one("timestamptz '12345-01-01 00:00:00+00'")).text, /"12345-01-01T00:00:00Z"\^\^<[^>]+#dateTime>/);
   assert.match((await one("date '0001-01-01'")).text, /"0001-01-01"\^\^<[^>]+#date>/);
   assert.match((await one("timestamptz '9999-12-31 23:59:59.999999+00'")).text, /"9999-12-31T23:59:59\.999999Z"\^\^<[^>]+#dateTime>/);
   assert.match((await one("float8 'Infinity'")).text, /"INF"\^\^<[^>]+#double>/);

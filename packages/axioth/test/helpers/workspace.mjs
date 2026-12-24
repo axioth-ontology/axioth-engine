@@ -10,11 +10,11 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 /**
  * @param {import('node:test').TestContext | null} t
- * @param {{ snapshotKind?: boolean, connection?: string | null, name?: string }} [options] snapshotKind: 파일 종류 snapshot을 아는 서버인가
+ * @param {{ snapshotKind?: boolean, connection?: string | null, name?: string, texts?: boolean }} [options] snapshotKind: 파일 종류 snapshot을 아는 서버인가. texts: 적재할 파일의 본문을 주는 서버인가(?for=load)
  */
-export async function fakeWorkspace(t, { snapshotKind = true, connection = null, name = '도서관' } = {}) {
+export async function fakeWorkspace(t, { snapshotKind = true, connection = null, name = '도서관', texts = true } = {}) {
   const files = new Map(); // 경로 → { text, kind, origin }
-  const state = { files, requests: [], versions: [], connection, snapshotKind, fail: null, interleave: false, removeFirst: false };
+  const state = { files, requests: [], versions: [], connection, snapshotKind, texts, answer: null, fail: null, interleave: false, removeFirst: false };
   const put = (path, text, kind, origin = 'source') => files.set(path, { text, kind: kind === 'snapshot' && !state.snapshotKind ? 'json' : kind ?? 'other', origin });
   const list = () => [...files].map(([path, f]) => ({ path, kind: f.kind, sha256: sha256(f.text), size: Buffer.byteLength(f.text), updated_at: 1, origin: f.origin })).sort((a, b) => (a.path < b.path ? -1 : 1));
   const server = createServer(async (req, res) => {
@@ -37,6 +37,12 @@ export async function fakeWorkspace(t, { snapshotKind = true, connection = null,
     if (of[2] === 'syncs' && req.method === 'GET') return answer(200, { connection: state.connection ? { kind: state.connection } : null, syncs: [] });
     if (of[2] === 'syncs') return answer(201, { at: 1 });
     if (of[2] === 'versions') { state.versions.push({ note: body.note, files: list() }); return answer(201, { number: state.versions.length }); }
+    // answer(res): 이 서버가 줄 답을 시험이 직접 쓴다(다른 주소로 넘기기, 이상한 목록).
+    if (req.method === 'GET' && state.answer) return state.answer(res);
+    if (req.method === 'GET' && state.texts && new URL(req.url, 'http://x').searchParams.get('for') === 'load') {
+      const taken = list().filter((f) => ['ontology', 'alignment', 'vendor', 'rules', 'mapping'].includes(f.kind));
+      return answer(200, { for: 'load', files: taken.map(({ path, kind, sha256, size }) => ({ path, kind, sha256, size, text: files.get(path).text })) });
+    }
     if (req.method === 'GET') return answer(200, { files: list() });
     if (state.connection === 'repo') return answer(409, { error: 'repoConnected' });
     if (text.length > 4 * 1024 * 1024) return answer(413, { error: 'tooLarge' });

@@ -12,6 +12,22 @@ export { isModelFile };
 export const DEFAULT_URL = 'https://workspace.axioth.com';
 // One upload request stays under this many characters (the server takes 4 MB).
 const BATCH = 3 * 1024 * 1024;
+// The answer of loadFiles: 8 MB of text at most, and JSON may write a character as several.
+const LOAD_BYTES = 32 * 1024 * 1024;
+
+/** The body as text, given up with a RangeError once it passes `max` bytes. */
+async function textUpTo(res, max) {
+  const over = () => new RangeError('The answer is larger than ' + max + ' bytes.');
+  if (Number(res.headers.get('content-length')) > max) { await res.body?.cancel(); throw over(); }
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body ?? []) {
+    size += part.length;
+    if (size > max) throw over(); // leaving the loop cancels the rest
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
 
 export class WorkspaceError extends Error {
   constructor(status, code) {
@@ -43,7 +59,7 @@ export class Workspace {
     this.token = token;
     this.fetch = f;
   }
-  async request(path, { method = 'GET', body, headers = {} } = {}) {
+  async request(path, { method = 'GET', body, headers = {}, signal, max } = {}) {
     const res = await this.fetch(this.base + path, {
       method,
       headers: {
@@ -53,9 +69,12 @@ export class Workspace {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: 'error',
+      signal,
     });
     if (res.status === 204) return { etag: res.headers.get('etag') };
-    const data = await res.json().catch(() => ({}));
+    let data;
+    if (max === undefined) data = await res.json().catch(() => ({}));
+    else { const text = await textUpTo(res, max); try { data = JSON.parse(text); } catch { data = {}; } }
     if (!res.ok) throw new WorkspaceError(res.status, data.error ?? 'error');
     return data;
   }
@@ -118,6 +137,15 @@ export class Workspace {
       method: 'POST',
       body: commit ? { note, commit } : { note },
     });
+  }
+  /**
+   * The files a load is built from, with their text: [{path, kind, sha256, size, text, draft?}], the ontology side,
+   * rules and mappings only. `draft` stands in for a side the project has no file of. null from a Workspace that
+   * does not know the request yet. The answer is not checked here (received.mjs does).
+   */
+  async loadFiles(id, { signal } = {}) {
+    const d = await this.request('/projects/' + encodeURIComponent(id) + '/files?for=load', { signal, max: LOAD_BYTES });
+    return d.for === 'load' ? d.files : null;
   }
   /** Project files: [{path, kind, sha256, size, updated_at}] (no contents). */
   /** Revoke this client's own token (`axioth logout`). */

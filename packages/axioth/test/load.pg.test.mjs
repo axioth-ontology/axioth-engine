@@ -217,7 +217,7 @@ test('a load that fails leaves the current load, the list and the store folder a
   // 매핑을 찾지 못하면 어디를 봤는지와, Workspace에서 받지 않는다는 것을 말한다.
   const empty = mkdtempSync(join(work, 'empty-'));
   const lost = await axioth(['load', '--base', 'https://e/'], { cwd: empty });
-  assert.match(lost.stderr, /매핑 파일\(R2RML\)을 찾지 못했습니다: .*empty-.*\n.*Workspace에서 파일을 받지 않습니다/);
+  assert.match(lost.stderr, /매핑 파일\(R2RML\)을 찾지 못했습니다: .*empty-.*axioth connect <프로젝트 주소>/);
 });
 
 test('a load that fails before its data file has even opened still leaves nothing behind', { skip }, async () => {
@@ -426,5 +426,29 @@ test('numbers that are not finite do not stop a load: a double keeps them, a dec
   const out = await axioth(['r2rml', mapping, '--base', 'http://e/']);
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stderr, /주의: Reading의 열 amount: .* 3개를 xsd:decimal로/);
+  assert.equal((await axioth(['loads', 'use', before])).status, 0);
+});
+
+test('dates that XSD does not write do not stop a load: only those values are left out, counted by column at the end', { skip }, async () => {
+  await sql(`CREATE TABLE contract (id integer PRIMARY KEY, valid_until date, signed timestamp, ended timestamptz);
+    INSERT INTO contract VALUES (1, 'infinity', '2026-01-02 03:04:05', 'infinity'), (2, '-infinity', '-infinity', '2026-01-02 03:04:05+09'),
+      (3, '12345-01-01', '12345-01-01 00:00:00', '12345-01-01 00:00:00+00'), (4, '0044-03-15 BC', '0044-03-15 12:00:00 BC', NULL), (5, '2026-12-31', NULL, 'infinity');`, db.name);
+  const mapping = join(work, 'contract.ttl');
+  writeFileSync(mapping, P + `<#Contract> rr:logicalTable [ rr:tableName "contract" ] ; rr:subjectMap [ rr:template "contract/{id}" ; rr:class ex:Contract ] ;
+    rr:predicateObjectMap [ rr:predicate ex:until ; rr:objectMap [ rr:column "valid_until" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:signed ; rr:objectMap [ rr:column "signed" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:ended ; rr:objectMap [ rr:column "ended" ; rr:datatype <http://www.w3.org/2001/XMLSchema#dateTime> ] ] .`);
+  const before = pointer().id;
+  for (const kind of KINDS) {
+    const r = await axioth(['load', mapping, '--store', kind, '--keep', '10']);
+    assert.equal(r.status, 0, r.stderr);
+    const m = manifest(pointer().id), D = 'http://www.w3.org/2001/XMLSchema#';
+    assert.deepEqual(m.maps, [{ map: 'Contract', rows: 5, quads: 5 + 2 + 2 + 2, skipped: [
+      { column: 'valid_until', datatype: D + 'date', reason: 'infinity', rows: 2 }, { column: 'ended', datatype: D + 'dateTime', reason: 'infinity', rows: 2 },
+      { column: 'signed', datatype: D + 'dateTime', reason: 'infinity', rows: 1 }, { column: 'valid_until', datatype: D + 'date', reason: 'bc', rows: 1 }, { column: 'signed', datatype: D + 'dateTime', reason: 'bc', rows: 1 }] }]);
+    for (const said of ['valid_until: 무한대인 날짜(infinity, -infinity) 2개를 xsd:date로', 'ended: 무한대인 날짜(infinity, -infinity) 2개를 xsd:dateTime로', 'signed: 무한대인 날짜(infinity, -infinity) 1개를', 'valid_until: 기원전 날짜 1개를', 'signed: 기원전 날짜 1개를']) assert.ok(r.stdout.includes(`주의: Contract의 열 ${said}`), r.stdout);
+    assert.equal(await count('?s <http://example.com/ns#until> ?d FILTER(?d > "9999-12-31"^^<http://www.w3.org/2001/XMLSchema#date>)'), 1, 'a year of five digits is a date and compares as one');
+    assert.equal(await count('?s a <http://example.com/ns#Contract>'), 5);
+  }
   assert.equal((await axioth(['loads', 'use', before])).status, 0);
 });
