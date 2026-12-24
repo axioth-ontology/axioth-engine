@@ -6,6 +6,7 @@ import { PROVIDERS } from '../serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { createLlm } from '../serve/llm/runner.mjs';
 import { checkModels, llmFile, readLlmSettings, removeKey, saveDefault, saveKey } from '../serve/llm/settings.mjs';
+import { findRoot } from '../project.mjs';
 import { MODEL_NAME } from '../serve/llm/driver.mjs';
 
 const PROVIDER_NAMES = Object.keys(PROVIDERS).join(', ');
@@ -49,7 +50,9 @@ export default async function llm(argv) {
   } });
   if (values.help) { console.log(HELP); return 0; }
   const [command = 'status', ...rest] = positionals;
-  const drivers = builtinDrivers({ echo: Boolean(values.echo) || values.driver === 'echo' });
+  const drivers = builtinDrivers({ echo: Boolean(values.echo) || values.driver === 'echo', root: await findRoot() });
+  // 도중에 끊으면(Ctrl+C, 터미널을 닫음) process의 'exit'를 지나게 한다: 거기서 띄운 도구를 끝낸다(serve/llm/process.mjs).
+  for (const [name, number] of Object.entries({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 })) process.once(name, () => process.exit(128 + number));
   const known = drivers.map((d) => d.id);
 
   if (command === 'status') return status(drivers);

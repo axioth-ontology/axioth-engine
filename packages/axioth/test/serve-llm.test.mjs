@@ -16,7 +16,7 @@ import { LLM_ERRORS, LlmError, MODEL_NAME } from '../src/serve/llm/driver.mjs';
 import { apiKeyDriver, PROVIDERS } from '../src/serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../src/serve/llm/drivers/index.mjs';
 import { ollamaUrl } from '../src/serve/llm/drivers/ollama.mjs';
-import { PASSED_ENV, runCommand } from '../src/serve/llm/process.mjs';
+import { PASSED_ENV, RUN_MARK, runCommand } from '../src/serve/llm/process.mjs';
 import { LLM_LIMITS, createLlm } from '../src/serve/llm/runner.mjs';
 import { SCHEMA_LIMITS, checkSchema, sample, validate, withoutConstraints } from '../src/serve/llm/schema.mjs';
 import { readLlmSettings, saveKey } from '../src/serve/llm/settings.mjs';
@@ -256,7 +256,7 @@ test('only one shape of request runs: text, a schema, and names from the list', 
   assert.deepEqual(report.files, []);
   assert.match(report.cwd, /axioth-llm-/);
   assert.notEqual(report.cwd, process.cwd());
-  assert.ok(report.env.every((k) => PASSED_ENV.includes(k)), report.env.join(' '));
+  assert.ok(report.env.every((k) => [...PASSED_ENV, RUN_MARK].includes(k)), report.env.join(' '));
   assert.ok(!report.env.includes('AXIOTH_TEST_SECRET') && !report.env.includes('AXIOTH_CONFIG_DIR'));
   assert.equal(existsSync(proc.seen.at(-1).dir), false);
   assert.equal(existsSync('/tmp/axioth-pwned'), false);

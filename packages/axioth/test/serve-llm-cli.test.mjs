@@ -5,16 +5,18 @@
 // 가짜의 출력은 실측(experiments/byo-llm)에서 본 꼴이다. 한도와 로그아웃의 꼴은 재지 못해 어림이다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/commands/serve.mjs';
 import { CLAUDE_NOTICE, readClaude } from '../src/serve/llm/drivers/claude-code.mjs';
 import { errorFromText } from '../src/serve/llm/drivers/cli.mjs';
-import { CODEX_NOTICE, readCodex } from '../src/serve/llm/drivers/codex.mjs';
+import { CODEX_ARGS, CODEX_NOTICE, readCodex } from '../src/serve/llm/drivers/codex.mjs';
 import { REGISTRY } from '../src/serve/llm/drivers/index.mjs';
-import { PASSED_ENV } from '../src/serve/llm/process.mjs';
+import { PASSED_ENV, RUN_MARK } from '../src/serve/llm/process.mjs';
+import { NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
 import { sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
 
@@ -23,6 +25,15 @@ const CONFIG = mkdtempSync(join(tmpdir(), 'axioth-llm-cli-cfg-'));
 process.env.AXIOTH_CONFIG_DIR = CONFIG;
 process.on('exit', () => rmSync(CONFIG, { recursive: true, force: true }));
 const posix = process.platform !== 'win32';
+// 임시 폴더를 이 파일의 것으로 둔다: 실행이 끝난 뒤 남은 것이 없는지 센다.
+const TMP = mkdtempSync(join(tmpdir(), 'axioth-llm-cli-tmp-'));
+process.env.TMPDIR = TMP;
+process.on('exit', () => rmSync(TMP, { recursive: true, force: true }));
+const leftFolders = () => readdirSync(TMP).filter((n) => n.startsWith('axioth-llm-'));
+/** codex는 격리(bubblewrap)를 만들 수 있는 곳에서만 돈다. */
+const TOOLS = NO_BOX ? ['claude-code'] : ['codex', 'claude-code'];
+/** 명령줄에 이 글이 든 프로세스가 살아 있는가(격리 안의 프로세스는 번호가 달라 이름으로 찾는다). */
+const running = (text) => execFileSync('ps', ['-Aww', '-o', 'args=']).toString().split('\n').some((l) => l.includes(text));
 
 function call(port, method, path, { origin, token, body } = {}) {
   return new Promise((resolve, reject) => {
@@ -50,13 +61,15 @@ const RATE_EVENT = { type: 'rate_limit_event', rate_limit_info: { status: 'allow
 function fakes(t) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-fake-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 확장자 없는 스크립트의 꼴을 여기서 정한다: 임시 폴더가 "type": "module"인 저장소 안이어도 같게 읽힌다.
+  writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
   const common = `
 const fs = require('fs'), path = require('path');
 const here = __dirname, argv = process.argv.slice(2);
 const mode = fs.readFileSync(path.join(here, 'mode'), 'utf8').trim();
 const answer = fs.readFileSync(path.join(here, 'answer'), 'utf8');
 const files = Object.fromEntries(fs.readdirSync('.').map((f) => [f, fs.readFileSync(f, 'utf8')]));
-const record = (stdin) => fs.appendFileSync(path.join(here, 'calls.jsonl'), JSON.stringify({ tool: path.basename(__filename), argv, stdin, cwd: process.cwd(), files, env: Object.keys(process.env).sort(), pid: process.pid }) + '\\n');
+const record = (stdin) => fs.appendFileSync(path.join(here, 'calls.jsonl'), JSON.stringify({ tool: path.basename(__filename), argv, stdin, cwd: process.cwd(), folder: process.env.AXIOTH_LLM_RUN, files, env: Object.keys(process.env).sort(), pid: process.pid }) + '\\n');
 const out = (o) => process.stdout.write((typeof o === 'string' ? o : JSON.stringify(o)) + '\\n');
 const withStdin = (then) => { let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { record(s); then(s); }); };
 `;
@@ -116,7 +129,7 @@ const USER = '--model evil\nUSER-TEXT -c sandbox_mode="danger-full-access" && rm
 async function server(t, llm) {
   const { project } = sandbox(t);
   const events = [], logs = [];
-  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (line) => logs.push(line), llm });
+  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (line) => logs.push(line), llm: { codex: { runtime: fakeRuntime }, ...llm } });
   t.after(() => s.close());
   const paired = await pagePair({ call, origin: DEV, port: s.port, scopes: ['llm:run'], codes: () => events.findLast((e) => e.type === 'code').code });
   assert.ok(paired.token);
@@ -155,6 +168,7 @@ test('reading what the tools print: the answer, the usage, and failures by name'
   assert.deepEqual(codexFailure("The 'x' model is not supported when using Codex with a ChatGPT account."), ['upstream_error', { detail: 'cli' }]);
   assert.deepEqual(codexFailure("You've hit your usage limit."), ['upstream_limit', {}]);
   assert.deepEqual(codexFailure('Not logged in'), ['signed_out', {}]);
+  assert.deepEqual(codexFailure('Your access token could not be refreshed. Please log out and sign in again.'), ['signed_out', {}]);
   assert.throws(() => readCodex({ code: 0, stdout: line({ type: 'turn.completed', usage: {} }) }), (e) => e.code === 'bad_output');
   assert.throws(() => readCodex({ code: 2, stdout: '' }), (e) => e.code === 'upstream_error');
   // 실패의 글은 이름을 고르는 데만 쓰인다.
@@ -165,29 +179,32 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   const fake = fakes(t);
   process.env.OPENAI_API_KEY = 'sk-ENV-OPENAI-MUST-NOT-PASS';
   process.env.ANTHROPIC_API_KEY = 'sk-ant-ENV-MUST-NOT-PASS';
-  process.env.CODEX_HOME = '/tmp/axioth-test-codex-home';
+  process.env.CODEX_HOME = join(fake.dir, 'codex-home');
+  mkdirSync(process.env.CODEX_HOME);
   t.after(() => { delete process.env.OPENAI_API_KEY; delete process.env.ANTHROPIC_API_KEY; delete process.env.CODEX_HOME; });
   const s = await server(t, { commands: fake.commands });
 
   // 목록: 깔려 있고 로그인했다. 감지는 --version과 로그인 상태 명령뿐이다(모델을 부르지 않는다).
   const l = await s.list();
-  assert.deepEqual(l.drivers.slice(0, 2), [
-    { id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: [], defaultModel: null, ready: true },
-    { id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, installed: true, signedIn: true, models: ['sonnet', 'haiku', 'opus'], defaultModel: 'sonnet', ready: true },
-  ]);
-  assert.equal(l.default, 'codex');
+  assert.deepEqual(l.drivers[1], { id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, installed: true, signedIn: true, models: ['sonnet', 'haiku', 'opus'], defaultModel: 'sonnet', ready: true });
+  if (!NO_BOX) assert.deepEqual(l.drivers[0], { id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: [], defaultModel: null, ready: true });
+  assert.equal(l.default, TOOLS[0]);
   assert.deepEqual(fake.calls(), []);
   assert.equal(l.drivers[1].experimental, undefined);
 
-  // Codex.
-  const c = await s.run({ driver: 'codex' });
-  assert.deepEqual([c.status, c.json.data, c.json.usage, c.json.model], [200, ANSWER, { inputTokens: 14291, outputTokens: 235 }, null], c.text);
-  const codex = fake.calls().at(-1);
-  assert.deepEqual(codex.argv, ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', '--output-schema', join(codex.cwd, 'schema.json'), '--json', '-']);
-  assert.equal(codex.stdin, `${SYSTEM}\n\n${USER}`);
-  assert.deepEqual(codex.files, { 'schema.json': JSON.stringify(SCHEMA) });
-  // 모델은 고를 수 없다(목록이 비었다).
-  assert.deepEqual([(await s.run({ driver: 'codex', model: 'gpt-x' })).status, (await s.run({ driver: 'codex', model: 'gpt-x' })).json.allowed], [400, []]);
+  // Codex: 격리 안에서 돈다. 작업 폴더는 언제나 /work이고, 환경 변수는 바깥의 것이 하나도 없다.
+  if (!NO_BOX) {
+    const c = await s.run({ driver: 'codex' });
+    assert.deepEqual([c.status, c.json.data, c.json.usage, c.json.model], [200, ANSWER, { inputTokens: 14291, outputTokens: 235 }, null], c.text);
+    const codex = fake.calls().at(-1);
+    assert.deepEqual(codex.argv, CODEX_ARGS);
+    assert.equal(codex.stdin, `${SYSTEM}\n\n${USER}`);
+    assert.equal(codex.cwd, '/work');
+    assert.deepEqual(codex.files, { 'schema.json': JSON.stringify(SCHEMA) });
+    assert.deepEqual(codex.env.filter((n) => n !== 'PWD'), ['CODEX_HOME', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'HOME', 'LANG', 'PATH', 'SSL_CERT_FILE']);
+    // 모델은 고를 수 없다(목록이 비었다).
+    assert.deepEqual([(await s.run({ driver: 'codex', model: 'gpt-x' })).status, (await s.run({ driver: 'codex', model: 'gpt-x' })).json.allowed], [400, []]);
+  }
 
   // Claude Code.
   const k = await s.run({ driver: 'claude-code', model: 'haiku' });
@@ -209,22 +226,22 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   // 두 도구 모두: 페이지의 글은 어느 인자에도 없다. 빈 임시 폴더에서 돌고, 끝나면 폴더가 없다. 환경 변수는 고른 것만.
   for (const call of fake.calls()) {
     for (const arg of call.argv) for (const text of ['SYSTEM-TEXT', 'USER-TEXT', 'dangerously', 'danger-full-access', 'evil', 'touch', '$(id)']) assert.ok(!arg.includes(text), `${call.tool}: ${arg}`);
-    assert.match(call.cwd, /axioth-llm-/);
-    assert.equal(existsSync(call.cwd), false);
-    assert.ok(call.env.every((key) => [...PASSED_ENV, 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].includes(key)), call.env.join(' '));
     assert.ok(!call.env.includes('OPENAI_API_KEY') && !call.env.includes('ANTHROPIC_API_KEY') && !call.env.includes('AXIOTH_CONFIG_DIR'));
-    assert.equal(call.env.includes('CODEX_HOME'), call.tool === 'codex');
+    if (call.tool === 'codex') continue;
+    assert.match(call.cwd, /axioth-llm-/);
+    assert.ok(call.env.every((key) => [...PASSED_ENV, 'CLAUDE_CONFIG_DIR', RUN_MARK].includes(key)), call.env.join(' '));
   }
+  assert.deepEqual(leftFolders(), []);
   assert.equal(existsSync('/tmp/axioth-cli-pwned'), false);
 
   // 실패의 이름. 도구가 낸 글(인자를 되비치게 했다)은 응답에 없다.
   const texts = [];
   for (const [mode, expected] of [['badmodel', { codex: [502, 'upstream_error', { detail: 'cli' }], 'claude-code': [502, 'upstream_error', { upstreamStatus: 404 }] }],
     ['limit', { codex: [429, 'upstream_limit', {}], 'claude-code': [429, 'upstream_limit', { upstreamStatus: 429, resetsAt: '2026-12-24T05:00:00.000Z' }] }],
-    ['logout', { codex: [409, 'signed_out', {}], 'claude-code': [409, 'signed_out', { upstreamStatus: 401 }] }],
+    ['logout', { codex: [409, 'signed_out', { detail: 'run_codex_once' }], 'claude-code': [409, 'signed_out', { upstreamStatus: 401 }] }],
     ['garbage', { codex: [502, 'bad_output', { detail: 'empty' }], 'claude-code': [502, 'upstream_error', { detail: 'cli' }] }]]) {
     fake.set(mode);
-    for (const driver of ['codex', 'claude-code']) {
+    for (const driver of TOOLS) {
       const r = await s.run({ driver });
       texts.push(r.text);
       const { ms, model, ok, error, driver: d, ...extra } = r.json;
@@ -236,30 +253,30 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   assert.equal((await s.run({ driver: 'claude-code' })).json.error, 'upstream_error');
   // 스키마에 맞지 않는 답은 돌려주지 않는다(제약은 도구에 보내지 않았지만 여기서 검사한다).
   fake.set('ok', { title: '', widgets: [] });
-  for (const driver of ['codex', 'claude-code']) { const r = await s.run({ driver }); texts.push(r.text); assert.deepEqual([r.json.error, r.json.detail, r.json.path], ['bad_output', 'schema', '/title'], driver); }
+  for (const driver of TOOLS) { const r = await s.run({ driver }); texts.push(r.text); assert.deepEqual([r.json.error, r.json.detail, r.json.path], ['bad_output', 'schema', '/title'], driver); }
   fake.set('ok', 'I cannot answer that.');
-  assert.deepEqual([(await s.run({ driver: 'codex' })).json.error, (await s.run({ driver: 'codex' })).json.detail], ['bad_output', 'not_json']);
+  if (!NO_BOX) assert.deepEqual([(await s.run({ driver: 'codex' })).json.error, (await s.run({ driver: 'codex' })).json.detail], ['bad_output', 'not_json']);
   for (const text of texts) for (const secret of ['SECRET-ECHO', 'SYSTEM-TEXT', 'USER-TEXT', 'MUST-NOT-PASS']) assert.ok(!text.includes(secret), text);
   for (const secret of ['SYSTEM-TEXT', 'USER-TEXT', '판매']) assert.ok(!s.logs.join('\n').includes(secret));
 
   // 시간 초과와 취소: 프로세스가 끝나고 폴더가 지워진다.
   fake.set('hang', ANSWER);
-  for (const driver of ['codex', 'claude-code']) {
+  const idle = async () => { for (let i = 0; i < 200 && (await s.list()).limits.busy; i++) await new Promise((x) => setTimeout(x, 25)); };
+  for (const driver of TOOLS) {
     const r = await s.run({ driver, timeoutMs: 1000 });
     assert.deepEqual([r.status, r.json.error], [504, 'timeout'], driver);
-    const last = fake.calls().at(-1);
-    for (let i = 0; i < 200 && existsSync(last.cwd); i++) await new Promise((x) => setTimeout(x, 25));
-    assert.equal(existsSync(last.cwd), false);
-    assert.throws(() => process.kill(last.pid, 0));
+    await idle();
+    assert.deepEqual(leftFolders(), []);
+    assert.equal(running(fake.dir), false);
   }
-  const pending = s.run({ driver: 'codex' });
+  const pending = s.run({ driver: TOOLS[0] });
   const before = fake.calls().length;
   for (let i = 0; i < 400 && fake.calls().length === before; i++) await new Promise((x) => setTimeout(x, 25));
   assert.deepEqual((await call(s.port, 'POST', '/v1/llm/cancel', { origin: DEV, token: s.token, body: {} })).json, { ok: true, cancelled: true });
   assert.equal((await pending).json.error, 'cancelled');
-  const gone = () => { try { process.kill(fake.calls().at(-1).pid, 0); return false; } catch { return true; } };
-  for (let i = 0; i < 200 && !gone(); i++) await new Promise((x) => setTimeout(x, 25));
-  assert.ok(gone());
+  await idle();
+  assert.deepEqual(leftFolders(), []);
+  assert.equal(running(fake.dir), false);
 });
 
 test('a tool that is missing or signed out is listed as such and does not run', { skip: posix ? false : '가짜 실행 파일은 POSIX에서만 만든다' }, async (t) => {
@@ -267,19 +284,19 @@ test('a tool that is missing or signed out is listed as such and does not run', 
   const none = await server(t, { commands: { codex: '/nonexistent/axioth-test/codex', 'claude-code': '/nonexistent/axioth-test/claude' } });
   const n = await none.list();
   assert.deepEqual(n.drivers.slice(0, 2).map((d) => [d.id, d.installed, d.signedIn, d.ready, d.detail]), [
-    ['codex', false, false, false, 'Codex를 찾지 못했습니다. 설치한 뒤 터미널에서 codex login을 실행하세요.'],
-    ['claude-code', false, false, false, 'Claude Code를 찾지 못했습니다. 설치한 뒤 터미널에서 claude를 실행해 로그인하세요.']]);
+    ['codex', false, false, false, NO_BOX ? n.drivers[0].detail : '깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.'],
+    ['claude-code', false, false, false, 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.']]);
   assert.equal(n.default, null);
-  for (const driver of ['codex', 'claude-code']) { const r = await none.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'not_installed'], driver); }
+  for (const driver of TOOLS) { const r = await none.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'not_installed'], driver); }
   // 로그아웃.
   const fake = fakes(t);
   fake.set('signed-out');
   const out = await server(t, { commands: fake.commands });
   const o = await out.list();
-  assert.deepEqual(o.drivers.slice(0, 2).map((d) => [d.id, d.installed, d.signedIn, d.ready, d.detail]), [
-    ['codex', true, false, false, 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요.'],
-    ['claude-code', true, false, false, 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.']]);
-  for (const driver of ['codex', 'claude-code']) { const r = await out.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'signed_out'], driver); }
+  const state = (d) => [d.id, d.installed, d.signedIn, d.ready, d.detail];
+  if (!NO_BOX) assert.deepEqual(state(o.drivers[0]), ['codex', true, false, false, 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).']);
+  assert.deepEqual(state(o.drivers[1]), ['claude-code', true, false, false, 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.']);
+  for (const driver of TOOLS) { const r = await out.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'signed_out'], driver); }
   // 감지만 했다: 실행(표준 입력을 읽는 호출)은 한 번도 없었다.
   assert.deepEqual(fake.calls(), []);
 });

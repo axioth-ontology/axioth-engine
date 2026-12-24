@@ -4,7 +4,8 @@
 // 인자는 여기 적힌 그대로다(실측: experiments/byo-llm). 페이지의 글이 들어가는 자리:
 //   사용자 글   표준 입력
 //   시스템 글   임시 폴더의 파일(--system-prompt-file). 기본 프롬프트를 바꾼다
-//   스키마      --json-schema의 값 하나. 이 도구가 파일로 받지 않는다. JSON으로 다시 쓴 글이라 '{'로 시작하고(옵션으로 읽히지 않는다), 셸을 거치지 않는다
+//   스키마      --json-schema의 값 하나. 이 도구가 파일로 받지 않는다. JSON으로 다시 쓴 글이라 '{'로 시작하고(옵션으로 읽히지 않는다), 셸을 거치지 않는다.
+//               인자는 같은 컴퓨터의 다른 계정이 프로세스 목록(ps)에서 볼 수 있다: 스키마의 이름과 설명이 드러난다. 글은 드러나지 않는다
 //   모델        --model의 값. runner가 아래 목록에 있는 이름만 넘긴다
 // 손을 뗀다: --tools ""(내장 도구 없음), --strict-mcp-config(MCP 없음), --disable-slash-commands, --no-session-persistence(세션을 남기지 않음),
 //   --restricted(사용자·프로젝트 설정 파일을 읽지 않는다: 사용자의 훅이 돌지 않는다. 실측에서 이 옵션 없이는 SessionStart 훅이 돌았다).
@@ -16,8 +17,6 @@ import { runCommand } from '../process.mjs';
 import { withoutConstraints } from '../schema.mjs';
 import { errorFromText, jsonLines, pickEnv, probe } from './cli.mjs';
 
-/** PATH에서 찾을 이름. 페이지는 바꾸지 못한다. */
-const FILE = 'claude';
 const ENV = ['CLAUDE_CONFIG_DIR'];
 /** 이 도구가 받는 모델의 별명. 적지 않으면 sonnet을 쓴다(도구의 기본 모델에 맡기면 사용자가 평소 쓰는 더 비싼 모델로 돌 수 있다). */
 const MODELS = ['sonnet', 'haiku', 'opus'];
@@ -48,22 +47,25 @@ export function readClaude({ code, stdout }) {
 }
 
 /**
- * @param {{ file?: string }} [options] file: 실행할 파일(시험용. 없으면 PATH의 claude)
+ * @param {{ file: string | null, path?: string }} options file: 시작할 때 정한 실행 파일의 절대 경로(없으면 null). path: 그 프로그램에 넘길 PATH(프로젝트의 자리를 뺀 것)
  * @returns {import('../driver.mjs').Driver}
  */
-export function claudeCodeDriver({ file = FILE } = {}) {
-  const env = () => pickEnv(ENV);
+export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }) {
+  const env = () => ({ ...pickEnv(ENV), PATH: path });
   return {
-    id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE,
+    id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, file,
     // 감지 규칙: claude --version이 되면 깔려 있고, claude auth status가 loggedIn: true를 내면 로그인한 것이다.
-    async detect() {
-      const [version, auth] = await Promise.all([probe(file, ['--version'], env()), probe(file, ['auth', 'status'], env())]);
-      if (!version || version.code !== 0) return { installed: false, signedIn: false, models: [], defaultModel: null, detail: 'Claude Code를 찾지 못했습니다. 설치한 뒤 터미널에서 claude를 실행해 로그인하세요.' };
+    async detect({ signal } = {}) {
+      const missing = { installed: false, signedIn: false, models: [], defaultModel: null, detail: 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.' };
+      if (!file) return missing;
+      const [version, auth] = await Promise.all([probe(file, ['--version'], { env: env(), signal }), probe(file, ['auth', 'status'], { env: env(), signal })]);
+      if (!version || version.code !== 0) return missing;
       let signedIn = false;
       try { signedIn = JSON.parse(auth?.stdout ?? '').loggedIn === true; } catch { /* 로그인 상태를 읽지 못했다 */ }
       return { installed: true, signedIn, models: MODELS, defaultModel: MODELS[0], ...(signedIn ? {} : { detail: 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.' }) };
     },
     async run({ model, system, user, schema, signal }) {
+      if (!file) throw new LlmError('not_installed');
       const sent = JSON.stringify(withoutConstraints(schema));
       if (Buffer.byteLength(sent) > MAX_SCHEMA_ARG) throw new LlmError('upstream_error', { detail: 'schema_too_large' });
       const r = await runCommand({

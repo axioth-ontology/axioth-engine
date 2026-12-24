@@ -42,23 +42,39 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
   const cache = new Map();
   const recent = () => { const t = now(); starts = starts.filter((x) => t - x < HOUR); return starts; };
 
+  /** 드라이버마다 지금 묻고 있는 감지 하나. 함께 온 요청은 이것을 같이 기다린다(요청마다 프로세스를 띄우지 않는다). @type {Map<string, { value: Promise<object>, settled: Promise<void>, control: AbortController }>} */
+  const detecting = new Map();
+  let closing = false;
+
+  async function detect(driver, signal) {
+    let s, timer;
+    const work = Promise.resolve().then(() => driver.detect({ signal: signal.signal }));
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), LLM_LIMITS.detectTimeoutMs); signal.signal.addEventListener('abort', () => reject(new Error('closing')), { once: true }); });
+    late.catch(() => {});
+    try { s = await Promise.race([work, late]); } catch { s = { installed: false, signedIn: false, models: [] }; signal.abort(); } finally { clearTimeout(timer); }
+    const models = (Array.isArray(s?.models) ? s.models : []).filter((m) => typeof m === 'string' && MODEL_NAME.test(m));
+    const pick = await preferred().catch(() => undefined);
+    const wanted = pick?.driver === driver.id && pick.model && models.includes(pick.model) ? pick.model : null;
+    const defaultModel = wanted ?? (typeof s?.defaultModel === 'string' && models.includes(s.defaultModel) ? s.defaultModel : null);
+    const value = { installed: Boolean(s?.installed), signedIn: Boolean(s?.signedIn), models, defaultModel, ...(typeof s?.detail === 'string' ? { detail: s.detail.slice(0, 300) } : {}) };
+    value.ready = value.installed && value.signedIn && (!driver.needsModel || models.length > 0);
+    cache.set(driver.id, { at: now(), value });
+    return { value, work };
+  }
+
   async function status(driver) {
     const hit = cache.get(driver.id);
     if (hit && now() - hit.at < LLM_LIMITS.detectCacheMs) return hit.value;
-    let s;
-    try {
-      s = await Promise.race([driver.detect(), new Promise((_, reject) => { const t = setTimeout(() => reject(new Error('timeout')), LLM_LIMITS.detectTimeoutMs); t.unref?.(); })]);
-    } catch {
-      s = { installed: false, signedIn: false, models: [] };
-    }
-    const models = (Array.isArray(s.models) ? s.models : []).filter((m) => typeof m === 'string' && MODEL_NAME.test(m));
-    const pick = await preferred().catch(() => undefined);
-    const wanted = pick?.driver === driver.id && pick.model && models.includes(pick.model) ? pick.model : null;
-    const defaultModel = wanted ?? (typeof s.defaultModel === 'string' && models.includes(s.defaultModel) ? s.defaultModel : null);
-    const value = { installed: Boolean(s.installed), signedIn: Boolean(s.signedIn), models, defaultModel, ...(typeof s.detail === 'string' ? { detail: s.detail.slice(0, 300) } : {}) };
-    value.ready = value.installed && value.signedIn && (!driver.needsModel || models.length > 0);
-    cache.set(driver.id, { at: now(), value });
-    return value;
+    const running = detecting.get(driver.id);
+    if (running) return running.value;
+    if (closing) return { installed: false, signedIn: false, models: [], defaultModel: null, ready: false };
+    const control = new AbortController();
+    const asked = detect(driver, control);
+    // 답은 시간 제한이 지나면 나오지만, 자리는 그 감지가 정말로 끝난 뒤에 비운다(끝나지 않은 프로세스 위에 또 띄우지 않는다).
+    const settled = asked.then(({ work }) => work).then(() => {}, () => {}).then(() => { detecting.delete(driver.id); });
+    const entry = { value: asked.then((r) => r.value), settled, control };
+    detecting.set(driver.id, entry);
+    return entry.value;
   }
 
   return {
@@ -95,7 +111,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
       if (stream !== undefined && stream !== false) return refuse(400, 'request', { field: 'stream' });
       if (id !== null && (typeof id !== 'string' || !RUN_ID.test(id))) return refuse(400, 'request', { field: 'id' });
 
-      // 2. 한도. 자리를 잡는 것까지 기다림 없이 한다(동시에 온 둘이 함께 들어가지 못하게).
+      // 2. 한도. 자리를 잡는 것까지 기다림 없이 한다(동시에 온 둘이 함께 들어가지 못하게). 닫는 중이면 새로 시작하지 않는다.
+      if (closing) return refuse(LLM_ERRORS.closing, 'closing');
       if (active) return refuse(429, 'busy');
       if (recent().length >= perHour) return refuse(429, 'rate_limited', { retryAfter: Math.max(Math.ceil((starts[0] + HOUR - now()) / 1000), 1), perHour });
       const driver = byId.get(driverId);
@@ -129,6 +146,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
           if (Buffer.byteLength(result.text) > LLM_LIMITS.outputBytes) throw new LlmError('bad_output', { detail: 'too_large' });
           try { data = JSON.parse(result.text); } catch { throw new LlmError('bad_output', { detail: 'not_json' }); }
         } else if (data === undefined) throw new LlmError('bad_output', { detail: 'empty' });
+        // 드라이버가 이미 읽어 준 값도 같은 상한을 지난다.
+        if (typeof result?.text !== 'string' && Buffer.byteLength(JSON.stringify(data)) > LLM_LIMITS.outputBytes) throw new LlmError('bad_output', { detail: 'too_large' });
         const wrong = validate(schema, data);
         if (wrong !== null) throw new LlmError('bad_output', { detail: 'schema', path: wrong });
         const usage = {};
@@ -165,12 +184,13 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
       return { status: 200, body: { ok: true, cancelled: Boolean(mine) } };
     },
 
-    /** 서버를 닫을 때: 도는 실행을 끊고, 드라이버가 끝날 때까지 기다린다(자식 프로세스를 남기지 않는다). */
+    /** 서버를 닫을 때: 새 실행을 받지 않고, 도는 실행과 감지를 끊고, 드라이버가 끝날 때까지 기다린다(자식 프로세스를 남기지 않는다). */
     async close() {
-      const slot = active;
-      if (!slot) return;
-      slot.abort('cancelled');
-      await slot.settled;
+      closing = true;
+      const slot = active, asked = [...detecting.values()];
+      slot?.abort('cancelled');
+      for (const d of asked) d.control.abort();
+      await Promise.all([slot?.settled, ...asked.map((d) => d.settled)]);
     },
   };
 }
