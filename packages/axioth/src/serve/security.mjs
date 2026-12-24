@@ -8,6 +8,7 @@
 //             증명에는 페이지가 부른 주소(127.0.0.1:<포트>)가 들어간다. 사이에 낀 프로그램은 다른 포트에 있으므로, 그것이 넘겨준 증명은 맞지 않는다.
 //   토큰      추측할 수 없는 값(256비트). 서버에는 해시만 둔다. 그 출처에서만, 12시간 동안, 터미널에 보인 범위만.
 //   범위      graph:read(질의, 적재본 목록, 모델), db:schema(테이블과 열), db:sample(표본 행). 쓰는 일은 범위에 없다: 브라우저는 적재를 시작하거나 지우지 못한다.
+//             llm:run(내 AI에 글 하나를 보내 JSON 하나를 받는다)은 성격이 다르다: 읽는 것이 아니라 내 계정의 사용량을 쓴다. serve를 --llm으로 띄웠을 때만 내준다.
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { PAIR_ATTEMPTS, PAIR_KDF, PAIR_SCOPES, PAIR_VERSION, normalizeCode, pairingTranscript } from '@axioth/core/pairing';
@@ -80,7 +81,7 @@ export const pairingProof = (key, role, transcript, token) => createHmac('sha256
 /**
  * 짝짓기와 토큰의 장부. 시계와 난수를 바꿔 끼울 수 있다(시험용).
  * @param {{ origins: string[], port: number, scopes?: string[], notify?: (event: object) => void, now?: () => number, random?: (n: number) => Buffer }} options
- *   scopes: 이 서버가 내줄 수 있는 범위. DB를 열지 않는 서버는 db 범위를 빼고 준다: 열리지 않을 것을 허락해 달라고 터미널에 띄우지 않는다.
+ *   scopes: 이 서버가 내줄 수 있는 범위. DB를 열지 않는 서버는 db 범위를, LLM 실행을 켜지 않은 서버는 llm:run을 빼고 준다: 열리지 않을 것을 허락해 달라고 터미널에 띄우지 않는다.
  *   notify: 터미널에 알릴 일. { type: 'code', origin, scopes, code, seconds, waiting } | { type: 'paired', origin, scopes, expiresAt } | { type: 'locked' | 'expired', origin }
  *   코드는 notify로만 나간다. HTTP 응답에는 싣지 않는다.
  */
