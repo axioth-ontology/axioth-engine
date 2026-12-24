@@ -313,6 +313,45 @@ test('load runs inference after the facts are in: derived facts go to their own 
   }
 });
 
+test('cq run judges the questions on a load read from PostgreSQL and names the ones that lean on inference', { skip }, async () => {
+  file('ontology/rules.ttl', '@prefix ex: <http://example.com/ns#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Author a owl:Class ; rdfs:subClassOf ex:Agent . ex:writtenBy a owl:ObjectProperty ; owl:inverseOf ex:wrote .');
+  const NS = 'PREFIX ex: <http://example.com/ns#>\n';
+  file('queries/agents.rq', NS + 'SELECT ?a WHERE { ?a a ex:Agent }');
+  file('queries/wrote.rq', NS + 'SELECT ?b WHERE { ?who ex:wrote ?b }');
+  file('queries/names.rq', NS + 'SELECT ?n WHERE { ?a ex:name ?n }');
+  file('queries/manifest.json', JSON.stringify([
+    { id: 'CQ-01', question: '행위자는 누구인가', file: 'agents.rq', expected: { var: 'a', values: ['author/1', 'author/2', 'author/3'] } },
+    { id: 'CQ-02', question: '1번 저자가 쓴 책', file: 'wrote.rq', defaults: { who: 'author/1' }, expected: { var: 'b', values: ['book/10', 'book/12'] } },
+    { id: 'CQ-03', question: '저자의 이름', file: 'names.rq', expected: { var: 'n', contains: ['Kim'] } },
+  ]));
+  const out = join(work, 'report.json');
+  try {
+    const loaded = await axioth(['load']);
+    assert.equal(loaded.status, 0, loaded.stderr);
+    // 자료의 IRI는 기준 IRI 아래에 있다: 그것을 떼고 기대한 값과 견준다.
+    const r = await axioth(['cq', 'run', '--compare-inference', '--ns', 'https://example.org/data/', '--out', out]);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, /질문 3개: 통과 3, 실패 0, 오류 0, 보류 0\. 적재본 L-\S+, 기준 시각 \S+, 추론 rdfs-plus\(얻은 사실 6개\)/);
+    assert.match(r.stdout, /추론 없이: 통과 1, 실패 2, 오류 0, 보류 0\n추론에 기대는 질문 2개: CQ-01\(실패 → 통과\), CQ-02\(실패 → 통과\)/);
+    const body = JSON.parse(readFileSync(out, 'utf8')), m = manifest(pointer().id);
+    assert.deepEqual([body.engine, body.inference.profile, body.inference.ruleSetHash, body.loaded.load.id, body.loaded.load.asOf], ['axioth-local', 'rdfs-plus', m.inference.ruleSetHash, m.id, m.asOf]);
+    assert.deepEqual(body.results.map((x) => [x.id, x.ok, x.actual]), [['CQ-01', true, ['author/1', 'author/2', 'author/3']], ['CQ-02', true, ['book/10', 'book/12']], ['CQ-03', true, ['Kim', 'Lee', 'Park']]]);
+    assert.equal(body.basis['urn:axioth:inference'], m.inference.ruleSetHash);
+    // 추론 없이 만든 적재본의 판정은 추론 없는 쪽과 같고, basis가 다르다.
+    assert.equal((await axioth(['load', '--inference', 'none'])).status, 0);
+    const plain = await axioth(['cq', 'run', '--ns', 'https://example.org/data/', '--json', '--no-save']);
+    assert.equal(plain.status, 1);
+    const off = JSON.parse(plain.stdout);
+    assert.deepEqual(off.results, body.inferenceCompare.without.results);
+    assert.equal(off.basis['urn:axioth:inference'], 'none');
+    const { 'urn:axioth:inference': _a, ...filesOn } = body.basis, { 'urn:axioth:inference': _b, ...filesOff } = off.basis;
+    assert.deepEqual(filesOff, filesOn);
+  } finally {
+    rmSync(join(project, 'ontology', 'rules.ttl'), { force: true });
+    rmSync(join(project, 'queries'), { recursive: true, force: true });
+  }
+});
+
 // 맨 끝에 돈다.
 test('nothing secret was printed or stored, and the project folder holds no data', { skip }, async () => {
   assert.ok(printed.length > 40);

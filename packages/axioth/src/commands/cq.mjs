@@ -10,6 +10,7 @@ import { boardHtml } from '../cq/board.mjs';
 import { loadProject, readConfig } from '../cq/load.mjs';
 
 export const HELP = `axioth cq [options]
+axioth cq run [옵션]      질문을 지금 쓰는 적재본에 실행해 판정한다. axioth cq run --help
 
   --config <file>      설정 파일(JSON). 아래 옵션을 파일에 적어 둘 수 있다.
   --questions <file>   질문 파일. JSON 배열, 또는 한 줄에 질문 하나인 글(.txt, .md).
@@ -37,6 +38,8 @@ export const HELP = `axioth cq [options]
 const scopeOf = (config) => ({ purpose: config.purpose, scope: config.scope, users: config.users });
 
 export default async function cq(argv) {
+  // axioth cq run: 질문을 적재본에 실행해 판정한다. 보드와는 다른 일이라 코드도 따로 둔다.
+  if (argv[0] === 'run') return (await import('./cq-run.mjs')).default(argv.slice(1));
   const { values } = parseArgs({ args: argv, options: {
     config: { type: 'string' }, questions: { type: 'string' }, queries: { type: 'string' },
     ontology: { type: 'string', multiple: true }, shapes: { type: 'string', multiple: true }, data: { type: 'string', multiple: true },

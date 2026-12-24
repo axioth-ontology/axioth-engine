@@ -2,7 +2,7 @@
 // 설정은 .axioth/project.json에 둔다. 같은 파일에 Workspace 연결(url, project, name, dir …)도 들어 있다:
 // 서로의 항목을 지우지 않도록 읽어서 고친 뒤 다시 쓴다. 비밀값은 여기에 두지 않는다(DB는 연결의 이름만 적는다).
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
 import { readJson } from './config.mjs';
 
@@ -18,14 +18,31 @@ export async function findRoot(from = process.cwd()) {
 
 const settingsFile = (root) => join(root, '.axioth', 'project.json');
 
-/** @returns {Promise<{ base?: string, db?: string, keep?: number, inference?: object, dir?: string }>} dir: Workspace에 연결한 폴더(있으면) */
+/**
+ * @returns {Promise<{ base?: string, db?: string, keep?: number, inference?: object, dir?: string, link?: { as?: string } }>}
+ *   dir: Workspace에 연결한 폴더(있으면). link: Workspace에 연결되어 있으면 그 연결(as: 올릴 때 경로 앞에 붙이는 말)
+ */
 export async function readSettings(root) {
   const all = (await readJson(settingsFile(root))) ?? {};
   const out = Object.fromEntries(SETTINGS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
   // 모델 파일이 있는 폴더: 어느 Workspace 연결에든 적혀 있으면 그것.
   let dir = typeof all.dir === 'string' ? all.dir : undefined;
-  for (const name of ['project.prod.json', 'project.dev.json']) if (!dir) dir = (await readJson(join(root, '.axioth', name)))?.dir ?? undefined;
-  return { ...out, ...(dir ? { dir } : {}) };
+  let link = typeof all.project === 'string' ? all : null;
+  for (const name of ['project.prod.json', 'project.dev.json']) {
+    const other = await readJson(join(root, '.axioth', name));
+    if (!dir) dir = other?.dir ?? undefined;
+    if (!link && typeof other?.project === 'string') link = other;
+  }
+  return { ...out, ...(dir ? { dir } : {}), ...(link ? { link: { ...(typeof link.as === 'string' ? { as: link.as } : {}) } } : {}) };
+}
+
+/**
+ * Workspace에 올릴 때 파일 경로 앞에 붙는 말. axioth push와 같은 규칙이다: 따로 정하지 않았으면 폴더 이름, 연결이 없으면 붙이지 않는다.
+ * @param {{ as?: string } | undefined} link @param {string} folder 모델 파일이 있는 폴더
+ */
+export function uploadPrefix(link, folder) {
+  if (!link) return '';
+  return link.as === undefined ? basename(folder) + '/' : link.as.replace(/^\.?\/?$/, '').replace(/([^/])$/, '$1/');
 }
 
 /** 설정 항목만 고쳐 쓴다. 파일의 다른 항목(Workspace 연결)은 그대로 둔다. */
@@ -39,10 +56,11 @@ export async function writeSettings(root, changes) {
 }
 
 /**
- * 폴더에서 매핑과 모델 파일을 찾는다. 판단은 Workspace의 올리기와 같다(@axioth/core/file-kinds).
+ * 폴더에서 프로젝트 파일을 찾는다. 판단은 Workspace의 올리기와 같다(@axioth/core/file-kinds).
+ * @param {string} dir @param {string[]} kinds 남길 종류
  * @returns {Promise<{ path: string, kind: string, text: string }[]>} path는 폴더 기준, 경로순
  */
-export async function modelFiles(dir) {
+export async function projectFiles(dir, kinds) {
   const found = [];
   const walk = async (d) => {
     for (const e of await readdir(d, { withFileTypes: true })) {
@@ -54,10 +72,13 @@ export async function modelFiles(dir) {
         const text = await readFile(full, 'utf8');
         // rr:TriplesMap이라고 적지 않은 매핑도 매핑이다(권고안은 rr:logicalTable이 있으면 TriplesMap으로 본다).
         const kind = kindOf(path, text) === 'ontology' && /<http:\/\/www\.w3\.org\/ns\/r2rml#>/.test(text) && /\blogicalTable\b/.test(text) ? 'mapping' : kindOf(path, text);
-        if (['mapping', 'ontology', 'alignment', 'vendor', 'rules', 'shapes'].includes(kind)) found.push({ path, kind, text });
+        if (kinds.includes(kind)) found.push({ path, kind, text });
       }
     }
   };
   await walk(dir);
   return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
+
+/** 폴더에서 매핑과 모델 파일을 찾는다. */
+export const modelFiles = (dir) => projectFiles(dir, ['mapping', 'ontology', 'alignment', 'vendor', 'rules', 'shapes']);

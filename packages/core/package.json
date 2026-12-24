@@ -2,7 +2,7 @@
   "name": "@axioth/core",
   "version": "0.0.0",
   "private": true,
-  "description": "Pure logic shared by the axioth CLI, the Axioth Hub site and Workspace: SQL DDL parser, ontology and R2RML draft, competency question analysis, project file kinds. Runs in the browser and in Node.",
+  "description": "Pure logic shared by the axioth CLI, the Axioth Hub site and Workspace: SQL DDL parser, ontology and R2RML draft, competency question analysis, running and judging competency questions, project file kinds. Runs in the browser and in Node.",
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -20,6 +20,7 @@
   "files": ["src", "LICENSE"],
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test \"test/*.test.mjs\"" },
-  "dependencies": { "n3": "^2.13.12", "rdfxml-streaming-parser": "^3.3.0" },
+  "dependencies": { "n3": "^2.13.12", "rdf-validate-shacl": "^0.7.0", "rdfxml-streaming-parser": "^3.3.0" },
+  "devDependencies": { "oxigraph": "^0.5.13" },
   "license": "MIT"
 }
