@@ -12,6 +12,7 @@
 //   GET  /v1/model           클래스와 속성의 요약, 클래스별 객체 수        graph:read
 //   GET  /v1/db/schema       테이블, 열, 키, 주석                          db:schema
 //   POST /v1/db/sample       표본 행 { table, rows?, mask? }              db:sample
+//   POST /mcp                MCP(에이전트용). 브라우저의 길이 아니다: 출처가 붙은 요청은 받지 않고, 설정 폴더의 로컬 토큰을 Bearer로 받는다
 //   GET  /v1/llm             쓸 수 있는 드라이버와 상태, 한도             llm:run
 //   POST /v1/llm/run         글 하나를 내 AI에 보내 JSON 하나를 받는다 { driver, model?, system, user, schema, maxTokens?, timeoutMs?, id? }   llm:run
 //   POST /v1/llm/cancel      이 토큰이 시작한 실행을 끊는다 { id? }       llm:run
@@ -23,6 +24,7 @@ import { readSample, readSchema } from '../db/schema.mjs';
 import { openReadOnly } from '../db/session.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
 import { NoLoad, Timeout, describe } from './graph-host.mjs';
+import { bearerMatches } from '../mcp/token.mjs';
 import { hostAllowed } from './security.mjs';
 
 /** 질의 결과의 행 수: 기본값과 상한. 요청 본문의 크기 상한(바이트). */
@@ -42,16 +44,17 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
  *   dir: string, project: string, db: string | undefined, llm?: ReturnType<typeof import('./llm/runner.mjs').createLlm>, log?: (line: string) => void }} context
  *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다. llm: LLM 실행. 없으면 그 주소들이 없다.
+ *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
-export function createApp({ port, version, gate, graph, dir, project, db, llm, log = () => {} }) {
+export function createApp({ port, version, gate, graph, dir, project, db, llm, mcp = null, log = () => {} }) {
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
-  async function body(request) {
+  async function body(request, any = false) {
     if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) throw { status: 415, error: 'json' };
     const text = await request.text();
     if (Buffer.byteLength(text) > MAX_BODY) throw { status: 413, error: 'too_large' };
-    try { const v = JSON.parse(text); if (!v || typeof v !== 'object' || Array.isArray(v)) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
+    try { const v = JSON.parse(text); if (!any && (!v || typeof v !== 'object' || Array.isArray(v))) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
   }
 
   // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
@@ -143,6 +146,22 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, l
     try {
       // 1. Host: 우리가 연 주소로 온 요청만.
       if (!hostAllowed(request.headers.get('host') ?? '', port)) return done(json(421, { error: 'host' }));
+      // /mcp는 에이전트의 길이다. 브라우저에서는 부를 수 없게 한다: 출처가 붙은 요청은 허용 목록에 있어도 받지 않고(CORS 머리도, 사전 요청의 허락도 없다),
+      // 페이지에서 나온 요청에 브라우저가 붙이는 Sec-Fetch-Site(cross-site, same-site, same-origin)가 있어도 받지 않는다.
+      // (Sec-Fetch-Mode는 보지 않는다: Node의 fetch도 붙이므로 에이전트의 요청과 가려낼 수 없다.)
+      // 그 다음에 로컬 토큰을 본다. 짝짓기로 받은 브라우저 토큰은 여기서 통하지 않는다.
+      if (url.pathname === '/mcp') {
+        const site = request.headers.get('sec-fetch-site');
+        if (origin !== null || request.method === 'OPTIONS' || (site !== null && site !== 'none')) return done(json(403, { error: 'origin' }));
+        if (!mcp) return done(json(404, { error: 'not_found' }));
+        if (!bearerMatches(request.headers.get('authorization'), await mcp.token())) return done(json(401, { error: 'token' }, { 'www-authenticate': 'Bearer' }));
+        if (request.method !== 'POST') return done(json(405, { error: 'method' }, { allow: 'POST' }));
+        let message;
+        try { message = await body(request, true); } catch (e) { return done(json(e.status ?? 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); }
+        const answer = await mcp.handle(message);
+        // 알림에는 답이 없다.
+        return done(answer === null ? new Response(null, { status: 202 }) : json(200, answer));
+      }
       // 2. Origin: 허용 목록에 글자 그대로 있는 출처만. 출처가 없는 요청(브라우저가 아닌 것)은 CORS 머리 없이 받되, 토큰이 출처에 묶여 있어 읽을 수 있는 것이 없다.
       const known = origin !== null && gate.originAllowed(origin);
       if (origin !== null && !known) return done(json(403, { error: 'origin' }));

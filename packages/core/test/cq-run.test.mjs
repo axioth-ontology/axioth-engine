@@ -103,19 +103,19 @@ test('C9 surplus, explicit empty set, no expectation and no targets are distinct
 
 test('a report without values keeps verdicts and counts and drops every answer, compared value and engine message', () => {
   const body = {
-    checkedAt: 'now', engine: 'axioth-local', basis: { 'q.rq': 'h' },
+    checkedAt: 'now', engine: 'axioth-local', basis: { 'q.rq': 'h' }, trace: [{ nodes: ['SECRET-6'] }], values: 'omitted', note: 'SECRET-7',
     results: [
-      { id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-1', 'x'], difference: { mode: 'values', found: ['x'], missing: [], extra: ['SECRET-1'], judged: true } },
+      { id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-1', 'x'], sample: [{ v: 'SECRET-5' }], query: 'SELECT "SECRET-8"', rows: 2, difference: { mode: 'values', found: ['x'], missing: [], extra: ['SECRET-1'], judged: true } },
       { id: 'B', ok: true, implemented: true, expected: true, actual: true, difference: { boolean: true, expected: true, actual: true } },
       { id: 'C', ok: false, implemented: true, expected: null, actual: null, error: 'Cannot compare "SECRET-2" with 5', errorKind: 'run' },
       { id: 'D', ok: false, implemented: true, expected: null, actual: null, error: 'error at 2:3: expected one of "{"', errorKind: 'syntax' },
       { id: 'E', ok: false, implemented: true, expected: null, actual: null, error: 'SHACL unavailable', errorKind: 'run', shape: 'S', targets: 3 },
     ],
-    inferenceCompare: { without: { results: [{ id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-3'] }] }, dependsOnInference: [{ id: 'A' }] },
+    inferenceCompare: { without: { results: [{ id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-3'] }] }, dependsOnInference: [{ id: 'A', without: 'fail', with: 'pass', verdictChanged: true, why: 'SECRET-4' }, { id: 'B', without: 'SECRET-9', with: 'pass' }] },
   };
   const out = withoutValues(body);
   assert.ok(!JSON.stringify(out).includes('SECRET'));
-  assert.deepEqual([out.values, out.basis, out.engine, out.inferenceCompare.dependsOnInference], ['omitted', { 'q.rq': 'h' }, 'axioth-local', [{ id: 'A' }]]);
+  assert.deepEqual([out.values, out.basis, out.engine, out.inferenceCompare.dependsOnInference], ['omitted', { 'q.rq': 'h' }, 'axioth-local', [{ id: 'A', without: 'fail', with: 'pass', verdictChanged: true }]]);
   assert.deepEqual(out.results, [
     { id: 'A', ok: false, implemented: true, expected: ['x'], count: 2, differenceCount: { mode: 'values', found: 1, missing: 0, extra: 1, judged: true } },
     { id: 'B', ok: true, implemented: true, expected: true, count: null },
@@ -124,6 +124,16 @@ test('a report without values keeps verdicts and counts and drops every answer, 
     { id: 'E', ok: false, implemented: true, expected: null, shape: 'S', targets: 3, count: null, error: 'SHACL unavailable', errorKind: 'run' },
   ]);
   assert.deepEqual(out.inferenceCompare.without.results, [{ id: 'A', ok: false, implemented: true, expected: ['x'], count: 1 }]);
+  // 아는 항목만 남는다: 모르는 항목(다른 판의 도구가 쓴 것)은 무엇이 들었든 버린다. 값을 뺐다는 표시가 미리 적혀 있어도 내용을 믿지 않는다.
+  assert.deepEqual(Object.keys(out).sort(), ['basis', 'checkedAt', 'durationMs', 'engine', 'inferenceCompare', 'loaded', 'modelHash', 'results', 'values']);
+  // 이미 값을 뺀 보고서를 다시 넣어도 건수가 남는다.
+  assert.deepEqual(withoutValues(out).results, out.results);
+  // 꼴이 다른 것은 옮기지 않는다: 문법 오류라고 적힌 다른 글, 수가 아닌 건수, 글이 아닌 id.
+  const odd = withoutValues({ results: [{ id: 'X', ok: 'yes', error: 'SECRET in a syntax error', errorKind: 'syntax', count: 'SECRET', differenceCount: { mode: 'values', found: 'SECRET', missing: 0, extra: 0 }, expected: [{ v: 'SECRET' }], shape: { code: 'SECRET' } }, { id: { v: 'SECRET' } }, null, 'SECRET'] });
+  assert.deepEqual(odd.results, [{ id: 'X', ok: false, implemented: true, expected: null, count: null, error: 'run error (message omitted)', errorKind: 'syntax' }]);
+  // 질문 목록에 적힌 것은 줄이지 않는다: 수로 적은 기대한 답과 긴 id.
+  const long = 'CQ-' + 'x'.repeat(300);
+  assert.deepEqual(withoutValues({ results: [{ id: long, ok: true, expected: [1, 2] }] }).results, [{ id: long, ok: true, implemented: true, expected: [1, 2], count: null }]);
   // 원래 보고서는 그대로다.
   assert.deepEqual(body.results[0].actual, ['SECRET-1', 'x']);
 });

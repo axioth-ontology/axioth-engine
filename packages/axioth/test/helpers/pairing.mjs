@@ -14,7 +14,7 @@ export async function pagePair({ call, origin, port, scopes, codes }) {
   let code;
   const fetch = async (url, init = {}) => {
     const u = new URL(url);
-    const r = await call(Number(u.port), init.method ?? 'GET', u.pathname + u.search, { origin, ...(init.body !== undefined ? { body: init.body } : {}), headers: init.headers?.authorization ? { authorization: init.headers.authorization } : {} });
+    const r = await call(Number(u.port), init.method ?? 'GET', u.pathname + u.search, { origin, ...(init.body !== undefined ? { body: init.body } : {}), headers: new Headers(init.headers ?? {}).has('authorization') ? { authorization: new Headers(init.headers).get('authorization') } : {} });
     exchanges.push({ path: u.pathname, host: u.host, request: init.body ? JSON.parse(init.body) : null, status: r.status, json: r.json, text: r.text });
     return { status: r.status, json: async () => { if (r.json === null) throw new Error('not json'); return r.json; } };
   };

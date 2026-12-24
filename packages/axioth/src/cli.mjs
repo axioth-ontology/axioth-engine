@@ -14,6 +14,7 @@ const LOCAL = {
   infer: () => import('./commands/infer.mjs'),
   explain: () => import('./commands/explain.mjs'),
   serve: () => import('./commands/serve.mjs'),
+  mcp: () => import('./commands/mcp.mjs'),
   llm: () => import('./commands/llm.mjs'),
 };
 

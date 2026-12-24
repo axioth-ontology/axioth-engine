@@ -30,7 +30,7 @@ export function readVerification(text) {
     checkedAt: data.checkedAt ?? null,
     modelHash: data.modelHash ?? null,
     durationMs: data.durationMs ?? null,
-    basis: data.basis ?? null,
+    basis: data.basis && typeof data.basis === 'object' && !Array.isArray(data.basis) ? data.basis : null,
     results: new Map(data.results.filter((r) => r?.id).map((r) => [r.id, r])),
   };
 }
