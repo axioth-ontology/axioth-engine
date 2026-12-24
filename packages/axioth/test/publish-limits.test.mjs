@@ -328,6 +328,83 @@ test('when my request is refused, a snapshot someone else put there meanwhile is
   assert.deepEqual([...ws.files.values()].map((f) => f.text).sort(), ['same', 'theirs', 'theirs']);
 });
 
+const hashed = (path, text) => ({ path, text, kind: path === MANIFEST ? 'snapshot' : 'data', sha256: createHash('sha256').update(text).digest('hex') });
+const parts = (who, count, shared) => [...Array.from({ length: count }, (_, i) => hashed(`data/snapshot/part-${i + 1}.nt`, shared && !i ? 'shared' : `${who} ${i}`)), hashed(MANIFEST, who)];
+const shape = (files) => files.map((f) => f.path + '=' + f.text).sort().join('|');
+
+test('publishing alone, wherever the upload and the clean-up are cut, never blames someone else and never misstates what is left', async (t) => {
+  // 혼자 발행한다. 올리기를 늘 u번째 뒤에서, 내리기를 처음 k번 d번째 뒤에서 끊는다. AXIOTH_TEST_SWEEP=full이면 모두, 아니면 고르게 솎아 본다.
+  const cases = [];
+  for (const had of [0, 1, 3]) for (const count of [1, 2, 3]) for (const shared of [false, true]) for (const removeFirst of [false, true]) for (const drop of [false, true])
+    for (let u = 0; u <= count + 1 + Math.max(0, had - count); u++) for (let d = 0; d <= 4; d++) for (const k of [1, 2, 99]) cases.push({ had, count, shared, removeFirst, drop, u, d, k });
+  const picked = process.env.AXIOTH_TEST_SWEEP === 'full' ? cases : cases.filter((_, i) => i % 13 === 0);
+  const seen = {}, wrong = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let c; (c = picked[next++]); ) {
+      const ws = await fakeWorkspace(null);
+      try {
+        const old = c.had ? parts('old', c.had, c.shared) : [], want = parts('new', c.count, c.shared);
+        for (const f of old) ws.put(f.path, f.text, f.kind);
+        ws.removeFirst = c.removeFirst;
+        let downs = 0;
+        ws.fail = (r) => (r.method !== 'PUT' ? null : r.body.files.length ? { after: c.u, drop: c.drop } : downs++ < c.k ? { after: c.d, drop: c.drop } : null);
+        const { outcome } = await sendSnapshot(new Workspace({ token: TOKEN, url: ws.url }), PROJECT, want, { wait: 0 });
+        const left = shape([...ws.files].map(([path, f]) => ({ path, text: f.text })));
+        const is = { published: left === shape(want), unchanged: left === shape(old), removed: left === '', unknown: true, other: false }[outcome];
+        seen[outcome] = (seen[outcome] ?? 0) + 1;
+        if (!is) wrong.push(`${outcome} [${left}] ${JSON.stringify(c)}`);
+      } finally { await ws.close(); }
+    }
+  }));
+  t.diagnostic(`${picked.length} / ${cases.length} cases: ${JSON.stringify(seen)}, wrong ${wrong.length}`);
+  assert.deepEqual(wrong.slice(0, 5), []);
+  assert.ok(seen.removed && seen.unknown && seen.unchanged && seen.published, JSON.stringify(seen));
+});
+
+test('a clean-up that is cut half way goes on, so that what was left out this time does not stay behind', async (t) => {
+  const { ws, run } = await setup(t, { data: ':p a :Person ; :name "secret name" . :o a :Order ; :name "secret order" ; :no "1" .' });
+  const args = ['publish', '--class', 'Person', '--class', 'Order', '--yes'];
+  assert.equal((await run(args)).status, 0);
+  let downs = 0;
+  ws.fail = (r) => (r.method !== 'PUT' ? null : r.body.files.length ? { after: 1, drop: true } : downs++ ? null : { after: 2, drop: true });
+  const r = await run([...args, '--exclude', 'name']);
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(r.stderr, /다른 사람이/);
+  assert.match(r.stderr, /올리다 만 스냅샷을 내렸습니다/);
+  assert.equal(ws.files.size, 0);
+});
+
+test('a whole snapshot of someone else is not taken down after my clean-up was cut', async (t) => {
+  // 남의 온전한 것 옆에 내 조각 하나가 남아 있었고, 내리기가 그 조각만 지우고 끊겼다.
+  const ws = await fakeWorkspace(t);
+  const theirs = parts('theirs', 1, false), mine = parts('mine', 2, false);
+  let first = true;
+  ws.fail = (r) => {
+    if (r.method !== 'PUT') return null;
+    if (r.body.files.length) { for (const f of [...theirs, mine[1]]) ws.put(f.path, f.text, f.kind); return 'drop'; }
+    if (first) { first = false; ws.files.delete(mine[1].path); return 'drop'; }
+    return null;
+  };
+  const r = await sendSnapshot(new Workspace({ token: TOKEN, url: ws.url }), PROJECT, mine, { wait: 1 });
+  assert.equal(shape([...ws.files].map(([path, f]) => ({ path, text: f.text }))), shape(theirs));
+  assert.equal(r.outcome, 'unknown', '온전한지 알 수 없으므로 그대로라고도 하지 않는다');
+});
+
+test('an address the snapshot cannot carry is named, with a way around it', async (t) => {
+  const { ws, run } = await setup(t, { data: ':b a :Book ; :title "x" ; <did:example:note> "y" . :c a <ftp://e/Old> .' });
+  const args = ['publish', '--class', 'Book', '--yes'];
+  for (const more of [[], ['--exclude', 'did:example:note']]) {
+    const r = await run([...args, ...more]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /속성 note\s+did:example:note[^]*--property로 담을 것만/);
+  }
+  assert.match((await run(['publish', '--class', 'Old', '--yes'])).stderr, /클래스 Old\s+ftp:\/\/e\/Old/);
+  assert.deepEqual(ws.writes(), []);
+  const r = await run([...args, '--property', 'title']);
+  assert.equal(r.status, 0, r.stderr);
+});
+
 test('only rules that rest on a left-out property are dropped, and lists of classes are not taken for properties', () => {
   const type = `<${TYPE}>`;
   const rules = [
