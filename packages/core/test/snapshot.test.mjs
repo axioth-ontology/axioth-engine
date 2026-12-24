@@ -44,6 +44,7 @@ test('a manifest made by someone else cannot bring in what the reader would trip
     // 적재본부터 일부인데 전체라고 하거나, 까닭이 서로 어긋난다.
     [(m) => { m.source.limitRows = 5; }, /do not agree on limitRows/], [(m) => { m.source.only = ['O']; }, /do not agree on only/], [(m) => { m.inference.capped = true; }, /do not agree on inferenceCapped/],
     [(m) => { m.coverage[0].reasons = ['budget', 'only']; }, /do not agree on only/], [(m) => { m.coverage[0].reasons = ['excluded']; }, /inference\.without is empty/], [(m) => { m.coverage[0].reasons = ['budget', 'budget']; }, /repeated reason/],
+    [(m) => { m.coverage[1].reasons = ['budget']; m.coverage[1].complete = false; }, /coverage\[1\]\.reasons do not explain/], [(m) => { m.coverage[0].reasons = []; }, /coverage\[0\]\.reasons do not explain/],
     // 크기와 수.
     [(m) => { m.parts[0].bytes = 400_000_000; }, /more than 3500000 bytes/], [(m) => { m.coverage[0].included = 5; }, /do not add up/], [(m) => { Object.assign(m.coverage[0], { total: 2_000_000, included: 2_000_000, complete: true, reasons: [] }); }, /do not add up/],
     [(m) => { m.parts[0].triples = 100; }, /bytes and triples do not fit/], [(m) => { m.properties[0].triples = 3; }, /do not add up/], [(m) => { m.parts[1].triples = 0; }, /do not fit/],

@@ -4,7 +4,7 @@
 // - 조각, manifest, 남는 옛 조각의 삭제를 요청 하나로 보낸다(REQUEST_BYTES 안).
 // - 답을 믿지 않고 프로젝트의 파일 목록을 SHA-256으로 확인한다. 목록이 보낸 것과 같을 때만 발행했다고 말한다.
 //   다르면 목록을 다시 읽어 지울 것을 새로 정하고 다시 보낸다. 그래도 안 되면 내가 올리다 만 것을 내린다.
-// - 다른 사람이 올린 것은 내리지 않는다: 내 것이 하나도 들어가지 않았으면 손대지 않는다.
+// - 다른 사람이 올린 온전한 것은 내리지 않는다. 내 것과 섞인 것은 누구에게도 맞지 않으므로 통째로 내린다: 그때는 남의 조각도 함께 없어진다.
 // - 내리지도 못했으면(연결이 끊김) 그렇다고 알린다. 읽는 쪽은 조각의 해시가 어긋난 스냅샷을 보여 주지 않아야 한다(@axioth/core/snapshot의 checkParts).
 import { SNAPSHOT_MANIFEST, isSnapshotPath } from '@axioth/core/snapshot';
 
@@ -73,6 +73,8 @@ export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 10
   error ??= new Error('올린 뒤 확인한 파일이 보낸 것과 다릅니다(다른 사람이 동시에 발행했을 수 있습니다)');
 
   // 끝내지 못했다. 지금 무엇이 있는지 보고, 내가 올리다 만 것만 내린다.
+  // 내리기도 도중에 끊길 수 있다. 내리라고 보낸 목록을 기억해, 남은 것이 그 목록의 것이면 남의 것으로 보지 않고 계속 내린다.
+  const asked = new Map(); // 경로 → 내리라고 보냈을 때의 해시
   for (let i = 0; i < attempts; i++) {
     if (i) await pause(wait * i);
     try {
@@ -81,10 +83,15 @@ export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 10
       if (same(have, before)) return { outcome: 'unchanged', error, previous };
       if (!have.size) return { outcome: touched ? 'removed' : 'other', error, previous };
       const mine = [...have].some(([path, sha]) => want.get(path) === sha && before.get(path) !== sha);
+      // 내가 아는 것만 남았는가: 발행하기 전의 것, 내가 보낸 것, 내가 내리라고 한 것. 온전하지 않은 나머지다(온전한 옛 상태는 위에서 끝났다).
+      const leftover = [...have].every(([path, sha]) => [before, want, asked].some((known) => known.get(path) === sha));
       const manifest = have.get(SNAPSHOT_MANIFEST);
       // 내 요청이 끝까지 된 뒤에 남의 manifest가 있으면, 남이 더 나중에 올린 것이다. 그쪽이 확인하고 맞춘다.
       const theirs = finished && manifest && manifest !== want.get(SNAPSHOT_MANIFEST) && manifest !== before.get(SNAPSHOT_MANIFEST);
-      if (!touched || !mine || theirs) return { outcome: 'other', error, previous };
+      if (!touched || theirs || !(mine || leftover)) return { outcome: 'other', error, previous };
+      // 내리다 끊긴 뒤에 남의 manifest가 남아 있으면, 내 것만 지워지고 남의 것은 온전할 수 있다. 지우지도, 온전하다고 하지도 않는다.
+      if (!mine && manifest && manifest !== want.get(SNAPSHOT_MANIFEST) && manifest !== before.get(SNAPSHOT_MANIFEST)) return { outcome: 'unknown', error, previous };
+      for (const [path, sha] of have) asked.set(path, sha);
       await ws.putFiles(project, { remove: pathsOf(now) });
       if (!snapshotOf(await list()).size) return { outcome: 'removed', error, previous };
     } catch { /* 다시 해 본다 */ }

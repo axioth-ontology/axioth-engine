@@ -6,7 +6,7 @@ import { hash } from 'node:crypto';
 import { chmod, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { SNAPSHOT_DIR, SNAPSHOT_FORMAT, SNAPSHOT_LIMITS, SNAPSHOT_MANIFEST, checkManifest, isSnapshotPath } from '@axioth/core/snapshot';
+import { SNAPSHOT_DIR, SNAPSHOT_FORMAT, SNAPSHOT_LIMITS, SNAPSHOT_MANIFEST, checkManifest, isSnapshotIri, isSnapshotPath } from '@axioth/core/snapshot';
 import { version } from '../cli.mjs';
 import { readJson } from '../config.mjs';
 import { RDF_TYPE } from '@axioth/core/inference';
@@ -230,6 +230,13 @@ export default async function publish(argv) {
     properties: made.properties.map(({ property, triples, dropped }) => ({ property, triples, dropped })), excludedProperties: excluded,
     parts: made.parts.map(({ path, sha256, bytes, triples, derived, classes: of }) => ({ path, sha256, bytes, triples, derived, ...(of ? { classes: of } : {}) })),
   };
+  const unsendable = [['클래스', classes], ['속성', [...new Set([...made.properties.map((p) => p.property), ...excluded, ...inferred.without])]]].flatMap(([what, iris]) => iris.filter((i) => !isSnapshotIri(i)).map((i) => [what, i]));
+  if (unsendable.length) {
+    throw new Error(`스냅샷에 적을 수 없는 주소(IRI)가 있어 멈췄습니다. 아무것도 보내지 않았습니다.
+${unsendable.slice(0, 10).map(([what, i]) => `  ${what} ${safe(short(i), NAME)}  ${safe(i, IRI)}`).join('\n')}${unsendable.length > 10 ? `\n  … 그 밖에 ${n(unsendable.length - 10)}개` : ''}
+http(s), urn, tag로 시작하고, 보이지 않는 글자가 없고, 2,000자를 넘지 않는 주소만 적을 수 있습니다.
+피하려면 클래스는 --class에서 빼고, 속성은 --property로 담을 것만 적으세요(--exclude로 빼면 뺀 속성의 이름으로 적히므로 똑같이 멈춥니다). 추론 규칙의 전제인 속성이면 매핑과 모델에서 주소를 바꿔 다시 적재해야 합니다.`);
+  }
   const checked = checkManifest(manifest);
   if (!checked.manifest) throw new Error(`만든 manifest가 형식에 맞지 않아 보내지 않았습니다: ${checked.problems.map((x) => safe(x)).join('; ')}`);
   const text = JSON.stringify(manifest, null, 2) + '\n';

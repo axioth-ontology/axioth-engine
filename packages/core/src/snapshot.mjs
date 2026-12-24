@@ -36,7 +36,7 @@ const timeOf = (v) => {
   return Number.isNaN(at) || new Date(at).toISOString().slice(0, 19) !== v.slice(0, 19) ? NaN : at;
 };
 /** 클래스와 속성의 주소. 실행되거나 이 컴퓨터의 것을 여는 주소(javascript:, data:, file: …)가 끼지 못하게 받는 것을 적어 둔다. */
-const isIri = (v) => isText(v) && /^(https?:\/\/|urn:|tag:)[^\s<>"{}|\\^`]+$/i.test(v);
+export const isSnapshotIri = (v) => isText(v) && /^(https?:\/\/|urn:|tag:)[^\s<>"{}|\\^`]+$/i.test(v);
 const isHash = (v) => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v);
 const isHex = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 /** 규칙의 이름이 앞에 붙은 내용 해시(@axioth/core/content-hash). 모르는 규칙은 견주지 못할 뿐 틀린 것이 아니다. */
@@ -69,7 +69,7 @@ export function checkManifest(value, { now = Date.now() } = {}) {
   /** 겹치지 않는 IRI의 목록 */
   const iris = (v, what, max = MANIFEST_LIMITS.properties) => {
     const all = list(v, what, max);
-    all.forEach((p, i) => need(isIri(p), `${what}[${i}] is not an IRI this format allows`));
+    all.forEach((p, i) => need(isSnapshotIri(p), `${what}[${i}] is not an IRI this format allows`));
     need(new Set(all).size === all.length, `${what} lists something twice`);
     return all;
   };
@@ -111,7 +111,7 @@ export function checkManifest(value, { now = Date.now() } = {}) {
   coverage.forEach((c, i) => {
     const at = `coverage[${i}]`;
     if (!need(isObject(c), `${at} is not an object`)) return;
-    need(isIri(c.class), `${at}.class is not an IRI this format allows`);
+    need(isSnapshotIri(c.class), `${at}.class is not an IRI this format allows`);
     need(!classes.has(c.class), `${at}.class is listed twice`);
     classes.add(c.class);
     if (!need(isCount(c.total) && isCount(c.included) && c.included <= c.total, `${at}: included and total do not fit`)) return;
@@ -120,6 +120,8 @@ export function checkManifest(value, { now = Date.now() } = {}) {
     need(reasons.every((r) => PARTIAL_REASONS.includes(r)) && new Set(reasons).size === reasons.length, `${at}.reasons has an unknown or repeated reason`);
     for (const [reason, is] of Object.entries(partial)) need(reasons.includes(reason) === is, `${at}.reasons and the load do not agree on ${reason}`);
     need(!reasons.includes('excluded') || without.length, `${at}.reasons says excluded but inference.without is empty`);
+    // 덜 담았으면 그 까닭(크기 한도, 뺀 속성)이 있고, 다 담았으면 그런 까닭이 없다. 나머지 까닭은 적재본의 것이라 건수와 상관없다.
+    need((c.included < c.total) === (reasons.includes('budget') || reasons.includes('excluded')), `${at}.reasons do not explain the counts`);
     // "전체"라고 적으려면 빠진 객체도, 전체가 아닌 까닭도 없어야 한다.
     need(c.complete === (c.included === c.total && !reasons.length), `${at}.complete does not follow from the counts and reasons`);
   });
@@ -131,8 +133,8 @@ export function checkManifest(value, { now = Date.now() } = {}) {
   const seen = new Set();
   let said = 0;
   list(m.properties, 'properties', MANIFEST_LIMITS.properties).forEach((p, i) => {
-    if (isObject(p) && typeof p.property === 'string' && !need(isIri(p.property), `properties[${i}].property is not an IRI this format allows`)) return;
-    if (!need(isObject(p) && isIri(p.property) && isCount(p.triples) && isCount(p.dropped), `properties[${i}] is not {property, triples, dropped}`)) return;
+    if (isObject(p) && typeof p.property === 'string' && !need(isSnapshotIri(p.property), `properties[${i}].property is not an IRI this format allows`)) return;
+    if (!need(isObject(p) && isSnapshotIri(p.property) && isCount(p.triples) && isCount(p.dropped), `properties[${i}] is not {property, triples, dropped}`)) return;
     need(!seen.has(p.property), `properties[${i}] is listed twice`);
     need(!excluded.has(p.property), `properties[${i}] is also listed as left out`);
     seen.add(p.property);
