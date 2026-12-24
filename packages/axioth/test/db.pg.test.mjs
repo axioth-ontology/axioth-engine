@@ -416,8 +416,8 @@ test('no password reached the screen or the project folder; the saved one is in 
     assert.ok(!screen.includes(secret), `${label} 비밀번호가 출력에 나왔다`);
     assert.ok(!screen.includes(encodeURIComponent(secret)), `${label} 비밀번호가 출력에 나왔다`);
   }
-  // 프로젝트 폴더: 연결 파일은 그대로이고, 새로 생긴 것은 schema.sql뿐이며, 어디에도 비밀번호가 없다.
-  assert.equal(readFileSync(join(project, '.axioth', 'project.json'), 'utf8'), LINK);
+  // 프로젝트 폴더: 연결 파일에는 처음 저장한 연결의 이름만 더해졌고, 새로 생긴 것은 schema.sql뿐이며, 어디에도 비밀번호가 없다.
+  assert.deepEqual(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')), { ...JSON.parse(LINK), db: 'reader' });
   const files = readdirSync(project, { recursive: true }).filter((f) => statSync(join(project, f)).isFile()).sort();
   assert.deepEqual(files, [join('.axioth', 'project.json'), 'schema.sql']);
   for (const f of files) for (const secret of [admin.password, READER_PW]) assert.ok(!readFileSync(join(project, f), 'utf8').includes(secret), f);

@@ -9,6 +9,7 @@
     "./ddl": "./src/ddl.ts",
     "./draft": "./src/draft.ts",
     "./file-kinds": "./src/file-kinds.mjs",
+    "./content-hash": "./src/content-hash.mjs",
     "./db-schema": "./src/db-schema.mjs",
     "./sparql-read": "./src/sparql-read.mjs",
     "./inference": "./src/inference.mjs",

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { inferenceSettings } from '@axioth/core/inference';
 import { version } from '../cli.mjs';
-import { modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
+import { fileHashes, modelPartsOf, modelQuads, runInference } from '../inference.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, filesOf, listLoads, lock, newId, prune, readCurrent, readManifest, setCurrent, storeDir } from '../loads.mjs';
 import { findRoot, modelFiles, readSettings } from '../project.mjs';
 import { modelGraph, openStore } from '../store/graph-store.mjs';
@@ -72,7 +72,7 @@ export default async function infer(argv) {
       ...kept, format: FORMAT, id, createdAt: new Date().toISOString(),
       // 원본 사실은 이 적재본에서 왔다. 그래프 이름(graph)도 그쪽 것이다.
       dataFrom: from.dataFrom ?? fromId,
-      model: { hash: 'sha256:' + modelHash, graph: modelPart.triples ? model : null, files: files.map((f) => ({ path: f.path, sha256: sha256(f.text) })), triples: modelDistinct },
+      model: { hash: 'sha256:' + modelHash, graph: modelPart.triples ? model : null, files: await fileHashes(files), triples: modelDistinct },
       executor: 'axioth ' + (await version()), store: store.engine,
       triples: { emitted: triples.emitted, distinct, derived: inferred.inference.derived },
       inference: inferred.inference, warnings,
