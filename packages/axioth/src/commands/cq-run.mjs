@@ -3,7 +3,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { LOCAL_ENGINE, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries } from '@axioth/core/cq/run.mjs';
+import { LOCAL_ENGINE, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries, withoutValues } from '@axioth/core/cq/run.mjs';
 import { dirOf, findManifest, inputBasis, readManifest as readQuestions, withBasis } from '@axioth/core/cq/verdict.mjs';
 import { MODEL_KINDS, kindOf } from '@axioth/core/file-kinds';
 import { LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
@@ -25,6 +25,7 @@ export const HELP = `axioth cq run [옵션]
   --ns <IRI>             프로젝트의 이름공간. 답에서 이것을 떼고 기대한 값과 견준다. 기본: 온톨로지에서 가장 많이 선언된 이름공간
   --out <파일>           보고서를 쓸 곳. 기본: reports/cq-verification.local.json (질문 목록의 queries 폴더 옆)
   --no-save              보고서를 쓰지 않는다
+  --include-values       보고서에 질문마다 나온 답의 값을 넣는다. 기본은 넣지 않는다(아래)
   --json                 보고서를 표준 출력에 JSON으로 낸다
 
 질의는 적재본의 원본 사실, 모델 사실, 추론으로 얻은 사실을 한 그래프처럼 본다. 보고서에는 그 적재본의 추론 프로필과
@@ -32,8 +33,9 @@ export const HELP = `axioth cq run [옵션]
 SHACL 검증은 원본 사실에 계층(하위 클래스, 하위 속성)으로 얻은 사실만 더해서 본다. 정의역·치역으로 얻은 타입은 넣지 않는다.
 실패하거나 실행하지 못한 질문이 있으면 종료 코드 1로 끝난다.
 
-보고서에는 질문마다 나온 답이 들어 있다. 답은 자료(데이터베이스에서 읽은 행)의 값이다. 보고서는 프로젝트 폴더에 쓰이므로
-저장소에 커밋되거나 axioth push로 Workspace에 올라갈 수 있다. 그래서는 안 되는 자료면 --no-save나 --out으로 폴더 밖에 쓴다.`;
+보고서에는 기본으로 자료의 값을 넣지 않는다: 질문마다 통과·실패, 나온 답의 수, 기대한 답과 맞은 수·빠진 수·남은 수만 적는다.
+보고서는 프로젝트 폴더에 쓰여 저장소에 커밋되거나 axioth push로 Workspace 서버에 올라갈 수 있기 때문이다.
+--include-values를 주면 답의 값(데이터베이스에서 읽은 값)과 실행 오류의 글까지 넣는다. 그 파일이 커밋되거나 올라가면 그 값도 함께 나간다.`;
 
 const MARK = { pass: '통과', fail: '실패', error: '오류', todo: '보류', none: '없음' };
 const countsOf = (run) => { const n = { pass: 0, fail: 0, error: 0, todo: 0 }; for (const r of run.results) n[outcomeOf(r)]++; return n; };
@@ -42,7 +44,7 @@ const summary = (n) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, �
 export default async function cqRun(argv) {
   const { values } = parseArgs({ args: argv, options: {
     load: { type: 'string' }, manifest: { type: 'string' }, 'compare-inference': { type: 'boolean' }, ns: { type: 'string' },
-    out: { type: 'string' }, 'no-save': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    out: { type: 'string' }, 'no-save': { type: 'boolean' }, 'include-values': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const say = values.json ? console.error : console.log;
@@ -115,19 +117,23 @@ export default async function cqRun(argv) {
     files: (load.model?.files ?? []).map((f) => f.path), triples: load.triples.distinct + (load.model?.triples ?? 0), inferred: inference.derived,
     load: { id, asOf: load.asOf, ...(load.dataFrom ? { dataFrom: load.dataFrom } : {}), model: load.model?.hash ?? null, modelCurrent, ...(load.limitRows ? { sample: true } : {}) },
   };
-  const body = report(withInference, loaded, { engine: LOCAL_ENGINE, inference });
+  let body = report(withInference, loaded, { engine: LOCAL_ENGINE, inference });
+  body.values = 'included';
   body.shacl = shacl;
   // 판정의 기준(basis, inputs)에 적는 경로와 종류는 Workspace가 올라온 파일로 계산하는 것과 같게 한다:
   // 경로에는 axioth push가 붙이는 말을 붙이고, 종류는 올리기의 판단(kindOf) 그대로 적는다.
   const prefix = uploadPrefix(settings.link, folder);
   const named = files.map((f) => ({ ...f, path: prefix + f.path, kind: kindOf(f.path, f.text) }));
   body.inputs = inputBasis(named);
-  if (warnings.length) body.warnings = warnings;
+  // 검증기가 낸 오류 글은 엔진의 것이라 자료의 값이 섞일 수 있다: 값을 뺀 보고서에는 무슨 일인지만 적는다(화면에는 그대로 보인다).
+  if (warnings.length) body.warnings = values['include-values'] ? warnings : warnings.map((w) => w.replace(/^(SHACL 검증기를 돌리지 못했습니다): .*$/s, '$1.'));
   let depends = null;
   if (without) {
     depends = inferenceDependent(without, withInference);
     body.inferenceCompare = { without: { durationMs: without.ms, results: report(without, null).results }, dependsOnInference: depends };
   }
+  // 기본은 자료의 값을 뺀 보고서다. 답의 값과 실행 오류의 글은 달라고 했을 때만 넣는다.
+  if (!values['include-values']) body = withoutValues(body);
   const text = withBasis(JSON.stringify(body), named, { inference });
 
   const question = new Map(list.map((e) => [e.id, e.question ?? '']));
@@ -149,9 +155,10 @@ export default async function cqRun(argv) {
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, text);
     say(`→ ${out}`);
-    // 보고서에는 자료의 값이 들어 있다. 프로젝트 폴더 안에 썼으면 커밋되거나 올라갈 수 있다고 알린다.
-    if (!relative(folder, out).startsWith('..')) say('  이 보고서에는 질문의 답(자료에서 읽은 값)이 들어 있습니다. 프로젝트 폴더 안이라 커밋되거나 axioth push로 올라갈 수 있습니다.');
+    if (!values['include-values']) say('  자료의 값은 넣지 않았습니다(판정과 건수만). 답의 값까지 넣으려면 --include-values.');
   }
+  // 값을 넣은 보고서는 그 파일이 가는 곳으로 자료의 값도 함께 간다.
+  if (values['include-values']) console.error('주의: 이 보고서에는 질문의 답(데이터베이스에서 읽은 값)이 들어 있습니다. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다.');
   if (values.json) process.stdout.write(text);
   return n.fail || n.error ? 1 : 0;
 }

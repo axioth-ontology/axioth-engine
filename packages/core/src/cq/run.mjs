@@ -350,6 +350,32 @@ export function report(run, loaded, { engine = ENGINE, inference } = {}) {
 }
 
 /**
+ * 판정 보고서에서 자료의 값을 뺀다: 질문마다 나온 답(actual)과, 기대한 답과 견준 결과에 든 값(difference의 found·missing·extra)을 빼고 건수만 남긴다.
+ * 판정(ok, implemented, unverified), 셰이프와 검사 대상의 수, 판정의 기준과 그 밖의 메타데이터는 그대로다. 기대한 답(expected)은 질문 목록에 적힌 것이라 남긴다.
+ * 오류 글은 자료에서 오지 않는 것만 남긴다: 파일이나 셰이프가 없다는 글, 질의의 문법 오류(질의 파일의 자리를 가리킨다), SHACL을 돌리지 못했다는 글.
+ * 그 밖의 실행 중 오류 글은 엔진이 만든 것이라 싣지 않고 종류(errorKind)만 남긴다.
+ * 보고서에 `values: 'omitted'`를, 행마다 `count`(나온 답의 수)와 `differenceCount`를 적어 받는 쪽이 값이 빠진 보고서임을 알 수 있게 한다.
+ * `inferenceCompare`에 든 판정에도 같은 일을 한다.
+ * @param {object} body report()가 만든 보고서(다른 항목을 더한 것이어도 된다) @returns {object} 새 보고서
+ */
+export function withoutValues(body) {
+  const strip = ({ actual, difference, error, errorKind, ...row }) => ({
+    ...row,
+    count: Array.isArray(actual) ? actual.length : null,
+    ...(difference && !difference.boolean
+      ? { differenceCount: { mode: difference.mode, found: difference.found.length, missing: difference.missing.length, extra: difference.extra.length, judged: difference.judged } }
+      : {}),
+    ...(error ? { error: errorKind === 'syntax' || errorKind === 'missing' || error === 'SHACL unavailable' ? error : 'run error (message omitted)', ...(errorKind ? { errorKind } : {}) } : {}),
+  });
+  return {
+    ...body,
+    values: 'omitted',
+    results: body.results.map(strip),
+    ...(body.inferenceCompare ? { inferenceCompare: { ...body.inferenceCompare, without: { ...body.inferenceCompare.without, results: body.inferenceCompare.without.results.map(strip) } } } : {}),
+  };
+}
+
+/**
  * 추론 없이 돌린 결과와 추론해서 돌린 결과를 견줘, 추론에 기대는 질문을 고른다: 판정이 달라졌거나, 판정은 같아도 나온 답이나 셰이프가 검사한 대상의 수가 달라진 것.
  * @param {{ results: object[] }} without @param {{ results: object[] }} withInference runAll()의 결과 둘
  * @returns {{ id: string, without: string, with: string, verdictChanged: boolean }[]}

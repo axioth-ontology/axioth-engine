@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from 'oxigraph';
-import { bindQuery, coreShacl, judge, loadFiles, report, runAll, shapeQueries, termFor } from '@axioth/core/cq/run.mjs';
+import { bindQuery, coreShacl, judge, loadFiles, report, runAll, shapeQueries, termFor, withoutValues } from '@axioth/core/cq/run.mjs';
 
 const KM = 'https://example.org/music/';
 const P = '@prefix km: <https://example.org/music/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n';
@@ -99,4 +99,31 @@ test('C9 surplus, explicit empty set, no expectation and no targets are distinct
  assert.equal(first[3].ok,false);
  s.update('DELETE DATA { <urn:order> <urn:customer> "C9" }');
  assert.equal(run().results[0].ok,true);
+});
+
+test('a report without values keeps verdicts and counts and drops every answer, compared value and engine message', () => {
+  const body = {
+    checkedAt: 'now', engine: 'axioth-local', basis: { 'q.rq': 'h' },
+    results: [
+      { id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-1', 'x'], difference: { mode: 'values', found: ['x'], missing: [], extra: ['SECRET-1'], judged: true } },
+      { id: 'B', ok: true, implemented: true, expected: true, actual: true, difference: { boolean: true, expected: true, actual: true } },
+      { id: 'C', ok: false, implemented: true, expected: null, actual: null, error: 'Cannot compare "SECRET-2" with 5', errorKind: 'run' },
+      { id: 'D', ok: false, implemented: true, expected: null, actual: null, error: 'error at 2:3: expected one of "{"', errorKind: 'syntax' },
+      { id: 'E', ok: false, implemented: true, expected: null, actual: null, error: 'SHACL unavailable', errorKind: 'run', shape: 'S', targets: 3 },
+    ],
+    inferenceCompare: { without: { results: [{ id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-3'] }] }, dependsOnInference: [{ id: 'A' }] },
+  };
+  const out = withoutValues(body);
+  assert.ok(!JSON.stringify(out).includes('SECRET'));
+  assert.deepEqual([out.values, out.basis, out.engine, out.inferenceCompare.dependsOnInference], ['omitted', { 'q.rq': 'h' }, 'axioth-local', [{ id: 'A' }]]);
+  assert.deepEqual(out.results, [
+    { id: 'A', ok: false, implemented: true, expected: ['x'], count: 2, differenceCount: { mode: 'values', found: 1, missing: 0, extra: 1, judged: true } },
+    { id: 'B', ok: true, implemented: true, expected: true, count: null },
+    { id: 'C', ok: false, implemented: true, expected: null, count: null, error: 'run error (message omitted)', errorKind: 'run' },
+    { id: 'D', ok: false, implemented: true, expected: null, count: null, error: 'error at 2:3: expected one of "{"', errorKind: 'syntax' },
+    { id: 'E', ok: false, implemented: true, expected: null, shape: 'S', targets: 3, count: null, error: 'SHACL unavailable', errorKind: 'run' },
+  ]);
+  assert.deepEqual(out.inferenceCompare.without.results, [{ id: 'A', ok: false, implemented: true, expected: ['x'], count: 1 }]);
+  // 원래 보고서는 그대로다.
+  assert.deepEqual(body.results[0].actual, ['SECRET-1', 'x']);
 });

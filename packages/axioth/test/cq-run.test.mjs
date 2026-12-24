@@ -90,10 +90,11 @@ const byId = (rows) => Object.fromEntries(rows.map((r) => [r.id, r]));
 
 test('without inference the local verdicts are the browser verdicts, row for row', async (t) => {
   const box = await project(t, { profile: 'none' });
-  const r = cq(box, '--json', '--no-save');
+  const r = cq(box, '--json', '--no-save', '--include-values');
   assert.equal(r.status, 1, r.stderr);
   const body = jsonOf(r);
   assert.deepEqual(body.results, await browserPath({ inference: false }));
+  assert.equal(body.values, 'included');
   assert.equal(body.engine, 'axioth-local');
   assert.deepEqual(body.inference, { profile: 'none', ruleSetHash: null, rules: body.inference.rules, derived: 0 });
   assert.deepEqual(body.shacl, { scope: 'asserted', derived: 0 });
@@ -106,7 +107,7 @@ test('without inference the local verdicts are the browser verdicts, row for row
 
 test('with inference they match too, except where SHACL would be fooled by a range-derived type', async (t) => {
   const box = await project(t);
-  const body = jsonOf(cq(box, '--json', '--no-save'));
+  const body = jsonOf(cq(box, '--json', '--no-save', '--include-values'));
   const local = byId(body.results), browser = byId(await browserPath({ inference: true }));
   for (const id of Object.keys(browser)) if (!['CQ-05', 'CQ-06'].includes(id)) assert.deepEqual(local[id], browser[id], id);
   assert.deepEqual(local['CQ-01'].actual, ['a1', 'a2', 'p3']);
@@ -175,7 +176,7 @@ test('the report is written in the Workspace format, and its basis changes with 
 
 test('--compare-inference gives both verdicts and names the questions that lean on inference', async (t) => {
   const box = await project(t);
-  const r = cq(box, '--compare-inference', '--json', '--no-save');
+  const r = cq(box, '--compare-inference', '--json', '--no-save', '--include-values');
   const body = jsonOf(r);
   const without = byId(body.inferenceCompare.without.results);
   // 추론 없이 낸 판정은 추론 없이 만든 적재본의 판정과 같다.
@@ -206,7 +207,8 @@ test('what the run stood on is said: sample loads, a model edited after the load
   assert.match(ok.stdout, /질문 3개: 통과 2, 실패 0, 오류 0, 보류 1\. 적재본 L-/);
   assert.match(ok.stdout, /주의: 표본 적재본에 실행한 판정입니다/);
   // 보고서에는 자료의 값이 들어 있다: 프로젝트 폴더 안에 쓰면 그렇다고 알린다.
-  assert.match(ok.stdout, /reports\/cq-verification\.local\.json\n  이 보고서에는 질문의 답\(자료에서 읽은 값\)이 들어 있습니다/);
+  assert.match(ok.stdout, /reports\/cq-verification\.local\.json\n  자료의 값은 넣지 않았습니다\(판정과 건수만\)\. 답의 값까지 넣으려면 --include-values\./);
+  assert.doesNotMatch(ok.stderr, /데이터베이스에서 읽은 값/);
   assert.equal(JSON.parse(readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8')).loaded.load.sample, true);
 
   // 모델을 고치면 적재본의 모델과 달라진다: 판정은 내되 알린다.
@@ -216,7 +218,6 @@ test('what the run stood on is said: sample loads, a model edited after the load
   const out = join(box.dir, 'elsewhere', 'report.json');
   const edited = cq(box, '--out', out);
   assert.match(edited.stdout, /주의: 모델 파일이 이 적재본을 만든 뒤에 바뀌었습니다/);
-  assert.doesNotMatch(edited.stdout, /이 보고서에는 질문의 답/);
   const body = JSON.parse(readFileSync(out, 'utf8'));
   assert.equal(body.loaded.load.modelCurrent, false);
   assert.ok(Object.keys(body.basis).includes('lib/queries/manifest.json'));
@@ -230,6 +231,64 @@ test('what the run stood on is said: sample loads, a model edited after the load
   assert.equal(pushed.status, 0, pushed.stderr + pushed.stdout);
   assert.match(pushed.stdout, /^\+ lib\/reports\/cq-verification\.local\.json$/m);
   assert.match(pushed.stdout, /^\+ lib\/queries\/manifest\.json$/m);
+});
+
+test('by default the report holds no value read from the data: verdicts and counts only, and it says so; values come only when asked for, with a warning', async (t) => {
+  // 기대한 답에 없는 값만 나오는 질문들: 보고서의 어디에든 자료의 값이 있으면 이 글자들로 드러난다.
+  const manifest = [
+    { id: 'T-1', question: '제목', file: 'titles.rq', expected: { var: 't', values: ['없는 제목'] } },
+    { id: 'T-2', question: '제목이 하나라도', file: 'titles.rq', expected: { var: 't', contains: ['없는 제목'] } },
+    { id: 'T-3', question: '기대한 답 없이', file: 'titles.rq' },
+    { id: 'T-4', question: '쓴 것은 책이어야 한다', shape: 'S-01', expected: { var: 'focus', values: [] } },
+    { id: 'T-5', question: '책에는 제목이', shape: 'S-02', expected: { var: 'focus', values: ['없는 책'] } },
+    { id: 'T-6', question: '밤은 누가 썼나', file: 'by.rq', expected: { boolean: false } },
+    { id: 'T-7', question: '틀린 질의', file: 'broken.rq', expected: { var: 'x', values: [] } },
+    { id: 'T-8', question: '없는 질의', file: 'missing.rq', expected: { var: 'x', values: [] } },
+    { id: 'T-9', question: 'a1이 쓴 것', file: 'works.rq', defaults: { who: 'a1' }, expected: { var: 'b', values: ['없는 책'] } },
+  ];
+  const box = await project(t, { manifest });
+  const SECRETS = ['밤', '낮', 'n1', 'b1', 'b2', 'a2', 'x9', 'p3'];
+  const leaks = (text) => SECRETS.filter((v) => text.includes(`"${v}"`) || text.includes(`${E}${v}`));
+  const file = join(box.project, 'reports', 'cq-verification.local.json');
+
+  const r = cq(box, '--compare-inference');
+  assert.equal(r.status, 1);
+  const text = readFileSync(file, 'utf8'), body = JSON.parse(text);
+  // 값이 빠졌다는 표시가 있고, 어느 행에도 답과 견준 값이 없다. 추론 없이 낸 판정도 그렇다.
+  assert.equal(body.values, 'omitted');
+  assert.deepEqual(leaks(text), []);
+  for (const row of [...body.results, ...body.inferenceCompare.without.results]) assert.ok(!('actual' in row) && !('difference' in row) && !('sample' in row) && !('query' in row), JSON.stringify(row));
+  // 남는 것: 판정, 건수, 기대한 답(질문 목록에 적힌 것), 견준 결과의 수.
+  const rows = byId(body.results);
+  assert.deepEqual(rows['T-1'], { id: 'T-1', ok: false, implemented: true, expected: ['없는 제목'], count: 2, differenceCount: { mode: 'values', found: 0, missing: 1, extra: 2, judged: true } });
+  assert.deepEqual(rows['T-2'].differenceCount, { mode: 'contains', found: 0, missing: 1, extra: 0, judged: true });
+  assert.deepEqual([rows['T-3'].unverified, rows['T-3'].count, rows['T-3'].expected], [true, 2, null]);
+  assert.deepEqual([rows['T-4'].ok, rows['T-4'].count, rows['T-4'].targets, rows['T-4'].shape], [false, 1, 2, 'S-01']);
+  assert.deepEqual([rows['T-6'].ok, rows['T-6'].expected, rows['T-6'].count, 'differenceCount' in rows['T-6']], [false, false, null, false]);
+  assert.deepEqual([rows['T-7'].errorKind, /^error at 1:\d+/.test(rows['T-7'].error)], ['syntax', true]);
+  assert.deepEqual([rows['T-8'].errorKind, rows['T-8'].error], ['missing', 'missing queries/missing.rq']);
+  assert.deepEqual(rows['T-9'].differenceCount, { mode: 'values', found: 0, missing: 1, extra: 2, judged: true });
+  // 화면에도, 표준 출력의 JSON에도 값이 없다. 값이 빠진 보고서로도 추론에 기대는 질문은 가려진다.
+  assert.deepEqual([leaks(r.stdout), leaks(r.stderr)], [[], []]);
+  assert.deepEqual(leaks(cq(box, '--json', '--no-save').stdout), []);
+  assert.ok(body.inferenceCompare.dependsOnInference.some((d) => d.id === 'T-6' && d.verdictChanged));
+  // 판정의 기준과 낡음 판단은 그대로 선다.
+  const now = Object.entries(body.basis).filter(([path]) => path !== INFERENCE_KEY).map(([path, hash]) => ({ path, kind: path.endsWith('.ttl') ? 'shapes' : path.endsWith('.json') ? 'manifest' : 'query', sha256: hash }));
+  assert.deepEqual(changedSince(readVerification(text), now, { inference: box.load.manifest.inference }), []);
+  assert.deepEqual(changedSince(readVerification(text), now, { inference: { profile: 'none' } }), [INFERENCE_KEY]);
+  assert.ok(body.inputs.length > 5 && body.inference.ruleSetHash);
+  assert.equal(isModelFile('reports/cq-verification.local.json', text), true);
+
+  // 달라고 하면 값이 들어가고, 그 파일이 가는 곳으로 값도 간다고 알린다.
+  const asked = cq(box, '--include-values');
+  const full = readFileSync(file, 'utf8');
+  assert.equal(JSON.parse(full).values, 'included');
+  assert.deepEqual(byId(JSON.parse(full).results)['T-1'].actual, ['낮', '밤']);
+  assert.ok(leaks(full).length > 3);
+  assert.match(asked.stderr, /주의: 이 보고서에는 질문의 답\(데이터베이스에서 읽은 값\)이 들어 있습니다\. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다\./);
+  assert.doesNotMatch(asked.stdout, /자료의 값은 넣지 않았습니다/);
+  // 값을 넣은 보고서와 뺀 보고서의 판정은 같다.
+  assert.deepEqual(JSON.parse(full).results.map((x) => [x.id, x.ok, x.unverified ?? false, x.errorKind ?? null]), body.results.map((x) => [x.id, x.ok, x.unverified ?? false, x.errorKind ?? null]));
 });
 
 test('mistakes are named: no question list, no load, an unknown load', async (t) => {

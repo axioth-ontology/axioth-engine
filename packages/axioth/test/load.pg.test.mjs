@@ -329,7 +329,7 @@ test('cq run judges the questions on a load read from PostgreSQL and names the o
     const loaded = await axioth(['load']);
     assert.equal(loaded.status, 0, loaded.stderr);
     // 자료의 IRI는 기준 IRI 아래에 있다: 그것을 떼고 기대한 값과 견준다.
-    const r = await axioth(['cq', 'run', '--compare-inference', '--ns', 'https://example.org/data/', '--out', out]);
+    const r = await axioth(['cq', 'run', '--compare-inference', '--include-values', '--ns', 'https://example.org/data/', '--out', out]);
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.match(r.stdout, /질문 3개: 통과 3, 실패 0, 오류 0, 보류 0\. 적재본 L-\S+, 기준 시각 \S+, 추론 rdfs-plus\(얻은 사실 6개\)/);
     assert.match(r.stdout, /추론 없이: 통과 1, 실패 2, 오류 0, 보류 0\n추론에 기대는 질문 2개: CQ-01\(실패 → 통과\), CQ-02\(실패 → 통과\)/);
@@ -339,7 +339,7 @@ test('cq run judges the questions on a load read from PostgreSQL and names the o
     assert.equal(body.basis['urn:axioth:inference'], m.inference.ruleSetHash);
     // 추론 없이 만든 적재본의 판정은 추론 없는 쪽과 같고, basis가 다르다.
     assert.equal((await axioth(['load', '--inference', 'none'])).status, 0);
-    const plain = await axioth(['cq', 'run', '--ns', 'https://example.org/data/', '--json', '--no-save']);
+    const plain = await axioth(['cq', 'run', '--include-values', '--ns', 'https://example.org/data/', '--json', '--no-save']);
     assert.equal(plain.status, 1);
     const off = JSON.parse(plain.stdout);
     assert.deepEqual(off.results, body.inferenceCompare.without.results);

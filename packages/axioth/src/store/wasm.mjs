@@ -164,9 +164,8 @@ function rawStore({ chunk } = {}) {
      */
     view(id, { graphs } = {}) {
       const store = get(id);
-      // 볼 그래프를 저장소 쪽에서 못박는다: 기본 그래프도, GRAPH로 이름을 불러 읽을 수 있는 것도 그 그래프들뿐이다. 엔진은 이 옵션을 질의의 FROM보다 앞세운다.
-      const nodes = graphs?.map((g) => oxigraph.namedNode(g));
-      const options = nodes ? { default_graph: nodes, named_graphs: nodes } : { use_default_graph_as_union: true };
+      // 볼 그래프는 query와 같은 방식으로 저장소가 못박는다(dataset).
+      const options = dataset(store, graphs);
       const safely = (f) => { try { return f(); } catch (e) { throw outOfMemory(e); } };
       return {
         query: (sparql) => safely(() => store.query(sparql, options)),

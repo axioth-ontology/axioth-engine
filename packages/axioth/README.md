@@ -346,6 +346,7 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 axioth cq run                        # 지금 쓰는 적재본에 실행하고 reports/cq-verification.local.json을 쓴다
 axioth cq run --compare-inference    # 추론 없이도 한 번 더 실행해, 추론에 기대는 질문을 가려낸다
 axioth cq run --json --no-save       # 보고서를 쓰지 않고 표준 출력으로 낸다
+axioth cq run --include-values       # 보고서에 답의 값까지 넣는다(기본은 넣지 않는다)
 ```
 
 프로젝트 폴더의 `queries/manifest.json`이 질문을 나열한다. 질문마다 질의 파일(`file`)을 기본 입력값(`defaults`)으로 실행해 기대한 답(`expected`)과 견주거나, SHACL 셰이프의 코드(`shape`)로 검사한다. Workspace의 실행 탭이 브라우저에서 하던 일이고, **같은 코드**(`@axioth/core/cq/run.mjs`)가 한다. 다른 것은 자료다: 브라우저는 프로젝트의 데이터 파일을 읽고, 여기서는 `axioth load`가 데이터베이스에서 만든 적재본을 읽는다.
@@ -373,10 +374,24 @@ Workspace가 읽는 판정 보고서와 같은 꼴(`checkedAt`, `results` …)�
 | `basis` | 판정이 기대는 파일(질문 목록, 질의, 셰이프)의 경로 → sha256, 그리고 `urn:axioth:inference` → 규칙 집합의 해시(추론하지 않았으면 `none`) |
 | `inputs` | 프로젝트 파일 전체의 [경로, 종류, sha256] |
 | `inferenceCompare` | `--compare-inference`를 줬을 때: 추론 없이 낸 판정과, 추론에 기대는 질문의 목록 |
+| `values` | `omitted`(기본) 또는 `included`. 자료의 값이 들어 있는 보고서인지 |
 
 **추론 설정이 다르면 다른 판정이다.** 같은 파일로도 추론 규칙이 다르면 답이 달라지므로, 규칙 집합의 해시를 `basis`에 넣는다. `@axioth/core/cq/verdict.mjs`의 `changedSince(보고서, 파일들, { inference })`가 지금의 추론 설정과 다른 보고서를 이전 판정으로 가려낸다. 프로필의 이름이 아니라 실제로 만들어진 규칙으로 견주므로, 스위치나 제외할 용어나 모델의 공리가 바뀌어도 달라진다.
 
-**보고서에는 자료의 값이 들어 있다.** 질문마다 나온 답(`actual`)은 데이터베이스에서 읽은 값이다. 적재본은 프로젝트 폴더 밖에 두지만(위 "어디에 두나") 보고서는 프로젝트 폴더에 쓴다: 커밋되거나 `axioth push`로 올라갈 수 있다. 그래서는 안 되는 자료면 `--no-save`를 주거나 `--out`으로 폴더 밖에 쓴다.
+**보고서에는 기본으로 자료의 값을 넣지 않는다.** 질문마다 나온 답은 데이터베이스에서 읽은 값이고, 보고서는 프로젝트 폴더에 쓰여 커밋되거나 `axioth push`로 Workspace 서버에 올라갈 수 있다. 그래서 기본 보고서(`values: "omitted"`)의 행에는 다음만 있다.
+
+| 행의 항목 | 내용 |
+| --- | --- |
+| `ok`, `implemented`, `unverified` | 판정 |
+| `expected` | 기대한 답. 질문 목록에 적힌 것이다(자료에서 오지 않는다) |
+| `count` | 나온 답의 수(ASK는 `null`) |
+| `differenceCount` | 기대한 답과 견준 수: `{ mode, found, missing, extra, judged }` |
+| `shape`, `targets` | 셰이프의 코드와 검사한 대상의 수 |
+| `error`, `errorKind` | 오류. 글은 자료에서 오지 않는 것만 남긴다: 파일이나 셰이프가 없음, 질의의 문법 오류, SHACL을 돌리지 못함. 그 밖의 실행 오류는 종류만 남는다 |
+
+답(`actual`)과 견준 값(`difference`의 `found`, `missing`, `extra`)은 없다. `inferenceCompare`의 판정도 같다. 판정의 기준(`basis`, `inputs`), 추론에 기대는 질문, 올리기는 값이 없어도 그대로 된다.
+
+`--include-values`를 주면 Workspace의 실행 탭이 쓰는 것과 같은 행(`actual`, `difference`, 오류 글 전체)을 쓴다(`values: "included"`). 그 파일을 커밋하거나 `axioth push`로 올리면 **데이터베이스의 값이 함께 나간다.** 명령이 쓸 때마다 그렇게 알린다. 폴더 밖에 쓰려면 `--out`, 쓰지 않으려면 `--no-save`.
 
 ### 추론에 기대는 질문
 
