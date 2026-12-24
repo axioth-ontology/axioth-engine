@@ -8,12 +8,12 @@ export const PROBE_MS = 4000;
 /**
  * 감지용 명령을 한 번 실행한다. 프로그램이 없거나 시간이 넘으면 null.
  * @param {string} file @param {string[] | ((dir: string) => string[])} args 고정한 인자
- * @param {{ env?: Record<string, string>, signal?: AbortSignal }} [options] signal: 물음을 거두면(서버를 닫는다) 꺼진다
+ * @param {{ env?: Record<string, string>, signal?: AbortSignal, maxOutput?: number }} [options] maxOutput: 받을 출력의 크기. signal: 물음을 거두면(서버를 닫는다) 꺼진다
  * @returns {Promise<{ code: number | null, stdout: string, stderr: string } | null>}
  */
-export async function probe(file, args, { env = {}, signal } = {}) {
+export async function probe(file, args, { env = {}, signal, maxOutput = 64 * 1024 } = {}) {
   const limit = AbortSignal.timeout(PROBE_MS);
-  try { return await runCommand({ file, args, env, signal: signal ? AbortSignal.any([signal, limit]) : limit, maxOutput: 64 * 1024 }); } catch { return null; }
+  try { return await runCommand({ file, args, env, signal: signal ? AbortSignal.any([signal, limit]) : limit, maxOutput }); } catch { return null; }
 }
 
 /** 이 터미널의 환경 변수 가운데 이름을 적은 것만 고른다(그 도구가 제 로그인을 찾는 데 쓰는 것). */

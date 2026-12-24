@@ -5,17 +5,19 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
-import { createHmac, pbkdf2Sync } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
+import { contentHash } from '@axioth/core/content-hash';
 import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_LIMITS, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
 import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
+import { describe } from '../src/serve/graph-host.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
-import { makeLoad, sandbox } from './helpers/loads.mjs';
+import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
@@ -686,4 +688,37 @@ test('the command refuses to open on other addresses, shows the code only at the
   assert.match(moved.out, new RegExp(`경고: 기본 포트 ${DEFAULT_PORT}을 다른 프로그램이 쓰고 있어 ${movedPort}로 옮겼습니다\\.\\n.*무엇인지 확인하세요\\.\\n.*http://127\\.0\\.0\\.1:${movedPort} 를 직접 적어야 합니다`));
   moved.child.kill('SIGINT');
   assert.equal(await new Promise((r) => moved.child.on('exit', r)), 0);
+});
+
+test('every graph answer names the model and mapping files the load was made from, so a page can compare them with the project', async (t) => {
+  const { project } = sandbox(t);
+  const onto = (date) => `<http://e/o> a owl:Ontology ;\n  dcterms:created "${date}"^^xsd:date .\n`;
+  const model = { path: 'ontology/shop.ttl', kind: 'ontology', text: PREFIXES + '@prefix dcterms: <http://purl.org/dc/terms/> .\n' + onto('2026-12-21') + MODEL };
+  const mapping = { path: 'mappings/shop.r2rml.ttl', text: '# mapping' };
+  await makeLoad(project, { model: [model], mappings: [mapping], data: DATA });
+  const s = await server(t, project);
+  const { token } = await pair(s, APP);
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const want = {
+    mappings: [{ path: mapping.path, sha256: sha(mapping.text), contentHash: await contentHash(mapping.text) }],
+    model: [{ path: model.path, sha256: sha(model.text), contentHash: await contentHash(model.text) }],
+  };
+  const get = async (path) => (await call(s.port, 'GET', path, { origin: APP, token })).json;
+  assert.deepEqual((await get('/v1/status')).load.files, want);
+  assert.deepEqual((await get('/v1/loads')).loads[0].files, want);
+  assert.deepEqual((await call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: 'ASK {}' } })).json.load.files, want);
+  // 다른 날 다시 만든 모델: 바이트는 다르고 내용은 같다. 클래스를 하나 더하면 내용도 다르다.
+  const again = model.text.replace('2026-12-21', '2026-12-25');
+  assert.deepEqual([sha(again) === want.model[0].sha256, await contentHash(again) === want.model[0].contentHash, await contentHash(again + ':New a owl:Class .') === want.model[0].contentHash], [false, true, false]);
+  // 토큰이 없거나 graph:read가 없으면 보이지 않는다.
+  assert.equal((await call(s.port, 'GET', '/v1/status', { origin: APP })).json.load, undefined);
+  assert.equal((await call(s.port, 'GET', '/v1/loads', { origin: APP })).status, 401);
+});
+
+test('what an old load did not record is null, not empty, and a path never shows where the project is on this computer', () => {
+  const base = { id: 'L-1', triples: {}, warnings: [] };
+  assert.deepEqual(describe(base).files, { mappings: null, model: null });
+  assert.deepEqual(describe({ ...base, mappings: [{ path: 'm.ttl', sha256: 'aa' }], model: { files: [] } }).files, { mappings: [{ path: 'm.ttl', sha256: 'aa', contentHash: null }], model: [] });
+  const paths = ['/home/kim/shop/m.ttl', 'C:\\Users\\kim\\m.ttl', 'C:m.ttl', '\\\\PC-KIM\\share\\m.ttl', '../kim/m.ttl', 'mappings/../../kim/m.ttl', 'mappings/m.ttl', 'a..b/m.ttl'];
+  assert.deepEqual(describe({ ...base, mappings: paths.map((path) => ({ path, sha256: 'aa' })) }).files.mappings.map((f) => f.path), ['m.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'mappings/m.ttl', 'a..b/m.ttl']);
 });

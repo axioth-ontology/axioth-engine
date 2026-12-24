@@ -6,6 +6,7 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
+    "./content-hash": "./src/content-hash.mjs",
     "./ddl": "./src/ddl.ts",
     "./draft": "./src/draft.ts",
     "./file-kinds": "./src/file-kinds.mjs",

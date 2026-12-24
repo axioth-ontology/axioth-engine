@@ -62,7 +62,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
   // 환경 변수에 주소가 있어도 열지 않는다: 페이지가 읽는 DB는 사용자가 이 프로젝트의 것이라고 적은 것이어야 하고, status가 말하는 것과 같아야 한다.
   let dbSessions = 0;
   async function withDb(work) {
-    if (!db) throw { status: 409, error: 'no_db', detail: 'axioth db add로 연결을 저장하고 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
+    if (!db) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
     // 페이지가 사용자의 DB 연결 자리를 다 쓰지 못하게, 한 번에 여는 세션의 수를 묶는다.
     if (dbSessions >= DB_SESSIONS) throw { status: 429, error: 'db_busy', detail: `DB 요청은 한 번에 ${DB_SESSIONS}개까지 받습니다. 앞의 요청이 끝난 뒤 다시 청하세요.` };
     dbSessions++;

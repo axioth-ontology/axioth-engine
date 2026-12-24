@@ -56,6 +56,24 @@ export async function writeSettings(root, changes) {
 }
 
 /**
+ * 기본 DB가 비어 있으면 연결의 이름을 적는다. 이미 있으면 그대로 둔다.
+ * @param {string} name 저장한 연결의 이름(접속 정보는 여기에 쓰지 않는다)
+ * @param {{ create?: boolean, from?: string }} [options] create: 프로젝트 폴더가 아니면 지금 폴더를 프로젝트 폴더로 만든다
+ * @returns {Promise<{ state: 'written' | 'same' | 'kept' | 'no-project', file: string, db?: unknown }>} db: 이미 적혀 있던 것(kept)
+ */
+export async function defaultDb(name, { create = false, from } = {}) {
+  const root = await findRoot(from);
+  const file = settingsFile(root);
+  if (!create && !(await stat(dirname(file)).then((s) => s.isDirectory(), () => false))) return { state: 'no-project', file };
+  const all = (await readJson(file)) ?? {};
+  if (typeof all !== 'object' || Array.isArray(all)) throw new Error(`${file}의 내용이 설정({ … })이 아닙니다.`);
+  if (all.db === name) return { state: 'same', file };
+  if (all.db !== undefined && all.db !== null && all.db !== '') return { state: 'kept', file, db: all.db };
+  await writeSettings(root, { db: name });
+  return { state: 'written', file };
+}
+
+/**
  * 폴더에서 프로젝트 파일을 찾는다. 판단은 Workspace의 올리기와 같다(@axioth/core/file-kinds).
  * @param {string} dir @param {string[]} kinds 남길 종류
  * @returns {Promise<{ path: string, kind: string, text: string }[]>} path는 폴더 기준, 경로순

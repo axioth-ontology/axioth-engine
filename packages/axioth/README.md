@@ -64,6 +64,8 @@ axioth db sample book -n 20 --mask email
 ### 접속 정보
 
 - 연결은 이 컴퓨터의 설정 폴더에 `connections.json`(권한 0600)으로 저장한다. 위치는 로그인 토큰과 같다. Workspace와 프로젝트 파일에는 들어가지 않는다.
+- **프로젝트의 기본 DB**: 프로젝트 폴더(`.axioth`가 있는 폴더와 그 아래)에서 `db add`를 돌리면, 프로젝트 설정(`.axioth/project.json`)에 `db`가 없을 때 이 연결의 이름을 적는다. 이미 있으면 바꾸지 않고 알린다. 다른 설정은 그대로 두고, 주소와 비밀번호는 적지 않는다. 떠 있는 `axioth serve`는 다시 띄워야 새 설정을 읽는다.
+- 프로젝트 폴더가 아니면 연결만 저장하고, 폴더에는 아무것도 만들지 않고, 그렇다고 알린다. 새 폴더에서 시작할 때는 `axioth db add main --project`가 지금 폴더를 프로젝트 폴더로 만들고 이름까지 적는다. 셸 구문이 없어 Windows에서도 같은 명령이다. 저절로 만들지 않는 까닭: 홈 폴더 같은 곳에 `.axioth`가 생기면 그 아래의 모든 폴더가 한 프로젝트로 읽힌다.
 - 비밀번호를 저장하지 않으려면 `--no-save-password`로 더하고 쓸 때 `PGPASSWORD`를 준다. `db add`가 `PGPASSWORD`에서 읽은 비밀번호는 저장하지 않는다. 드라이버(`pg`)는 `~/.pgpass`도 읽는다.
 - 저장 없이 쓰려면 `AXIOTH_PG_URL=postgres://사용자:비밀번호@호스트:포트/DB`를 준다(CI용). `--db <이름>`을 주지 않았을 때 이 값이 저장한 연결보다 먼저다.
 - 비밀번호를 명령줄 옵션으로 받지 않는다. 터미널에서 묻거나(`--password-stdin`이면 표준 입력에서) 환경 변수로 받는다. 화면과 오류 글에는 비밀번호를 내지 않는다.
@@ -164,7 +166,7 @@ axioth infer                                                    # 모델만 바�
 - **ID와 그래프**: ID는 시간순으로 정렬된다(`L-20261223-115824123-7f3a`, UTC). 원본 사실은 모두 그래프 `urn:axioth:load:<id>:data`에, 온톨로지 파일의 사실은 `urn:axioth:model:<모델 해시>`에, 추론으로 얻은 사실은 `urn:axioth:load:<id>:derived`에 넣는다. 질의는 셋을 한 그래프처럼 본다.
 - **매핑의 그래프 맵은 쓰지 않는다.** 매핑이 `rr:graph`나 `rr:graphMap`을 써도 모든 사실을 그 적재본의 그래프 하나에 넣고, 그랬다고 화면과 manifest에 알린다(그래프 맵이 NULL인 행의 사실도 들어간다). 매핑의 그래프를 그대로 보려면 `axioth r2rml`을 쓴다.
 - **빈 노드**의 이름에는 적재본 ID가 붙어, 다른 적재본의 빈 노드와 이름이 겹치지 않는다.
-- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일마다 SHA-256, 모델 해시와 모델 파일, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고, 추론(`inference`: 프로필, 켠 규칙, 규칙 집합 해시, 규칙마다 만든 수, 회차, 걸린 시간, 상한에 걸렸는지). 주소와 비밀번호는 들어가지 않는다.
+- **manifest**(`manifest.json`): ID, 기준 시각(`asOf`: 데이터베이스를 읽은 트랜잭션의 시작), 만든 시각, 원천의 지문(호스트·포트·DB 이름의 해시)과 연결 이름, 매핑 파일과 모델 파일마다 SHA-256과 내용 해시(아래 "무엇으로 만든 적재본인가"), 모델 해시, 실행기 버전, 저장소 종류, TriplesMap마다 읽은 행 수와 낸 쿼드 수, 총 수, 자료 파일의 크기와 SHA-256, 경고, 추론(`inference`: 프로필, 켠 규칙, 규칙 집합 해시, 규칙마다 만든 수, 회차, 걸린 시간, 상한에 걸렸는지). 주소와 비밀번호는 들어가지 않는다.
 - **수 대조**: 실행기가 낸 줄 수(`triples.emitted`. 같은 사실이 여러 번 나올 수 있다)와 저장소에 들어간 서로 다른 사실의 수(`triples.distinct`)를 둘 다 적는다. `distinct`가 0이거나 `emitted`보다 크면 그 적재본은 버린다.
 
 ### 바꾸기, 실패, 되돌리기
@@ -400,12 +402,48 @@ const answer = await session.fetch('/v1/query', { method: 'POST', headers: { 'co
 - **DB 요청**: 한 번에 2개까지 연다. 넘치면 429(`db_busy`). 표본 응답은 2MB까지이고, 넘치면 들어가는 행까지만 싣고 `truncated: true`로 알린다.
 - **시간 제한**: 질의 하나에 10초(`--query-timeout`). 내장 저장소의 질의는 중간에 끊을 수 없어서, 넘기면 그래프를 든 워커 스레드를 끝내고 새로 띄운다(504). 그 뒤에 줄 서 있던 질의는 503을 받고 다시 청하면 된다. 새 워커는 적재본을 다시 읽는다.
 - **`scope`**: `all`(기본)은 추론으로 얻은 사실까지, `asserted`는 원본과 모델만.
-- **어느 적재본이 답했나**: 그래프의 답에는 `load`가 붙는다: `{ id, asOf, partial, sample, inference, warnings, … }`. `partial`은 추론이 상한에 걸려 일부만 된 적재본, `sample`은 표본 적재본이다. 둘 다 답이 전체와 다를 수 있으므로 페이지가 그렇게 보여 줘야 한다.
+- **어느 적재본이 답했나**: 그래프의 답에는 `load`가 붙는다: `{ id, asOf, files, partial, sample, inference, warnings, … }`. `partial`은 추론이 상한에 걸려 일부만 된 적재본, `sample`은 표본 적재본이다. 둘 다 답이 전체와 다를 수 있으므로 페이지가 그렇게 보여 줘야 한다.
 - **적재본을 한 번만 넣는다**: 지금 쓰는 적재본을 워커에 넣어 두고, 포인터가 바뀌면(`axioth load`, `loads use`, `rollback`) 새 워커에 새 적재본을 다 넣은 뒤 갈아탄다. 그동안의 질의는 옛 적재본이 답한다. 잠깐 두 벌이 메모리에 있다.
 - **요청**: 본문은 JSON(`content-type: application/json`), 256KB까지.
 - **기록**: 요청마다 시각, 메서드, 경로, 상태, 출처, 걸린 시간만 터미널에 낸다. 토큰, 코드, 증명, 질의 글, 본문, 행의 값은 내지 않는다. 허용 목록에 없는 출처는 인쇄할 수 있는 ASCII만 100자까지 남긴다(터미널을 조종하는 글자를 찍지 않는다). 연결 코드가 떠 있는 동안에는 기록을 내지 않고(코드가 화면 밖으로 밀리지 않게), 몇 줄이었는지만 뒤에 알린다. 오류 응답에는 DB의 주소와 비밀번호가 없다.
 - **포트**: 기본 17880. 쓰이고 있으면 17899까지 다음 번호로 옮기고 **경고한다**: 페이지는 기본 포트부터 찾으므로 거기 있는 프로그램이 먼저 답한다. 그것이 내가 띄운 것이 아니면 무엇인지 확인하고, 페이지에는 옮겨 간 주소를 직접 적는다. 기본 포트의 프로그램은 터미널의 코드를 받아도 연결을 얻지 못한다(위 "이 방식이 막는 것"). `--port`로 준 포트가 쓰이고 있으면 옮기지 않고 그만둔다.
 - **`--allow-origin`**: 이 컴퓨터의 주소(`http://127.0.0.1:3178`)를 허용하면 그 포트를 잡는 아무 프로그램이나 그 출처의 페이지를 내놓을 수 있다. 그 포트에서 내 개발 서버가 돌 때만 켠다.
+
+### 무엇으로 만든 적재본인가
+
+`load.files`는 그 적재본을 만든 매핑과 모델 파일이다. 페이지는 이것으로 "이 적재본이 프로젝트의 지금 모델로 만든 것인가"를 견준다. `GET /v1/status`의 `load`, `GET /v1/loads`의 적재본마다, 그래프의 답마다 붙는다(범위는 그대로 `graph:read`이고, `status`는 토큰이 있을 때만 준다).
+
+```json
+"files": {
+  "mappings": [{ "path": "mappings/shop.r2rml.ttl", "sha256": "9f2c…", "contentHash": "axioth-content/1:9f2c…" }],
+  "model": [{ "path": "ontology/shop.ttl", "sha256": "41ab…", "contentHash": "axioth-content/1:c07e…" }]
+}
+```
+
+- `path`: 모델 폴더(프로젝트 폴더, Workspace에 연결했으면 연결한 폴더) 기준의 상대 경로. 폴더 밖의 매핑을 명령에 직접 적었으면 파일 이름만이다. 절대 경로는 내보내지 않는다. Workspace에 올린 경로에는 앞에 말이 더 붙을 수 있으니(`axioth push`의 `as`) 경로가 아니라 해시로 견준다.
+- `sha256`: 파일 바이트의 SHA-256(16진수). 같으면 같은 파일이다.
+- `contentHash`: 만든 날짜와 줄바꿈을 뺀 내용의 해시. 견줄 때는 이것을 쓴다. 스키마에서 만든 온톨로지에는 만든 날짜(`dcterms:created`)가 들어가, 다음 날 다시 만들면 내용이 같아도 `sha256`이 다르다. 바이트 해시만 주면 멀쩡한 적재본을 다시 만들라고 하게 된다.
+- `model`에는 온톨로지, 정렬, vendor, `rules.json`이 들어간다(`@axioth/core/file-kinds`의 `ontology`, `alignment`, `vendor`, `rules`). 셰이프와 질의는 적재에 쓰이지 않아 없다.
+- **없는 값은 `null`이다.** 이 값을 적기 전에 만든 적재본은 `contentHash`가 `null`이고, 파일을 아예 적지 않은 적재본은 목록이 `null`이다. "다르다"가 아니라 "알 수 없다"로 보여 줘야 한다(`sha256`이 같으면 같다고 해도 된다). 빈 목록 `[]`은 그런 파일 없이 만들었다는 뜻이다. `axioth infer`는 모델만 새로 적으므로, 옛 적재본에서 만든 것은 매핑의 `contentHash`가 여전히 `null`이다.
+
+**계산**: `@axioth/core/content-hash`의 `contentHash(text)`. 적재할 때도 이 함수로 센다.
+
+1. 파일을 UTF-8 글로 읽는다. 맨 앞에 BOM이 있으면 뗀다.
+2. `\r\n`을 `\n`으로 바꾼다(Windows의 git이 바꿔 놓은 줄바꿈).
+3. 온톨로지 머리 문장, 곧 `<IRI> a owl:Ontology ;`인 줄로 시작해 `;`로 끝나는 들여 쓴 줄들이 이어지는 문장 안에서, `dcterms:created "YYYY-MM-DD"^^xsd:date`가 한 줄을 차지하면 그 날짜를 빈 글로 바꾼다(`dcterms:created ""^^xsd:date`). 다른 대상의 만든 날짜는 자료이므로 그대로 둔다.
+4. 그 글의 UTF-8 바이트의 SHA-256을 16진수로 적고 앞에 `axioth-content/1:`을 붙인다. 규칙이 바뀌면 이 이름이 바뀐다. 이름이 다른 두 값은 견줄 수 없다("알 수 없다").
+
+주석, 빈칸, 문장의 차례가 다르면 다른 내용이다. 뜻이 같은 두 파일을 다르다고 할 수는 있어도, 다른 모델을 같다고 하지는 않게 정했다.
+
+```js
+import { contentHash } from '@axioth/core/content-hash';
+const now = new Set(await Promise.all(projectModelFiles.map((f) => contentHash(f.text))));
+const recorded = load.files.model?.map((f) => f.contentHash);
+const known = recorded?.every((h) => h?.startsWith('axioth-content/1:'));
+const same = known && now.size === new Set(recorded).size && recorded.every((h) => now.has(h)); // known이 아니면 "알 수 없다"
+```
+
+이 값은 무엇으로 만들었는지만 말한다. 추론 설정이 같은지는 `inference.ruleSetHash`로, 일부 매핑만 실행했는지(`--only`)는 `warnings`로 본다.
 
 HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 하나로 썼다. 주소가 열 개 남짓이라 프레임워크를 들이지 않았다(의존성이 늘지 않는다).
 
@@ -432,7 +470,7 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 
 | 드라이버 | 부르는 것 | 준비 |
 | --- | --- | --- |
-| `codex` | 이 컴퓨터에 깔린 Codex(`codex exec`)를 **가둔 채로** 실행한다. 내가 로그인한 계정(ChatGPT 요금제)으로 돈다 | Linux(WSL 포함), bubblewrap(`/usr/bin/bwrap`), npm으로 깐 Codex 가운데 확인한 판(지금은 0.178.0), `codex login`. 하나라도 아니면 쓸 수 없고 `detail`이 이유를 말한다. 감지: 격리 안에서 `codex --version`, `codex login status` |
+| `codex` | 이 컴퓨터에 깔린 Codex(`codex exec`)를 **가둔 채로** 실행한다. 내가 로그인한 계정(ChatGPT 요금제)으로 돈다 | Linux(WSL 포함), bubblewrap(`/usr/bin/bwrap`), npm으로 깐 Codex 가운데 확인한 판(지금은 0.178.0), `codex login`. 하나라도 아니면 쓸 수 없고 `detail`이 이유를 말한다. 감지: 격리 안에서 `codex --version`, `codex login status`, `codex debug models --bundled`(셋 다 모델을 부르지 않는다) |
 | `claude-code` | 이 컴퓨터에 깔린 Claude Code(`claude -p`). 내가 로그인한 계정(Claude 요금제)으로 돈다 | Claude Code를 깔고 `claude`로 로그인. 감지: `claude --version`, `claude auth status`. 모델은 `sonnet`(기본), `haiku`, `opus` |
 | `anthropic`, `openai`, `gemini`, `openrouter` | 그 제공자의 API. 주소는 코드에 고정돼 있다 | `axioth llm key set <제공자> --model <모델>`. 키는 설정 폴더의 `llm.json`(나만 읽는 파일, 0600)에만 둔다. 환경 변수의 키는 쓰지 않는다 |
 | `ollama` | 이 컴퓨터의 Ollama(`OLLAMA_HOST`, 없으면 `127.0.0.1:11434`) | `ollama serve`가 떠 있고 내려받은 모델이 있으면 된다. 작은 모델은 답의 질이 낮을 수 있다 |
@@ -448,16 +486,18 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 - **Codex는 가둔다.** Codex는 명령을 실행하고 파일을 읽는 도구를 가진 에이전트이고, 제 `--sandbox read-only`는 쓰기만 막는다(읽기는 디스크 전체가 열린다). 그래서 모델이 무엇을 시켜도 내 파일이 답에 들어올 수 없게 세 겹을 둔다.
   1. 운영체제의 격리(bubblewrap). 안에서 보이는 파일은 Codex의 실행 파일, 이 실행의 작업 폴더, 로그인 파일(`auth.json`), 인증서 묶음, `resolv.conf`, 새로 쓴 `hosts`뿐이고 모두 읽기 전용이다. 홈 폴더도, `~/.codex/AGENTS.md`도, 셸도 없다.
   2. Codex의 권한 프로필. 1에 남는 로그인 파일까지 도구와 명령이 읽지 못하게 전부 거부하고 작업 폴더만 연다.
-  3. 도구 끄기. 모델에게 가는 도구는 글을 내는 `message_user` 하나다.
+  3. 도구 끄기. 모델에게 가는 도구는 `request_user_input` 하나다(사용자에게 묻는 도구인데, 답할 사람이 없다). Codex의 기능을 끄는 것만으로는 모자랐다: Codex는 모델에 딸린 정보를 보고 도구를 더하고, 기본 모델에는 `exec`, `spawn_agent`(하위 에이전트), `apply_patch`, MCP 자원 읽기가 남아 있었다. 그래서 Codex 자신의 모델 목록에서 도구를 켜는 칸을 비워 돌려준다(`model_catalog_json`, `agents.enabled=false`). 고를 수 있는 모델마다 시험한다.
   2와 3은 Codex가 지키는 것이라 판이 바뀌면 달라질 수 있다. 그래서 **진짜 Codex로 시험을 지난 판만** 실행한다(`drivers/codex.mjs`의 `VERIFIED`, `test/serve-llm-codex.test.mjs`). Codex를 새 판으로 올리면 그 판을 확인해 더할 때까지 `codex`는 "쓸 수 없음"이 된다.
-- 격리 안에서는 Codex가 로그인을 갱신하지 못한다(갱신한 것을 내 파일에 적을 수 없어 로그인이 풀리는 것을 막는다). 오래 쓰지 않아 로그인이 만료됐으면 `signed_out`(`detail: "run_codex_once"`)으로 끝난다. 터미널에서 `codex`를 한 번 쓰면 Codex가 스스로 갱신한다. 로그인을 운영체제의 열쇠고리에 둔 Codex는 쓸 수 없다.
+- **페이지의 글이 하위 에이전트나 도구로 사용량을 불리지 못하게 한다.** 그래도 도구가 돈 사건이 Codex의 출력에 보이면 그 자리에서 실행을 끊고, 없는 도구를 부르는 것도 두 번을 넘으면 끊는다(`upstream_error`, `detail: "tool_blocked"`). 끊기 전에 이미 나간 요청의 사용량은 쓴 것이다. 길게 생각하거나 길게 답하게 하는 것은 막지 못한다. 그것은 `timeoutMs`와 시간당 상한이 막는다.
+- **감지할 때 본 실행 파일만 실행한다.** 링크를 푼 경로, inode, 크기, 고친 시각이 달라졌으면(그 사이의 업데이트나 바꿔치기) `not_installed`로 끝내고, 다음 감지가 새 파일을 본다. 대조하고 실행하기까지의 아주 짧은 틈은 남는다. 그 틈에 바꿀 수 있는 것은 이미 내 계정으로 파일을 쓰는 프로그램이다.
+- 격리 안에서는 Codex가 로그인을 갱신하지 못한다(갱신한 것을 내 파일에 적을 수 없어 로그인이 풀리는 것을 막는다). 오래 쓰지 않아 로그인이 만료됐으면 `signed_out`(`detail: "run_codex_once"`)으로 곧 끝난다. 갱신 토큰은 어디로도 나가지 않는다. 터미널에서 `codex`를 한 번 쓰면 Codex가 스스로 갱신한다. 로그인을 운영체제의 열쇠고리에 둔 Codex는 쓸 수 없다.
 - 실행 파일은 시작할 때 절대 경로를 한 번 정하고 터미널에 보인다. 프로젝트 폴더 안의 것(그 안을 가리키는 링크도), `node_modules/.bin`의 것, PATH의 상대 경로는 쓰지 않는다. 도구를 새로 깔았으면 `axioth serve`를 다시 띄운다.
 - Ubuntu 24.04 뒤의 판처럼 AppArmor가 사용자 이름 공간이나 bwrap 안의 격리를 막는 컴퓨터에서는 `codex`를 쓸 수 없다고 나온다(감지할 때 격리를 실제로 만들어 본다). 그 보호를 푸는 것은 이 컴퓨터 전체에 영향을 주므로 권하지 않는다. OpenAI API 키를 쓴다.
 - Claude Code의 스키마는 명령줄 인자라 **같은 컴퓨터의 다른 계정이 프로세스 목록에서 볼 수 있다.** 페이지는 민감한 이름(고객 이름, 내부 코드명 같은 클래스·속성 이름)을 스키마에 넣지 말고 글로 보낸다. 글은 표준 입력과 나만 읽는 파일로 간다.
 - 손을 뗀다. Claude Code: `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, `--restricted`(사용자·프로젝트 설정 파일을 읽지 않아 사용자의 훅이 돌지 않는다). 둘 다 새로 만든 빈 임시 폴더에서 돌고 끝나면 지운다.
-- Codex는 시스템 글을 따로 받지 않아 시스템 글과 사용자 글을 이어 넘긴다. 모델은 도구의 기본값을 쓴다(고를 수 없다).
+- Codex는 시스템 글을 따로 받지 않아 시스템 글과 사용자 글을 이어 넘긴다. 모델은 고를 수 있다: 목록은 Codex가 가진 것이고, ChatGPT 로그인이면 Codex가 이 계정용으로 받아 둔 목록(`~/.codex/models_cache.json`의 이름, 보임, 순서만 읽는다)에 보이는 것으로 좁힌다. 맨 앞이 기본값이다. `~/.codex/config.toml`에 정한 모델은 따르지 않는다. 받아 둔 목록이 오래됐으면 계정에서 되지 않는 모델이 보일 수 있고, 고르면 `upstream_error`다.
 - 두 도구 모두 `maxTokens`를 받지 않는다(무시된다). 답이 길어지는 것은 `timeoutMs`가 막는다.
-- **도구가 붙이는 문맥만큼 입력 토큰을 더 쓴다**(실측): Codex는 60토큰쯤의 글에 약 14,000토큰, Claude Code는 약 1,200토큰. 응답의 `usage`에 그대로 나온다.
+- **도구가 붙이는 문맥만큼 입력 토큰을 더 쓴다**(실측): Codex는 짧은 글에 입력 7,872토큰(기본 모델, 출력 15토큰, 6.0초. 가둔 뒤 한 번 잰 것), Claude Code는 약 1,200토큰. 가두기 전의 Codex는 14,000토큰쯤이었다. 7,872를 잰 뒤에 도구를 더 비워 요청이 더 작아졌는데, 그 뒤의 토큰은 재지 않았다. 모델마다 다르다. 응답의 `usage`에 그대로 나온다.
 - 한도에 걸렸을 때와 로그인이 풀렸을 때의 출력은 재지 못했다. 그 둘은 도구가 낸 글의 낱말로 어림해 `upstream_limit`, `signed_out`으로 가른다. 어림이 빗나가면 `upstream_error`가 된다.
 - Claude Code의 옛 판이 `--restricted`를 모르면 실행이 `upstream_error`로 끝난다. 2.1.357에서 확인했다.
 
@@ -488,10 +528,10 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 | `request` | 400 | 요청의 꼴이 틀렸다 | `field`(틀린 항목. 모르는 이름이 있으면 `unknown`), 경우에 따라 `allowed`, `reason`, `path` |
 | `busy` | 429 | 이미 하나가 돌고 있다. 줄을 세우지 않는다 | |
 | `rate_limited` | 429 | 이 프로그램의 시간당 상한을 넘었다 | `retryAfter`(초), `perHour` |
-| `not_installed` | 409 | 그 AI가 없다(Ollama가 떠 있지 않다, 모델이 없다). 깔려 있어도 안전하게 실행할 수 없는 Codex(다른 운영체제, 확인하지 않은 판)도 이것이다 | `detail` |
+| `not_installed` | 409 | 그 AI가 없다(Ollama가 떠 있지 않다, 모델이 없다). 깔려 있어도 안전하게 실행할 수 없는 Codex(다른 운영체제, 확인하지 않은 판, 확인한 뒤에 바뀐 실행 파일)도 이것이다 | `detail` |
 | `signed_out` | 409 | 키가 없거나 제공자가 거절했다 | `upstreamStatus`, Codex의 로그인이 만료됐으면 `detail: "run_codex_once"` |
 | `upstream_limit` | 429 | 제공자의 사용 한도에 걸렸다 | `retryAfter`(초)나 `resetsAt`(ISO 시각)이 있으면 함께 |
-| `upstream_error` | 502 | 제공자가 실패했다 | `upstreamStatus` |
+| `upstream_error` | 502 | 제공자가 실패했다 | `upstreamStatus`, Codex가 도구를 쓰려 해서 끊었으면 `detail: "tool_blocked"` |
 | `bad_output` | 502 | 답이 JSON이 아니거나 스키마에 맞지 않는다 | `detail`: `not_json`, `schema`(+`path`), `truncated`, `refusal`, `empty`, `too_large` |
 | `timeout` | 504 | `timeoutMs`를 넘겨 끊었다 | |
 | `cancelled` | 499 | 페이지가 끊었다 | |
@@ -523,7 +563,7 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 - 제공자마다 구조화 출력이 받는 스키마가 다르다. Anthropic에는 길이·범위·개수 제약을 빼고 보내고 받은 답을 원래 스키마로 검사한다. OpenAI, Gemini, OpenRouter에는 그대로 `strict`로 보내므로, 그쪽이 받지 않는 스키마는 `upstream_error`(400)가 된다.
 - Gemini는 Google이 둔 OpenAI 꼴의 주소로 부른다. 그 주소가 출력 상한을 `max_tokens`라는 이름으로 받는지는 문서에서 확인하지 못했다.
 - 모델이 거절한 답(`refusal`)은 다른 모델로 다시 묻지 않고 `bad_output`으로 끝낸다.
-- 진짜 제공자와 진짜 Ollama를 상대로는 돌려 보지 않았다. 테스트는 가짜 HTTP 서버를 상대로 요청과 응답의 꼴을 본다. Codex 드라이버는 진짜 Codex 0.178.0을 가짜 모델 서버에 붙여 시험한다(CI에서도). 가두기 전의 인자로는 진짜 모델에 한 번 돌려 보았고, 가둔 뒤에는 진짜 모델에 돌려 보지 않았다. Claude Code 드라이버는 같은 인자를 손으로 한 번 실행해 보았다(`experiments/byo-llm/README.md`).
+- 진짜 제공자와 진짜 Ollama를 상대로는 돌려 보지 않았다. 테스트는 가짜 HTTP 서버를 상대로 요청과 응답의 꼴을 본다. Codex 드라이버는 진짜 Codex 0.178.0을 가짜 모델 서버에 붙여 시험한다(CI에서도). 진짜 모델에는 가둔 뒤 기본 모델로 한 번 돌려 보았다. 모델 목록을 비워 주기 시작한 뒤에는, 그리고 기본값이 아닌 모델로는 진짜 모델에 돌려 보지 않았다. Claude Code 드라이버는 같은 인자를 손으로 한 번 실행해 보았다(`experiments/byo-llm/README.md`).
 
 ### 브라우저에서 (실측, 2026-12-24)
 

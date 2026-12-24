@@ -11,6 +11,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { LlmError } from './driver.mjs';
 
 /** 넘기는 환경 변수: 프로그램을 찾고(PATH), 그 프로그램이 제 로그인과 설정을 찾는 데(HOME 등) 필요한 것. */
@@ -55,13 +56,14 @@ let hooked = false;
 
 /**
  * @param {{ file: string, args: string[] | ((dir: string) => string[]), input?: string, signal?: AbortSignal, env?: Record<string, string>, maxOutput?: number,
- *   prepare?: (dir: string) => Promise<void> | void, onSpawn?: (child: import('node:child_process').ChildProcess, dir: string) => void }} options
+ *   prepare?: (dir: string) => Promise<void> | void, watch?: (line: string) => Error | undefined, onSpawn?: (child: import('node:child_process').ChildProcess, dir: string) => void }} options
  *   file: 실행 파일의 경로. args: 고정한 인자. 임시 폴더의 경로가 들어가는 인자가 있으면 함수로 준다(그 폴더의 경로를 받는다).
+ *   watch: 표준 출력의 한 줄이 올 때마다 본다. 오류를 돌려주면 프로세스를 바로 끝내고 그 오류를 던진다(더 두면 안 되는 것이 보일 때).
  *   input: 표준 입력으로 넘길 글. prepare: 실행 전에 임시 폴더에 파일을 둘 때(스키마 파일 등).
  * @returns {Promise<{ code: number | null, signal: string | null, stdout: string, stderr: string }>}
  *   프로그램이 없으면 LlmError('not_installed'), 취소되면 signal.reason을 던진다. 어느 경우든 프로세스가 끝나고 임시 폴더가 지워진 뒤에 돌아온다.
  */
-export async function runCommand({ file, args, input = '', signal, env = {}, maxOutput = MAX_OUTPUT, prepare, onSpawn }) {
+export async function runCommand({ file, args, input = '', signal, env = {}, maxOutput = MAX_OUTPUT, prepare, watch, onSpawn }) {
   signal?.throwIfAborted();
   if (!hooked) { hooked = true; process.on('exit', killAllRunning); }
   // 폴더를 만드는 것과 적어 두는 것 사이에 틈이 없게 기다림 없이 만든다.
@@ -88,6 +90,16 @@ export async function runCommand({ file, args, input = '', signal, env = {}, max
       };
       const take = (list) => (chunk) => { size += chunk.length; if (size > maxOutput) stop(new LlmError('bad_output', { detail: 'too_large' })); else list.push(chunk); };
       child.stdout.on('data', take(out));
+      if (watch) {
+        const decoder = new StringDecoder('utf8');
+        let rest = '';
+        child.stdout.on('data', (chunk) => {
+          if (failure) return;
+          const lines = (rest + decoder.write(chunk)).split('\n');
+          rest = lines.pop();
+          for (const line of lines) { const why = watch(line); if (why) { stop(why); return; } }
+        });
+      }
       child.stderr.on('data', take(err));
       // 프로그램이 입력을 다 읽기 전에 끝나도(EPIPE) 그 자체는 실패가 아니다. 종료 코드가 말한다.
       child.stdin.on('error', () => {});

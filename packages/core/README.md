@@ -4,6 +4,7 @@
 
 | 가져오는 경로 | 내용 |
 | --- | --- |
+| `@axioth/core/content-hash` | 모델·매핑 파일의 내용 해시(`contentHash`): 만든 날짜와 줄바꿈만 다른 파일을 같다고 본다. `axioth load`가 적재본에 적고, 페이지가 프로젝트의 지금 파일로 같은 값을 만들어 견준다. 규칙은 [axioth README의 "무엇으로 만든 적재본인가"](../axioth/README.md#무엇으로-만든-적재본인가)에 있다 |
 | `@axioth/core/ddl` | SQL DDL(`CREATE TABLE`, 외래 키, `COMMENT ON`)과 `INSERT` 문 파서 |
 | `@axioth/core/draft` | 스키마에서 온톨로지 초안, R2RML 매핑, 예시 RDF, 기본 테스트 질의 만들기 |
 | `@axioth/core/cq/*` | 질문 보드: 질문 × 용어 분석(`analyze.mjs`), 온톨로지·제약·데이터 읽기(`ontology.mjs`), 질의에서 용어 뽑기(`sparql-terms.mjs`), 범위 검사(`scope.mjs`), 보고서(`report.mjs`), 두 시점 비교(`compare.mjs`), 보드 문서와 화면(`board-html.mjs`, `board-client.js`, `board.css`, `board-tokens.css`) |

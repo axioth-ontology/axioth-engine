@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
-import { basename, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { inferenceSettings } from '@axioth/core/inference';
 import { graphMapCount, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
@@ -14,7 +14,7 @@ import { describe, resolveConnection, scrub } from '../db/connections.mjs';
 import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent, storeDir } from '../loads.mjs';
 import { findRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
-import { modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
+import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
 import { dataGraph, modelGraph, openStore } from '../store/graph-store.mjs';
 
@@ -38,6 +38,12 @@ export const HELP = `axioth load [매핑.ttl …] [옵션]
 IRI가 될 수 없는 값 같은 자료 오류를 만나면 전체를 멈추고, 지금 쓰는 적재본은 그대로 둔다.
 추론으로 얻은 사실은 따로 둔다(urn:axioth:load:<id>:derived). 원본은 바뀌지 않는다. 추론이 상한에 걸리면 적재본은 남지만
 --allow-partial 없이는 지금 쓰는 것이 되지 않는다.`;
+
+/** 명령에 적은 매핑의 이름: 모델 폴더 안이면 그 폴더 기준 상대 경로, 밖이면 파일 이름만(이 컴퓨터의 폴더 구조를 적지 않는다). */
+function inProject(folder, file) {
+  const path = relative(folder, file);
+  return path.startsWith('..') || isAbsolute(path) ? basename(file) : path.split(sep).join('/');
+}
 
 export default async function load(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
@@ -66,7 +72,7 @@ export default async function load(argv) {
   const folder = resolve(root, settings.dir ?? '.');
   const inFolder = await modelFiles(folder).catch((e) => { if (e.code === 'ENOENT') return []; throw e; });
   const mappings = positionals.length
-    ? await Promise.all(positionals.map(async (p) => ({ path: basename(p), text: await readFile(resolve(p), 'utf8') })))
+    ? await Promise.all(positionals.map(async (p) => ({ path: inProject(folder, resolve(p)), text: await readFile(resolve(p), 'utf8') })))
     : inFolder.filter((f) => f.kind === 'mapping').map(({ path, text }) => ({ path, text }));
   if (!mappings.length) throw new Error(`매핑 파일(R2RML)을 찾지 못했습니다: ${folder}\n매핑 파일을 적어 주거나 프로젝트 폴더에 두세요. Workspace에만 있는 매핑은 내려받아 두어야 합니다(이 명령은 Workspace에서 파일을 받지 않습니다).`);
   const { files: modelFiles_, hash: modelHash } = modelPartsOf(inFolder);
@@ -151,8 +157,8 @@ export default async function load(argv) {
     const manifest = {
       format: FORMAT, id, asOf, createdAt: new Date().toISOString(),
       source: { kind: 'postgres', connection: conn.name ?? conn.source, fingerprint: 'sha256:' + sha256(`postgres://${conn.host}:${conn.port}/${conn.database}`) },
-      base, mappings: mappings.map((f) => ({ path: f.path, sha256: sha256(f.text) })),
-      model: { hash: 'sha256:' + modelHash, graph: modelPart.triples ? modelGraph(modelHash.slice(0, 16)) : null, files: modelFiles_.map((f) => ({ path: f.path, sha256: sha256(f.text) })), triples: modelDistinct },
+      base, mappings: await fileHashes(mappings),
+      model: { hash: 'sha256:' + modelHash, graph: modelPart.triples ? modelGraph(modelHash.slice(0, 16)) : null, files: await fileHashes(modelFiles_), triples: modelDistinct },
       executor: 'axioth ' + (await version()), store: store.engine,
       ...(values.only?.length ? { only: values.only } : {}), ...(limitRows ? { limitRows } : {}),
       graph: dataGraph(id), maps,

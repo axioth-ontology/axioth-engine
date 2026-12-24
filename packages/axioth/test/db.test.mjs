@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,4 +132,50 @@ test('the command line explains itself and fails with exit code 1 before touchin
   assert.equal('password' in all.envpw, false);
   assert.equal(run(['remove', 'main']).status, 0);
   assert.doesNotMatch(run(['list']).stdout, /^main /m);
+});
+
+test('db add names the connection as the default DB of the project, once, without touching the other settings or writing any address', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'axioth-db-project-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const add = (cwd, name, ...more) => spawnSync(process.execPath, [bin, 'db', 'add', name, '--url', `postgres://reader:${encodeURIComponent(SECRET)}@db.example.com/shop`, '--no-test', ...more], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') } });
+  const project = join(dir, 'project'), file = join(project, '.axioth', 'project.json');
+  mkdirSync(join(project, 'models', 'deep'), { recursive: true });
+
+  // 프로젝트 폴더가 아니면: 연결만 저장하고, 폴더에 아무것도 만들지 않고, 어떻게 하는지 알린다.
+  const none = add(project, 'main');
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /프로젝트 폴더가 아니어서 기본 DB는 적지 않았습니다\. .*axioth db add main --project /);
+  assert.equal(existsSync(join(project, '.axioth')), false);
+  assert.ok('main' in JSON.parse(readFileSync(join(dir, 'cfg', 'connections.json'), 'utf8')));
+
+  // --project: 지금 폴더를 프로젝트 폴더로 만들고 이름만 적는다.
+  const made = add(project, 'main', '--project');
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(made.stdout, /이 프로젝트의 기본 DB를 "main"으로 적었습니다: .*project\.json/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { db: 'main' });
+  assert.match(add(project, 'main').stdout, /기본 DB는 이미 "main"입니다/);
+
+  // 다른 이름이 이미 있으면 글자 하나 바꾸지 않고 알린다. --project를 줘도 같다.
+  const before = readFileSync(file, 'utf8');
+  for (const more of [[], ['--project']]) assert.match(add(project, 'other', ...more).stdout, /기본 DB는 "main"입니다\. 바꾸지 않았습니다\. "other"을 쓰려면/);
+  assert.equal(readFileSync(file, 'utf8'), before);
+
+  // 비어 있으면 다른 설정과 Workspace 연결을 두고 이름만 더한다. 아래 폴더에서 돌려도 그 프로젝트의 것이고, --project가 새 프로젝트를 만들지 않는다.
+  const rest = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: 'models', base: 'https://example.org/data/', keep: 5, inference: { profile: 'rdfs' }, mcp: { maxRows: 10 }, later: { unknown: true } };
+  for (const [empty, cwd, more] of [[{}, project, []], [{ db: '' }, join(project, 'models', 'deep'), []], [{ db: null }, join(project, 'models', 'deep'), ['--project']]]) {
+    writeFileSync(file, JSON.stringify({ ...rest, ...empty }));
+    assert.equal(add(cwd, 'main', ...more).status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...rest, db: 'main' });
+    for (const hidden of [SECRET, encodeURIComponent(SECRET), 'db.example.com', 'reader']) assert.ok(!readFileSync(file, 'utf8').includes(hidden), hidden);
+  }
+  assert.equal(existsSync(join(project, 'models', 'deep', '.axioth')), false);
+
+  // 설정 파일이 깨져 있으면 고치지 않고, 연결은 저장했다고 알리며 실패로 끝낸다.
+  for (const broken of ['{ "db": ', '[]']) {
+    writeFileSync(file, broken);
+    const r = add(project, 'third');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /연결은 저장했지만 프로젝트 설정을 고치지 못했습니다: /);
+    assert.equal(readFileSync(file, 'utf8'), broken);
+  }
 });
