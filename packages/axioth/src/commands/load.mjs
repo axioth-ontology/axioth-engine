@@ -14,7 +14,7 @@ import { FORMAT, KEEP, candidate, cleanCandidates, listLoads, lock, newId, prune
 import { projectRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { writeOut } from '../out-file.mjs';
-import { runPlan } from '../r2rml/execute.mjs';
+import { runPlan, skippedWarnings } from '../r2rml/execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
 export const HELP = `axioth load [매핑.ttl …] [옵션]
@@ -35,7 +35,8 @@ export const HELP = `axioth load [매핑.ttl …] [옵션]
   --timeout <초>       문장 하나의 시간 제한. 기본 ${TIMEOUTS.statement}
 
 모든 사실은 그 적재본의 그래프 하나(urn:axioth:load:<id>:data)에 넣는다. 매핑의 그래프 맵은 쓰지 않고 그렇다고 알린다.
-IRI가 될 수 없는 값 같은 자료 오류를 만나면 전체를 멈추고, 지금 쓰는 적재본은 그대로 둔다.
+IRI가 될 수 없는 값 같은 자료 오류를 만나면 전체를 멈추고, 지금 쓰는 적재본은 그대로 둔다. 다만 유한하지 않은 수(NaN, Infinity)를
+데이터타입이 담지 못하면(xsd:decimal, xsd:integer) 그 값만 빼고, 열과 건수를 경고로 알린다. xsd:double은 NaN, INF, -INF로 싣는다.
 추론으로 얻은 사실은 따로 둔다(urn:axioth:load:<id>:derived). 원본은 바뀌지 않는다. 추론이 상한에 걸리면 적재본은 남지만
 --allow-partial 없이는 지금 쓰는 것이 되지 않는다.`;
 
@@ -126,7 +127,9 @@ export default async function load(argv) {
     await session.close();
     session = null;
     const emitted = counts.reduce((n, c) => n + c.quads, 0);
-    if (!emitted) throw new Error('매핑이 아무 사실도 만들지 못했습니다(읽은 행이 없거나 모든 값이 비어 있습니다).');
+    const skipped = skippedWarnings(counts);
+    warnings.push(...skipped);
+    if (!emitted) throw new Error(['매핑이 아무 사실도 만들지 못했습니다(읽은 행이 없거나 모든 값이 비어 있습니다).', ...skipped].join('\n'));
 
     // 2. 모델 사실.
     const modelPart = await modelQuads(modelFiles_.filter((f) => f.kind !== 'rules'), modelGraph(modelHash.slice(0, 16)), warnings);

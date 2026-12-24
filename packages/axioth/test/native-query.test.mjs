@@ -104,3 +104,14 @@ test('what the built-in store refuses is refused, and nesting too deep is refuse
   for (const [a, b] of ['()', '{}']) assert.throws(() => rewriteQuery(a === '(' ? `ASK { FILTER${a.repeat(20_000)}1${b.repeat(20_000)} }` : `ASK ${a.repeat(20_000)}${b.repeat(20_000)}`, { graphs: [G] }), /겹/);
   assert.ok(performance.now() - started < 1000);
 });
+
+test('a comparison written without a space, which reads as an IRI, is refused with what to do about it', () => {
+  const said = (q) => { try { rewriteQuery(q, { graphs: [G] }); return null; } catch (e) { assert.ok(e instanceof Unreadable, e); return e.message; } };
+  const ask = (x) => `SELECT * WHERE { ?s ?q ?p ${x} }`;
+  for (const x of ['FILTER(?p<100&&?p>1)', 'FILTER(?p<?q&&?q>1)', 'FILTER(IF(?p<?q,?q>1,false))', 'FILTER(?p<-5&&?p>-9)', 'FILTER(?p<=100&&?p>1)', 'FILTER(IF(?p<=?q,?q>1,false))'])
+    for (const base of ['', 'BASE <http://e/x/> ']) assert.match(said(base + ask(x)) ?? '', /`<` 뒤에 빈칸을 넣으세요/, base + x);
+  // 빈칸이 있거나 IRI로 읽히지 않는 꼴은 그대로 답한다.
+  for (const x of ['FILTER(?p < 100&&?p>1)', 'FILTER(?p<= 100&&?p>1)', 'FILTER(?p<=100)', 'FILTER(?p>1&&?p<100)', 'FILTER(?p<100||?p>1)']) same(ask(x));
+  // 비교가 아닌 상대 IRI와 다른 문법 오류에는 붙이지 않는다.
+  for (const q of ['SELECT * WHERE { ?s <p> ?o }', 'BASE <http://e/> SELECT * WHERE { ?s <p?a=1&b=2> ?o ']) assert.doesNotMatch(said(q), /빈칸/);
+});

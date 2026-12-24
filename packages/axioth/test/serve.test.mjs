@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { contentHash } from '@axioth/core/content-hash';
 import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_LIMITS, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
 import { createServer } from 'node:net';
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
 import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
-import { describe } from '../src/serve/graph-host.mjs';
+import { describe, describeSettings } from '../src/serve/graph-host.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
@@ -722,4 +722,84 @@ test('what an old load did not record is null, not empty, and a path never shows
   assert.deepEqual(describe({ ...base, mappings: [{ path: 'm.ttl', sha256: 'aa' }], model: { files: [] } }).files, { mappings: [{ path: 'm.ttl', sha256: 'aa', contentHash: null }], model: [] });
   const paths = ['/home/kim/shop/m.ttl', 'C:\\Users\\kim\\m.ttl', 'C:m.ttl', '\\\\PC-KIM\\share\\m.ttl', '../kim/m.ttl', 'mappings/../../kim/m.ttl', 'mappings/m.ttl', 'a..b/m.ttl'];
   assert.deepEqual(describe({ ...base, mappings: paths.map((path) => ({ path, sha256: 'aa' })) }).files.mappings.map((f) => f.path), ['m.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'mappings/m.ttl', 'a..b/m.ttl']);
+});
+
+test('status tells a connection that may read the graph which base IRI and inference settings the load was made with', async (t) => {
+  const { project } = sandbox(t);
+  const inference = { rules: { inverse: false }, exclude: [E + 'title'], maxDerived: 5000 };
+  await makeLoad(project, { model: MODEL, data: DATA, inference, base: 'https://example.org/data/' });
+  const s = await server(t, project, { db: 'main', llm: { commands: {} } });
+  const { token } = await pair(s, APP);
+  const get = async (path, options) => (await call(s.port, 'GET', path, { origin: APP, token, ...options })).json;
+  const { load } = await get('/v1/status');
+  assert.equal(load.base, 'https://example.org/data/');
+  assert.deepEqual([load.inference.rules.inverse, load.inference.rules.subclass, load.inference.exclude, load.inference.maxDerived], [false, true, [E + 'title'], 5000]);
+  // 더하기만 했다: 전부터 있던 것은 다른 답의 load와 같다.
+  const { base: _base, inference: { rules: _rules, exclude: _exclude, maxDerived: _max, ...kept }, ...rest } = load;
+  assert.deepEqual({ ...rest, inference: kept }, (await get('/v1/loads')).loads[0]);
+  // graph:read가 없는 연결에는 전과 같은 것만 준다.
+  const { token: other } = await pair(s, DEV, ['db:schema']);
+  const narrow = (await get('/v1/status', { origin: DEV, token: other })).load;
+  assert.deepEqual(narrow, (await get('/v1/loads')).loads[0]);
+});
+
+test('status never gives a base that is a place on this computer or holds a password', () => {
+  const of = (base, exclude = []) => describeSettings({ base, inference: { profile: 'rdfs', rules: { subclass: true }, exclude, maxDerived: 1 } });
+  for (const base of ['https://example.org/data/', 'http://e/#', 'urn:shop:', 'tag:e,2026:x/']) assert.equal(of(base).base, base);
+  for (const base of ['file:///home/kim/shop/', 'postgres://kim:pw@10.0.0.1/shop', 'https://kim:pw@example.org/', 'C:\\Users\\kim', undefined]) assert.equal(of(base).base, null, String(base));
+  assert.deepEqual(of('urn:x:', ['http://e/a', 'file:///home/kim/a']).inference.exclude, ['http://e/a', null]);
+  // 옛 적재본: 적어 두지 않은 것은 null이다.
+  assert.deepEqual(describeSettings({}), { base: null, inference: null });
+});
+
+test('scope "hierarchy" sees the facts and the class and property hierarchy, and nothing the other rules made', async (t) => {
+  const model = `:Novel rdfs:subClassOf :Book . :Book rdfs:subClassOf :Work . :Tale owl:equivalentClass :Novel . :wrote rdfs:subPropertyOf :made ; owl:inverseOf :writtenBy ; rdfs:domain :Author ; rdfs:range :Book .
+    :writtenBy rdfs:subPropertyOf :by . :partOf a owl:TransitiveProperty ; rdfs:subPropertyOf :within . :knows a owl:SymmetricProperty . :fan owl:propertyChainAxiom ( :knows :wrote ) .`;
+  const data = ':n1 a :Novel . :kim :wrote :n1 , :x ; :knows :lee . :a :partOf :b . :b :partOf :c . _:q a :Tale ; :partOf :a .';
+  const { project } = sandbox(t);
+  const s = await server(t, project);
+  const { token } = await pair(s, APP);
+  const ask = async (query, scope) => (await call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query, scope, limit: 10_000 } }));
+  // 빈 노드의 이름에는 적재본의 이름이 붙는다: 견줄 때는 떼어 낸다.
+  const facts = async (scope) => { const r = await ask('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', scope); assert.equal(r.status, 200, r.text); return r.json.ntriples.replace(/_:\S+/g, '_:b').split('\n').filter(Boolean).sort(); };
+  // 견줄 것: 같은 자료를 처음부터 계층 규칙만 켜고 추론한 적재본.
+  const only = Object.fromEntries(['domainRange', 'inverse', 'symmetric', 'transitive', 'chains'].map((k) => [k, false]));
+  await makeLoad(project, { model, data, inference: { rules: only } });
+  const want = await facts('all');
+  assert.deepEqual(await facts('hierarchy'), want);
+  const load = await makeLoad(project, { model, data });
+  for (const until = Date.now() + 20_000; (await ask('ASK {}')).json.load.id !== load.id;) { assert.ok(Date.now() < until); await new Promise((r) => setTimeout(r, 50)); }
+
+  const all = await facts('all'), asserted = await facts('asserted');
+  assert.deepEqual(await facts('hierarchy'), want);
+  assert.ok(asserted.length < want.length && want.length < all.length);
+  const yes = async (pattern, scope) => (await ask(`ASK { ${pattern.replace(/:(\w+)/g, `<${E}$1>`)} }`, scope)).json.value;
+  for (const p of [':n1 a :Work', ':kim :made :n1', ':a :within :b', ':n1 a :Tale']) assert.deepEqual([await yes(p, 'asserted'), await yes(p, 'hierarchy')], [false, true], p);
+  // 역관계, 치역, 이행, 대칭, 연쇄로 얻은 것과, 그것을 다시 계층으로 넓힌 것.
+  for (const p of [':n1 :writtenBy :kim', ':n1 :by :kim', ':x a :Book', ':x a :Work', ':a :partOf :c', ':a :within :c', ':lee :knows :kim']) assert.deepEqual([await yes(p, 'hierarchy'), await yes(p, 'all')], [false, true], p);
+  // 계층만 담은 그래프를 만든 뒤에도 다른 범위의 답은 그대로이고, 그 그래프는 이름으로도 보이지 않는다.
+  assert.deepEqual([await facts('all'), await facts('asserted')], [all, asserted]);
+  const graphs = async (scope) => (await ask('SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }', scope)).json.rows.map((r) => r.g.value.split(':').at(-1));
+  assert.ok(!(await graphs('all')).includes('shacl') && !(await graphs('hierarchy')).includes('derived'));
+  const r = await ask('SELECT ?s WHERE { ?s ?p ?o }', 'hierarchy');
+  assert.deepEqual([r.json.scope, r.json.load.id, r.json.truncated], ['hierarchy', load.id, false]);
+  assert.deepEqual([(await ask('ASK {}', 'rdfs')).status, (await ask('ASK {}', 'rdfs')).json], [400, { error: 'scope' }]);
+  // 디스크 저장소가 이 범위를 위해 만든 사본은 닫으면 남지 않는다.
+  await s.close();
+  assert.deepEqual(readdirSync(join(load.dir, 'loads')).filter((n) => n.startsWith('.scratch')), []);
+});
+
+test('scope "hierarchy" without inference is the facts as they are, and is refused rather than guessed when it cannot be finished', async (t) => {
+  const { project } = sandbox(t);
+  await makeLoad(project, { model: MODEL, data: DATA, profile: 'none' });
+  const s = await server(t, project);
+  const { token } = await pair(s, APP);
+  const ask = async (scope) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }', scope } });
+  const n = (r) => r.json.rows[0].n.value;
+  assert.equal(n(await ask('hierarchy')), n(await ask('asserted')));
+  // 파생 상한에 걸려 계층도 끝까지 만들 수 없는 적재본.
+  const { id } = await makeLoad(project, { model: MODEL, data: DATA, inference: { maxDerived: 1 } });
+  for (const until = Date.now() + 20_000; (await ask('all')).json.load.id !== id;) { assert.ok(Date.now() < until); await new Promise((r) => setTimeout(r, 50)); }
+  for (let i = 0; i < 2; i++) { const r = await ask('hierarchy'); assert.deepEqual([r.status, r.json.error], [409, 'hierarchy'], r.text); }
+  assert.equal((await ask('all')).status, 200);
 });

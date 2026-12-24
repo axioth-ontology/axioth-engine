@@ -5,6 +5,7 @@ import {
   changedSince,
   compareValues,
   fromFlow,
+  inputBasis,
   nextCqId,
   queryTemplate,
   readManifest,
@@ -90,4 +91,11 @@ test('workspace questions move to a manifest and query files', () => {
     { id: 'Q2', question: '초안', layer: 'domain', implemented: false, priority: 'could' },
   ]);
   assert.deepEqual(queries, [{ path: 'queries/q1.rq', text: 'SELECT ?o WHERE { ?o a :Order }\n', kind: 'query' }]);
+});
+
+test('the inputs of a verdict leave out reports and the published snapshot, whatever kind the files are stored as', () => {
+  const f = (path, kind) => ({ path, kind, sha256: 'x' });
+  const kept = [f('data/mine.nt', 'data'), f('data/snapshots/a.nt', 'data'), f('queries/q.rq', 'query')];
+  const left = [f('reports/r.json', 'verification'), f('data/snapshot.manifest.json', 'snapshot'), f('data/snapshot.manifest.json', 'json'), f('data/snapshot/part-1.nt', 'data'), f('data/snapshot/derived.nt', 'data')];
+  assert.deepEqual(inputBasis([...left, ...kept]), kept.map((x) => [x.path, x.kind, x.sha256]));
 });

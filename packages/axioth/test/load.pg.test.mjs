@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contentHash } from '@axioth/core/content-hash';
 import { saveConnection } from '../src/db/connections.mjs';
+import { BINARY, KINDS, install } from './helpers/native.mjs';
 import { admin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
 
 mustNotSkip(test);
@@ -47,6 +48,7 @@ before(async () => {
   `, db.name);
   const url = `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${db.name}`;
   env = { PATH: process.env.PATH, HOME: work, AXIOTH_DATA_DIR: data, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_PG_URL: url };
+  if (BINARY) install(env);
   file('mappings/library.r2rml.ttl', P + `<#Author> rr:logicalTable [ rr:tableName "author" ] ;
       rr:subjectMap [ rr:template "author/{id}" ; rr:class ex:Author ; rr:graph ex:People ] ;
       rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] ;
@@ -394,4 +396,35 @@ test('nothing secret was printed or stored, and the project folder holds no data
   if (process.platform !== 'win32') assert.equal(statSync(store).mode & 0o077, 0);
   // 프로젝트 폴더: 처음 둔 파일과 설정 파일뿐이다.
   assert.deepEqual(walk(project).map((f) => f.slice(project.length + 1)).sort(), ['.axioth/project.json', 'README.md', 'mappings/library.r2rml.ttl', 'ontology/library.ttl']);
+});
+
+test('numbers that are not finite do not stop a load: a double keeps them, a decimal leaves out that value and the load says so', { skip }, async () => {
+  await sql(`CREATE TABLE reading (id integer PRIMARY KEY, amount numeric, level float8);
+    INSERT INTO reading VALUES (1, 1.5, 0.5), (2, 'NaN', 'NaN'), (3, 'Infinity', 'Infinity'), (4, '-Infinity', '-Infinity'), (5, NULL, 2);`, db.name);
+  const mapping = join(work, 'reading.ttl');
+  writeFileSync(mapping, P + `<#Reading> rr:logicalTable [ rr:tableName "reading" ] ; rr:subjectMap [ rr:template "reading/{id}" ; rr:class ex:Reading ] ;
+    rr:predicateObjectMap [ rr:predicate ex:amount , ex:sum ; rr:objectMap [ rr:column "amount" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:level ; rr:objectMap [ rr:column "level" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:rounded ; rr:objectMap [ rr:column "level" ; rr:datatype <http://www.w3.org/2001/XMLSchema#integer> ] ] .`);
+  // 0.5는 xsd:integer가 아니다: 유한한 값의 잘못된 자료형은 전처럼 멈춘다.
+  const wrong = await axioth(['load', mapping]);
+  assert.deepEqual([wrong.status, /xsd|integer/.test(wrong.stderr)], [1, true], wrong.stderr);
+  writeFileSync(mapping, readFileSync(mapping, 'utf8').replace('rr:column "level" ; rr:datatype <http://www.w3.org/2001/XMLSchema#integer>', 'rr:column "level" ; rr:datatype <http://www.w3.org/2001/XMLSchema#decimal>').replace('rr:tableName "reading"', 'rr:sqlQuery "SELECT id, amount, CASE WHEN level > 0 AND level < 10 THEN NULL ELSE level END AS level FROM reading"'));
+  const before = pointer().id;
+  for (const kind of KINDS) {
+    const r = await axioth(['load', mapping, '--store', kind, '--keep', '10']);
+    assert.equal(r.status, 0, r.stderr);
+    const m = manifest(pointer().id);
+    const said = ['Reading의 열 amount: 유한하지 않은 수(NaN, Infinity, -Infinity) 3개를 xsd:decimal로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.', 'Reading의 열 level: 유한하지 않은 수(NaN, Infinity, -Infinity) 3개를 xsd:decimal로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.'];
+    for (const w of said) assert.ok(r.stdout.includes(`주의: ${w}\n`) && m.warnings.includes(w), r.stdout);
+    assert.deepEqual(m.maps, [{ map: 'Reading', rows: 5, quads: 5 + 2 + 3, skipped: ['amount', 'level'].map((column) => ({ column, datatype: 'http://www.w3.org/2001/XMLSchema#decimal', rows: 3 })) }]);
+    const text = readFileSync(join(store, 'loads', m.id, 'data.nq'), 'utf8');
+    assert.deepEqual([...text.matchAll(/reading\/(\d)> <http:\/\/example\.com\/ns#level> "([^"]+)"\^\^<[^>]+#double>/g)].map((x) => [x[1], x[2]]), [['2', 'NaN'], ['3', 'INF'], ['4', '-INF']]);
+    assert.equal(await count('?s <http://example.com/ns#level> ?o FILTER(?o > 1e300)'), 1);
+  }
+  // 파일로만 내는 명령도 말한다.
+  const out = await axioth(['r2rml', mapping, '--base', 'http://e/']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, /주의: Reading의 열 amount: .* 3개를 xsd:decimal로/);
+  assert.equal((await axioth(['loads', 'use', before])).status, 0);
 });

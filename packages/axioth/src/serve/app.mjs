@@ -26,8 +26,9 @@ import { resolveConnection, scrub } from '../db/connections.mjs';
 import { readSample, readSchema } from '../db/schema.mjs';
 import { openReadOnly } from '../db/session.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
-import { NoLoad, Timeout, describe } from './graph-host.mjs';
+import { NoHierarchy, NoLoad, Timeout, describe } from './graph-host.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
+import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
 import { hostAllowed } from './security.mjs';
 
@@ -46,12 +47,12 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
 
 /**
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
- *   dir: string, project: string, db: string | undefined, llm?: ReturnType<typeof import('./llm/runner.mjs').createLlm>, log?: (line: string) => void }} context
- *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다. llm: LLM 실행. 없으면 그 주소들이 없다.
+ *   dir: string, root: string, project: string, db: string | undefined, llm?: ReturnType<typeof import('./llm/runner.mjs').createLlm>, log?: (line: string) => void }} context
+ *   dir: 적재본 보관 폴더. root: 프로젝트 폴더(오류 글에서 뗄 경로). project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다. llm: LLM 실행. 없으면 그 주소들이 없다.
  *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
-export function createApp({ port, version, gate, graph, dir, project, db, llm, mcp = null, log = () => {} }) {
+export function createApp({ port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
@@ -89,7 +90,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
     } },
     'POST /v1/query': { scope: 'graph:read', async run(input) {
       const scope = input.scope ?? 'all';
-      if (!['all', 'asserted'].includes(scope)) throw { status: 400, error: 'scope' };
+      if (!['all', 'asserted', 'hierarchy'].includes(scope)) throw { status: 400, error: 'scope' };
       const limit = input.limit ?? ROWS.default;
       if (!Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
       if (typeof input.query !== 'string') throw { status: 400, error: 'query', reason: 'empty' };
@@ -188,7 +189,8 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
           if (!session) return reply(200, base);
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
           if (session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
-          const load = await graph.current().catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
+          // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
+          const load = await graph.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
@@ -214,11 +216,14 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
         const result = await route.run(input, url, { session, signal: request.signal, origin });
         return route.raw ? reply(result.status, result.body) : reply(200, result);
       } catch (e) {
+        // 페이지로 나가는 오류는 모두 여기를 지난다: 글에서 이 컴퓨터의 경로를 뗀다.
+        const outward = (text) => withoutPaths(text, [root, dir]);
         if (e instanceof Timeout) return reply(504, { error: 'timeout', detail: e.message });
-        if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: e.message });
-        if (e && typeof e === 'object' && e.status) { const { status: s, ...rest } = e; return reply(s, rest); }
+        if (e instanceof NoHierarchy) return reply(409, { error: 'hierarchy', detail: outward(e.message) });
+        if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: outward(e.message) });
+        if (e && typeof e === 'object' && e.status) { const { status: s, ...rest } = e; return reply(s, typeof rest.detail === 'string' ? { ...rest, detail: outward(rest.detail) } : rest); }
         // 질의가 틀렸거나 일꾼이 다시 뜨는 중이다. 오류 글은 첫 줄만, 값은 싣지 않는다.
-        const text = String(e?.message ?? e).split('\n')[0].slice(0, 300);
+        const text = outward(String(e?.message ?? e).split('\n')[0]).slice(0, 300);
         return reply(/일꾼/.test(text) ? 503 : 400, { error: /일꾼/.test(text) ? 'restarting' : 'failed', detail: text });
       }
     } finally {

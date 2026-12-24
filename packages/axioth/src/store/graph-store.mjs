@@ -25,7 +25,7 @@
 //   wasm     내장 Oxigraph(wasm.mjs). 기본. 설치할 것이 없고, 메모리에만 있어 쓸 때마다 파일을 읽는다
 //   native   디스크 저장소(native.mjs). `axioth store install`로 설치한 네이티브 Oxigraph가 적재본마다 디스크 색인을 읽는다
 // 무엇으로 만들지는 적재할 때 사람이 고르고(--store, axioth store use), 읽을 때는 그 적재본을 만든 저장소를 쓴다(manifest의 store).
-import { rename, writeFile } from 'node:fs/promises';
+import { readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson } from '../config.mjs';
 
@@ -38,11 +38,17 @@ export const shaclGraph = (id) => `urn:axioth:load:${id}:shacl`;
 
 export const KINDS = ['wasm', 'native'];
 
-/** @param {string} [kind] */
-export async function openStore(kind = 'wasm') {
+/** @param {string} [kind] @param {{ scratch?: string }} [options] scratch: 디스크 저장소가 잠깐 쓰는 폴더의 이름에 넣을 말. 이 저장소를 닫지 못하고 끝낼 수 있는 쪽이 정해 두고 dropScratch로 치운다 */
+export async function openStore(kind = 'wasm', { scratch } = {}) {
   if (kind === 'wasm') return (await import('./wasm.mjs')).wasmStore();
-  if (kind === 'native') return (await import('./native.mjs')).nativeStore();
+  if (kind === 'native') return (await import('./native.mjs')).nativeStore({ tag: scratch });
   throw new Error(`저장소의 종류는 ${KINDS.join('이나 ')}입니다: ${kind}`);
+}
+
+/** 그 말로 만든 폴더를 치운다. @param {string} dir 적재본 보관 폴더 @param {string} scratch */
+export async function dropScratch(dir, scratch) {
+  const loads = join(dir, 'loads');
+  for (const name of await readdir(loads).catch(() => [])) if (name.startsWith(`.scratch-${process.pid}-${scratch}-`)) await rm(join(loads, name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 }
 
 /** 이 적재본을 만든 저장소의 종류. */

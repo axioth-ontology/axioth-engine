@@ -65,3 +65,14 @@ test('sources group files by folder and keep parse errors', () => {
   ]);
   assert.deepEqual(s.map((g) => [g.source, g.maps.length, g.errors.length]), [['a', 0, 1], ['b', 1, 0]]);
 });
+
+test('a TriplesMap is read with its tables, subject and line whether or not the file calls it one', () => {
+  const body = (type) => P + `<#A>${type} rr:logicalTable [ rr:sqlQuery "SELECT * FROM album JOIN artist ON true" ] ;\n  rr:subjectMap [ rr:template "x/{id}" ; rr:class km:Release ] ;\n  rr:predicateObjectMap [ rr:predicate km:by ; rr:objectMap [ rr:parentTriplesMap <#B> ] ] .\n<#B>${type} rr:logicalTable [ rr:tableName "Track" ] ; rr:subject km:One .\n`;
+  const typed = readMapping(body(' a rr:TriplesMap ;'), 'mappings/s/s.ttl'), untyped = readMapping(body(''), 'mappings/s/s.ttl');
+  assert.deepEqual(untyped, typed);
+  assert.deepEqual(untyped.map((m) => [m.name, m.line, m.tables]), [['A', 3, ['album', 'artist']], ['B', 6, ['track']]]);
+  assert.deepEqual(untyped[1].subject, { kind: 'constant', value: 'https://example.org/music/One', iri: true, classes: [] });
+  // 섞여 있어도 하나를 두 번 세지 않고, 용어 맵이나 목적어 맵을 TriplesMap으로 보지 않는다.
+  assert.equal(readMapping(body('') + '<#A> a rr:TriplesMap .\n', 'mappings/s/s.ttl').length, 2);
+  assert.deepEqual(readMapping(P + 'rr:logicalTable a km:Term . km:A km:p "rr:logicalTable" .\n', 'o.ttl'), []);
+});

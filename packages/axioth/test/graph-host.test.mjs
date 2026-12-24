@@ -3,8 +3,9 @@ import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { NoHierarchy, graphHost } from '../src/serve/graph-host.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
 
 test('closing right after a refresh leaves no worker behind: the process ends by itself', async (t) => {
@@ -26,4 +27,19 @@ test('closing right after a refresh leaves no worker behind: the process ends by
   writeFileSync(script, code);
   const r = spawnSync(process.execPath, [script, dir], { env: box.env, encoding: 'utf8', timeout: 10_000 });
   assert.deepEqual([r.stdout, r.signal, r.status], [`${id}\nclosed\n`, null, 0]);
+});
+
+test('a hierarchy that cannot be made in time is refused from then on, leaves nothing behind, and the other scopes go on answering', async (t) => {
+  const box = sandbox(t);
+  const data = Array.from({ length: 3000 }, (_, i) => `:x${i} a :A .`).join('\n');
+  const { dir } = await makeLoad(box.project, { model: ':A rdfs:subClassOf :B .', data });
+  const host = graphHost(dir, { timeoutSeconds: 20, hierarchySeconds: 0.001 });
+  t.after(() => host.close());
+  const ask = (scope) => host.ask('query', { sparql: 'SELECT ?s WHERE { ?s a <http://e/B> }', scope, limit: 1 });
+  await assert.rejects(ask('hierarchy'), (e) => e instanceof NoHierarchy && /0\.001초 안에/.test(e.message));
+  assert.equal((await ask('all')).result.rows.length, 1);
+  await assert.rejects(ask('hierarchy'), NoHierarchy);
+  assert.equal((await ask('asserted')).result.rows.length, 0);
+  await host.close();
+  assert.deepEqual(readdirSync(join(dir, 'loads')).filter((n) => n.startsWith('.scratch')), []);
 });

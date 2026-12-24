@@ -9,7 +9,7 @@ import { planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { describe, resolveConnection, scrub } from '../db/connections.mjs';
 import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
 import { writeOut } from '../out-file.mjs';
-import { runPlan } from '../r2rml/execute.mjs';
+import { runPlan, skippedWarnings } from '../r2rml/execute.mjs';
 
 export const HELP = `axioth r2rml <매핑.ttl> [매핑.ttl …] --base <IRI> [옵션]
 
@@ -67,6 +67,7 @@ export default async function r2rml(argv) {
     const counts = target ? await writeOut(partial, (write) => runPlan(session, steps, write)) : await runPlan(session, steps, toScreen);
     if (target) await rename(partial, target);
     for (const c of counts) console.error(`${c.map}: ${c.rows.toLocaleString('en')}행 → 쿼드 ${c.quads.toLocaleString('en')}개`);
+    for (const w of skippedWarnings(counts)) console.error(`주의: ${w}`);
     console.error(`쿼드 ${counts.reduce((n, c) => n + c.quads, 0).toLocaleString('en')}개. 기준 시각 ${session.asOf}${target ? `\n→ ${target}` : ''}`);
     return 0;
   } catch (e) {

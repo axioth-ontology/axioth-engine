@@ -269,3 +269,26 @@ test('--only picks triples maps by name or IRI and names what exists when it fin
   assert.throws(() => plan(ttl, { only: ['C'] }), /"C"이라는 TriplesMap이 없습니다. 있는 것: A, B/);
   assert.throws(() => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), {}), /기준 IRI/);
 });
+
+test('a number that is not finite stays where the datatype has a word for it, and elsewhere only that value is left out and reported', () => {
+  const [step] = plan(`<#M> rr:logicalTable [ rr:tableName "m" ] ; rr:subjectMap [ rr:template "m/{id}" ; rr:class ex:M ] ;
+    rr:predicateObjectMap [ rr:predicate ex:natural ; rr:objectMap [ rr:column "v" ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:double ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:double ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:float ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:float ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:decimal ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:decimal ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:int ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:int ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:of ; rr:objectMap [ rr:template "{v}/{w}" ; rr:termType rr:Literal ; rr:datatype xsd:decimal ] ] ;
+    rr:predicateObjectMap [ rr:predicate ex:text ; rr:objectMap [ rr:template "v {v}" ; rr:termType rr:Literal ] ] .`);
+  const run = (v, kind) => {
+    const left = [];
+    const quads = step.quads(step.columns.map((c) => ({ 't.id': '1', 't.v': v, 't.w': null })[c]), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), (column, datatype) => left.push([column, datatype.slice(XSD.length)]));
+    return [quads.slice(1).map((q) => [q.p.value.split('#')[1], q.o.value, q.o.datatype?.slice(XSD.length)]), left];
+  };
+  for (const [given, said] of [['NaN', 'NaN'], ['Infinity', 'INF'], ['-Infinity', '-INF']]) {
+    assert.deepEqual(run(given, 'double'), [[['natural', said, 'double'], ['double', said, 'double'], ['float', said, 'float'], ['text', `v ${said}`, undefined]], [['v', 'decimal'], ['v', 'int']]]);
+    assert.deepEqual(run(given, 'decimal'), [[['double', said, 'double'], ['float', said, 'float'], ['text', `v ${said}`, undefined]], [['v', 'decimal'], ['v', 'decimal'], ['v', 'int']]]);
+  }
+  // 글로 온 'NaN'은 수가 아니다: 전처럼 매핑의 잘못으로 알린다. 알릴 곳을 주지 않은 쪽에는 조용히 빼지 않고 던진다.
+  assert.throws(() => run('NaN', 'string'), R2rmlDataError);
+  assert.throws(() => step.quads(step.columns.map((c) => (c === 't.w' ? null : c === 't.v' ? 'NaN' : '1')), step.columns.map((c) => (c === 't.v' ? 'decimal' : 'integer'))), /v.*NaN.*decimal/);
+});

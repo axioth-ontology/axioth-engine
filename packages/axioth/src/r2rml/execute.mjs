@@ -61,13 +61,15 @@ export async function checkPlan(session, steps) {
  * @param {ReturnType<typeof import('@axioth/core/r2rml-plan').planR2rml>} steps
  * @param {(text: string) => unknown} write
  * @param {{ batch?: number, line?: (quad: object) => string }} [options] line: 쿼드 하나를 글 한 줄로(기본은 N-Quads 그대로). 적재는 그래프와 빈 노드 이름을 바꿔 쓴다.
- * @returns {Promise<{ map: string, rows: number, quads: number }[]>} 단계마다 읽은 행 수와 낸 쿼드 수
+ * @returns {Promise<{ map: string, rows: number, quads: number, skipped?: { column: string, datatype: string, rows: number }[] }[]>} 단계마다 읽은 행 수와 낸 쿼드 수.
+ *   skipped: 유한하지 않은 수를 데이터타입이 담지 못해 뺀 값이 있으면, 열과 데이터타입마다 몇 행인가
  */
 export async function runPlan(session, steps, write, { batch = BATCH, line = quadLine } = {}) {
   const kinds = await checkPlan(session, steps);
   const counts = [];
   for (const [i, step] of steps.entries()) {
     const count = { map: step.map, rows: 0, quads: 0 };
+    const skipped = new Map();
     await pin(session);
     await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
     for (;;) {
@@ -78,16 +80,22 @@ export async function runPlan(session, steps, write, { batch = BATCH, line = qua
       let text = '';
       for (const row of rows) {
         let quads;
-        try { quads = step.quads(row, kinds[i]); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
+        // 한 값을 여러 술어가 쓰더라도 한 번만 센다.
+        const left = new Set();
+        try { quads = step.quads(row, kinds[i], (column, datatype) => left.add(`${datatype} ${column}`)); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
         count.rows++;
         count.quads += quads.length;
+        for (const key of left) skipped.set(key, (skipped.get(key) ?? 0) + 1);
         for (const q of quads) text += line(q);
       }
       if (text) await write(text);
       if (rows.length < batch) break;
     }
     await session.query('CLOSE axioth_rows');
-    counts.push(count);
+    counts.push({ ...count, ...(skipped.size ? { skipped: [...skipped].map(([key, rows]) => { const at = key.indexOf(' '); return { column: key.slice(at + 1), datatype: key.slice(0, at), rows }; }) } : {}) });
   }
   return counts;
 }
+
+/** 뺀 값을 알리는 글: 어느 TriplesMap의 어느 열에서 몇 개인가. 값이 있던 행은 적지 않는다. @param {Awaited<ReturnType<typeof runPlan>>} counts */
+export const skippedWarnings = (counts) => counts.flatMap((c) => (c.skipped ?? []).map((s) => `${c.map}의 열 ${s.column}: 유한하지 않은 수(NaN, Infinity, -Infinity) ${s.rows.toLocaleString('en')}개를 ${s.datatype.replace('http://www.w3.org/2001/XMLSchema#', 'xsd:')}로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.`));
