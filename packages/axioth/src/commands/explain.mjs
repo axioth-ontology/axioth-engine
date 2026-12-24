@@ -59,7 +59,12 @@ export default async function explain(argv) {
     else {
       const fact = `${show(s)} ${show(p)} ${show(o)}`;
       if (result.asserted) console.log(`원본 사실입니다: ${fact}`);
-      else if (!result.derived) console.log(`이 적재본에 없는 사실입니다: ${fact}`);
+      else if (!result.derived) {
+        console.log(`이 적재본에 없는 사실입니다: ${fact}`);
+        // ex:Book처럼 적으면 그것이 통째로 IRI가 되어 언제나 없는 사실이다.
+        const short = positionals.find((t) => /^<?(?!(urn|mailto|tel|tag|data|did):)[A-Za-z][\w.-]*:(?!\/)/i.test(t.trim()));
+        if (short) console.log(`  ${short}: 줄인 이름은 풀지 않습니다. 온전한 IRI로 적으세요(axioth query의 결과에 나온 그대로).`);
+      }
       else {
         console.log(`추론으로 얻은 사실입니다: ${fact}`);
         if (!result.derivations.length) console.log('  어느 규칙에서 나왔는지 찾지 못했습니다.');

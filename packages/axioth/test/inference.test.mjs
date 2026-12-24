@@ -311,6 +311,8 @@ test('explain says whether a fact is asserted or derived, and walks back one ste
   assert.match(run('explain', `<${E}n>`, `<${TYPE}>`, `<${E}Novel>`).stdout, /^원본 사실입니다/);
   assert.match(run('explain', `<${E}k>`, `<${E}name>`, '"Kim"@ko').stdout, /^원본 사실입니다/);
   assert.match(run('explain', `<${E}n>`, `<${TYPE}>`, `<${E}Nothing>`).stdout, /^이 적재본에 없는 사실입니다/);
+  assert.doesNotMatch(run('explain', `<${E}n>`, `<${TYPE}>`, `<${E}Nothing>`).stdout, /줄인 이름/);
+  assert.match(run('explain', `${E}n`, 'rdf:type', `${E}Novel`).stdout, /^이 적재본에 없는 사실입니다.*\n {2}rdf:type: 줄인 이름은 풀지 않습니다/);
   for (const [args, message] of [[['explain', 'a', 'b'], /셋을 적으세요/], [['explain', '_:b', `<${E}p>`, `<${E}o>`], /빈 노드/], [['explain', 'not an iri', `<${E}p>`, `<${E}o>`], /용어를 읽지 못했습니다/], [['explain', '"lit"', `<${E}p>`, `<${E}o>`], /주어와 술어는 IRI/]]) {
     const r = run(...args);
     assert.equal(r.status, 1);

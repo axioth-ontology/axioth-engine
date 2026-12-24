@@ -37,7 +37,7 @@ export default async function query(argv) {
   if ((values.e === undefined) === (positionals.length !== 1)) throw new Error('질의 파일 하나를 적거나 -e로 질의를 적으세요. axioth query --help');
   const scope = values.scope ?? 'all';
   if (!['all', 'asserted'].includes(scope)) throw new Error('--scope는 all이나 asserted입니다.');
-  const sparql = values.e ?? await readFile(resolve(positionals[0]), 'utf8');
+  const sparql = values.e ?? await readFile(resolve(positionals[0]), 'utf8').catch((e) => { throw e.code === 'ENOENT' ? new Error(`질의 파일이 없습니다: ${resolve(positionals[0])}`) : e; });
   const refused = checkQuery(sparql, { forms: FORMS, maxLength: 100_000 });
   if (refused) throw new Error(REASON[refused]);
 

@@ -18,7 +18,9 @@ Axioth의 명령줄 도구다. 열한 가지 일을 한다.
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
 
-아직 npm에 올리지 않았다. 이 저장소에서 바로 실행하거나, 설치할 수 있는 파일 하나로 묶는다.
+처음이면 [15분 따라 하기](../../docs/tutorial.md)부터 본다.
+
+npm에는 없다. 이 저장소에서 바로 실행하거나, 설치할 수 있는 파일 하나로 묶는다.
 
 ```bash
 pnpm install

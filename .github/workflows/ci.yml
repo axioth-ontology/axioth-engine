@@ -81,6 +81,19 @@ jobs:
       - name: 테스트 (스크립트)
         run: pnpm run test:scripts
 
+  # 따라 하기 문서(docs/tutorial.md)의 명령을 문서에서 뽑아 빈 HOME에서 그대로 실행하고, 적힌 출력과 견준다. 샘플 DB를 Docker로 띄우므로 Linux에서만 돈다.
+  # 의존성을 먼저 설치하지 않는다: 문서의 설치 줄이 스스로 한다.
+  tutorial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/validate/tutorial.mjs
+
   # axioth CLI의 배포물(docs/cli-distribution.md): 한 번 만들고, 같은 파일을 세 운영체제에서 저장소 밖의 빈 폴더와 빈 HOME으로 돌린다.
   cli-dist:
     runs-on: ubuntu-latest

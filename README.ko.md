@@ -4,6 +4,8 @@
 
 `axioth`는 온톨로지를 만들면서 그것이 제 몫을 하는지 알고 싶은 사람을 위한 명령줄 프로그램이다. 역량 질문, 질의, 온톨로지 파일을 읽어 어떤 질문에 답할 수 있고 어떤 개념이 아직 없는지 보여 준다. 내 PostgreSQL을 읽기 전용으로 읽어 W3C R2RML 매핑을 실행하고, 그 결과를 내 컴퓨터의 그래프로 두고, 추론한 사실까지 SPARQL로 물을 수도 있다. 자료는 내 컴퓨터에 남는다. 밖으로 보내는 명령은 `axioth publish` 하나이고, 무엇이 나가는지 보여 주고 먼저 묻는다.
 
+**처음이면 [15분 따라 하기](docs/tutorial.md)부터 본다.** 샘플 PostgreSQL을 띄우고, 질문하고, 답의 근거까지 본다. 계정은 없어도 된다.
+
 ## 설치
 
 Git, [pnpm](https://pnpm.io/installation), Node.js 22 이상이 필요하다.
@@ -14,7 +16,7 @@ git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engi
 
 `axioth --version`으로 확인한다. 새 판은 그 폴더에서 `git pull`을 한 뒤 `cd` 다음의 명령을 다시 실행해 받는다.
 
-아직 npm에는 없다. `workspace.axioth.com/install.sh`는 아직 `db`, `load`, `serve`가 없는 이전 판을 줄 수 있다. 그 판에서는 `axioth --version`이 실패한다.
+npm에는 없다. `workspace.axioth.com/install.sh`는 아직 `db`, `load`, `serve`가 없는 이전 판을 줄 수 있다. 그 판에서는 `axioth --version`이 실패한다.
 
 ## 해 보기
 
@@ -37,7 +39,7 @@ axioth cq --questions questions.json --queries queries --ontology library.ttl --
 
 네 질문은 이미 답할 수 있고, `Reservation`과 `reservedBy`를 만들면 둘을 더 답할 수 있다. `/tmp/board.html`을 브라우저로 열면 같은 결과를 보드로 본다. 데이터베이스도 네트워크도 쓰지 않는다.
 
-내 PostgreSQL과 R2RML 매핑이 있으면 프로젝트 폴더에서 `axioth db add main --project`, `axioth load`, `axioth query <파일.rq>` 순서로 이어 간다. [프로그램 안내](packages/axioth/README.md)에 자세히 있다.
+PostgreSQL에서 답까지 가는 길은 [따라 하기](docs/tutorial.md)에 있다. 마지막 단계에서 샘플을 내 데이터베이스로 바꾼다.
 
 ## 큰 자료
 

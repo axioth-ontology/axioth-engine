@@ -1,0 +1,17 @@
+# 따라 하기(docs/tutorial.md)의 샘플 데이터베이스. 이 컴퓨터에서만 닿고, 비밀번호는 이 샘플에서만 쓴다.
+name: axioth-tutorial
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: company
+      POSTGRES_PASSWORD: sample-only
+    ports:
+      - 127.0.0.1:54331:5432
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 처음 자료를 넣는 동안의 임시 서버는 TCP를 받지 않으므로, TCP로 물으면 자료가 다 들어간 뒤에만 답한다.
+      test: pg_isready -h 127.0.0.1 -U postgres -d company
+      interval: 1s
+      retries: 60

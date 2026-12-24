@@ -4,6 +4,8 @@ English | [한국어](README.ko.md)
 
 `axioth` is a command-line program for people who build an ontology and want to know whether it works. It reads your competency questions, queries and ontology files and shows which questions can be answered and which concepts are still missing. It can also read your PostgreSQL database (read-only), run W3C R2RML mappings on it, keep the result as a graph on your own computer, and answer SPARQL queries over that graph with inferred facts. Your data stays on your computer unless you run the one command that sends it (`axioth publish`), which shows what will leave and asks first.
 
+**New here? Follow the [15-minute tutorial](docs/tutorial.md)** (Korean): it starts a sample PostgreSQL, asks it a question, and shows why the answer is right. No account needed.
+
 ## Install
 
 You need Git, [pnpm](https://pnpm.io/installation) and Node.js 22 or later.
@@ -14,7 +16,7 @@ git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engi
 
 Check it with `axioth --version`. To update, run `git pull` in that folder and repeat the steps after `cd`.
 
-The program is not on npm yet. An earlier version, without `db`, `load` or `serve`, is what `workspace.axioth.com/install.sh` may still give you; `axioth --version` fails on that one.
+The program is not on npm. An earlier version, without `db`, `load` or `serve`, is what `workspace.axioth.com/install.sh` may still give you; `axioth --version` fails on that one.
 
 ## Try it
 
@@ -37,7 +39,7 @@ Concepts to build
 
 Four questions already have what they need. Building `Reservation` and `reservedBy` would make two more answerable. Open `/tmp/board.html` in a browser for the same result as a board. No database and no network are used.
 
-With your own PostgreSQL and an R2RML mapping in the project folder, the next steps are `axioth db add main --project`, `axioth load`, then `axioth query <file.rq>`. The [program's guide](packages/axioth/README.md) (Korean) walks through them.
+To go from a PostgreSQL database to answers, follow the [tutorial](docs/tutorial.md) (Korean). Its last step replaces the sample with your own database.
 
 ## Large data
 

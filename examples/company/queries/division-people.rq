@@ -1,0 +1,6 @@
+# 제품본부에서 일하는 사람. 아래 팀의 사람도 들어가야 한다.
+PREFIX ex: <https://example.com/company#>
+SELECT ?name ?person ?team WHERE {
+  ?team ex:name "제품본부" .
+  ?person ex:worksIn ?team ; ex:name ?name .
+} ORDER BY ?name

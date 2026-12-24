@@ -1,0 +1,24 @@
+# 표에는 없지만 회사 사람이면 아는 것. axioth load가 이것으로 사실을 더 얻는다.
+@prefix ex: <https://example.com/company#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Team a owl:Class ; rdfs:label "팀"@ko .
+ex:Person a owl:Class ; rdfs:label "사람"@ko .
+ex:Device a owl:Class ; rdfs:label "장비"@ko .
+
+# 노트북과 태블릿은 들고 다니는 장비다.
+ex:PortableDevice a owl:Class ; rdfs:label "들고 다니는 장비"@ko ; rdfs:subClassOf ex:Device .
+ex:Laptop a owl:Class ; rdfs:label "노트북"@ko ; rdfs:subClassOf ex:PortableDevice .
+ex:Tablet a owl:Class ; rdfs:label "태블릿"@ko ; rdfs:subClassOf ex:PortableDevice .
+ex:Printer a owl:Class ; rdfs:label "프린터"@ko ; rdfs:subClassOf ex:Device .
+
+ex:name a owl:DatatypeProperty ; rdfs:label "이름"@ko .
+ex:usedBy a owl:ObjectProperty ; rdfs:label "쓰는 사람"@ko .
+
+# 윗팀의 윗팀도 윗팀이다.
+ex:partOf a owl:ObjectProperty, owl:TransitiveProperty ; rdfs:label "윗팀"@ko .
+
+# 어느 팀에서 일하면 그 윗팀에서도 일하는 것이다.
+ex:worksIn a owl:ObjectProperty ; rdfs:label "일하는 팀"@ko ;
+  owl:propertyChainAxiom ( ex:worksIn ex:partOf ) .

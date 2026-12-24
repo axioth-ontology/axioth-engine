@@ -1,0 +1,25 @@
+# 테이블의 행을 사실로 바꾸는 규칙(W3C R2RML). 표에 있는 것만 적는다.
+@prefix rr: <http://www.w3.org/ns/r2rml#> .
+@prefix ex: <https://example.com/company#> .
+
+<#Team> rr:logicalTable [ rr:tableName "team" ] ;
+  rr:subjectMap [ rr:template "team/{id}" ; rr:class ex:Team ] ;
+  rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] ;
+  rr:predicateObjectMap [ rr:predicate ex:partOf ; rr:objectMap [ rr:template "team/{parent_id}" ] ] .
+
+<#Person> rr:logicalTable [ rr:tableName "person" ] ;
+  rr:subjectMap [ rr:template "person/{id}" ; rr:class ex:Person ] ;
+  rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] ;
+  rr:predicateObjectMap [ rr:predicate ex:worksIn ; rr:objectMap [ rr:template "team/{team_id}" ] ] .
+
+<#Device> rr:logicalTable [ rr:tableName "device" ] ;
+  rr:subjectMap [ rr:template "device/{id}" ] ;
+  rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "label" ] ] ;
+  rr:predicateObjectMap [ rr:predicate ex:usedBy ; rr:objectMap [ rr:template "person/{user_id}" ] ] .
+
+<#Laptop> rr:logicalTable [ rr:sqlQuery "SELECT id FROM device WHERE kind = 'laptop'" ] ;
+  rr:subjectMap [ rr:template "device/{id}" ; rr:class ex:Laptop ] .
+<#Tablet> rr:logicalTable [ rr:sqlQuery "SELECT id FROM device WHERE kind = 'tablet'" ] ;
+  rr:subjectMap [ rr:template "device/{id}" ; rr:class ex:Tablet ] .
+<#Printer> rr:logicalTable [ rr:sqlQuery "SELECT id FROM device WHERE kind = 'printer'" ] ;
+  rr:subjectMap [ rr:template "device/{id}" ; rr:class ex:Printer ] .
