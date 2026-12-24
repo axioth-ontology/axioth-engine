@@ -46,6 +46,8 @@ export function graphHost(dir, { timeoutSeconds, startSeconds = 600 }) {
   async function sync() {
     if (closed) throw new Error('닫혔습니다.');
     const pointer = await readCurrent(dir);
+    // 포인터를 읽는 사이에 닫혔으면 일꾼을 띄우지 않는다: close()는 이미 지나가서 아무도 끝내지 않는다.
+    if (closed) throw new Error('닫혔습니다.');
     if (!pointer?.id) { if (active && !active.dead) return active; throw new NoLoad('적재본이 없습니다. axioth load로 만드세요.'); }
     if (active && !active.dead && active.id === pointer.id) return active;
     switching ??= spawn(pointer.id).then((slot) => {
