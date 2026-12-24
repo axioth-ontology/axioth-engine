@@ -123,8 +123,7 @@ export async function projectFiles(dir, kinds) {
       if (e.isDirectory()) await walk(full);
       else if (e.isFile() && TEXT.test(path) && (await stat(full)).size <= MAX_FILE) {
         const text = await readFile(full, 'utf8');
-        // rr:TriplesMap이라고 적지 않은 매핑도 매핑이다(권고안은 rr:logicalTable이 있으면 TriplesMap으로 본다).
-        const kind = kindOf(path, text) === 'ontology' && /<http:\/\/www\.w3\.org\/ns\/r2rml#>/.test(text) && /\blogicalTable\b/.test(text) ? 'mapping' : kindOf(path, text);
+        const kind = kindOf(path, text);
         if (kinds.includes(kind)) found.push({ path, kind, text });
       }
     }

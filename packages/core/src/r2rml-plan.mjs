@@ -6,6 +6,7 @@
 // 참조 목적어 맵(rr:parentTriplesMap, rr:joinCondition). NULL이 낀 용어는 만들지 않고, 그 용어가 든 트리플도 만들지 않는다.
 // 다루지 않는 것: rr:inverseExpression(결과에 영향이 없는 최적화 힌트라 읽지 않는다), rr:sqlVersion에 따른 분기, PostgreSQL 밖의 방언.
 import { Parser } from 'n3';
+import { TRIPLES_MAP_PROPERTIES } from './file-kinds.mjs';
 import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, iriSafe, naturalLexical, toIri, wellTyped } from './r2rml-values.mjs';
 
 const RR = 'http://www.w3.org/ns/r2rml#';
@@ -150,7 +151,7 @@ export function readR2rml(files) {
 
   const subjects = new Map();
   for (const q of quads) {
-    if ((q.predicate.value === RDF_TYPE && q.object.value === RR + 'TriplesMap') || [RR + 'logicalTable', RR + 'subjectMap', RR + 'subject', RR + 'predicateObjectMap'].includes(q.predicate.value)) subjects.set(q.subject.id, q.subject);
+    if ((q.predicate.value === RDF_TYPE && q.object.value === RR + 'TriplesMap') || TRIPLES_MAP_PROPERTIES.some((p) => q.predicate.value === RR + p)) subjects.set(q.subject.id, q.subject);
   }
   const maps = [...subjects.values()].map((tm) => {
     const name = local(tm.value);

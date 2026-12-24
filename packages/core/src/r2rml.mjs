@@ -4,6 +4,7 @@
 // This is a summary for people. To run a mapping, read it with r2rml-plan.mjs, which keeps everything
 // the W3C Recommendation defines (graph maps, shortcut properties, full IRIs) and rejects invalid documents.
 import { Parser } from 'n3';
+import { TRIPLES_MAP_PROPERTIES } from './file-kinds.mjs';
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const RR = 'http://www.w3.org/ns/r2rml#';
@@ -37,13 +38,16 @@ function parse(text, path) {
 }
 
 function lineOf(text, name, tail) {
-  // prefix:Name, <#Name> or <…/Name>, then `a <type>` on the same line.
-  const re = new RegExp('^\\s*(?:\\S*[:#/])?' + esc(name) + '>?\\s+a\\s+' + tail);
+  // prefix:Name, <#Name> or <…/Name>, then `tail` on the same line.
+  const re = new RegExp('^\\s*(?:\\S*[:#/])?' + esc(name) + '>?\\s+' + tail);
   const i = text.split('\n').findIndex((l) => re.test(l));
   return i >= 0 ? i + 1 : null;
 }
 
-/** TriplesMaps of an R2RML file. */
+/**
+ * TriplesMaps of an R2RML file: what is typed rr:TriplesMap, and what has a property only a TriplesMap has.
+ * The type is optional in the Recommendation; r2rml-plan.mjs reads the same ones.
+ */
 export function readMapping(text, path) {
   const quads = parse(text, path);
   const out = (s, p) => quads.filter((q) => q.subject.equals(s) && q.predicate.value === RR + p).map((q) => q.object);
@@ -66,14 +70,17 @@ export function readMapping(text, path) {
       termType: one(m, 'termType')?.value?.replace(RR, '') ?? null,
     };
   };
-  const maps = quads
-    .filter((q) => q.predicate.value === RDF + 'type' && q.object.value === RR + 'TriplesMap')
-    .map((q) => q.subject)
+  const properties = new Set(TRIPLES_MAP_PROPERTIES.map((p) => RR + p));
+  const subjects = new Map(quads
+    .filter((q) => (q.predicate.value === RDF + 'type' && q.object.value === RR + 'TriplesMap') || properties.has(q.predicate.value))
+    .map((q) => [q.subject.id, q.subject]));
+  const maps = [...subjects.values()]
     .map((tm) => {
       const lt = one(tm, 'logicalTable');
       const sql = lt && one(lt, 'sqlQuery')?.value;
       const tableName = lt && one(lt, 'tableName')?.value?.replace(/"/g, '');
       const sm = one(tm, 'subjectMap');
+      const constant = one(tm, 'subject');
       const poms = out(tm, 'predicateObjectMap').map((pom) => ({
         predicates: [
           ...out(pom, 'predicate').map((p) => ({ kind: 'constant', value: p.value, iri: true })),
@@ -88,11 +95,11 @@ export function readMapping(text, path) {
         id: 'map:' + path + '#' + local(tm.value),
         name: local(tm.value),
         file: path,
-        line: lineOf(text, local(tm.value), 'rr:TriplesMap'),
+        line: lineOf(text, local(tm.value), 'a\\s+rr:TriplesMap') ?? lineOf(text, local(tm.value), ''),
         sql: sql ? dedent(sql) : null,
         tableName: tableName ?? null,
         tables: tableName ? [tableName.toLowerCase()] : sql ? tablesOf(sql) : [],
-        subject: sm ? { ...termMap(sm), classes: out(sm, 'class').map((c) => c.value) } : null,
+        subject: sm ? { ...termMap(sm), classes: out(sm, 'class').map((c) => c.value) } : constant ? { kind: 'constant', value: constant.value, iri: true, classes: [] } : null,
         poms,
       };
     });
@@ -133,7 +140,7 @@ export function readCodes(text, path) {
         id: 'codes:' + path + '#' + local(scheme.value),
         name: local(scheme.value),
         file: path,
-        line: lineOf(text, local(scheme.value), 'skos:ConceptScheme'),
+        line: lineOf(text, local(scheme.value), 'a\\s+skos:ConceptScheme'),
         label: label(scheme),
         column,
         table: column?.split('.')[0]?.toLowerCase() ?? null,

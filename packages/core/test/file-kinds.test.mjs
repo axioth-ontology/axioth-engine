@@ -52,3 +52,29 @@ test('readable skips tool folders and files over the limit', () => {
   assert.equal(readable('dist/a.ttl', 10), false);
   assert.equal(readable('image.png', 10), false);
 });
+
+test('an R2RML mapping that never says rr:TriplesMap is a mapping, and an ontology that only talks about R2RML is not', () => {
+  const NS = 'http://www.w3.org/ns/r2rml#', RR = `@prefix rr: <${NS}> .\n`;
+  const mappings = {
+    'logical table': RR + '<#A> rr:logicalTable [ rr:tableName "a" ] ; rr:subjectMap [ rr:template "a/{id}" ] .',
+    'only a subject map': RR + '<#A> rr:subjectMap [ rr:template "a/{id}" ] .',
+    'constant subject': RR + '<#A> rr:subject <http://e/a> .',
+    'another prefix': `PREFIX map: <${NS}>\n<#A> a <http://e/X> ;\n  map:predicateObjectMap [ map:predicate <http://e/p> ] .`,
+    'the empty prefix': `@prefix : <${NS}> .\n<#A> :logicalTable _:t .`,
+    'full IRIs': `<http://e/A> <${NS}logicalTable> _:t .\n_:t <${NS}tableName> "a" .`,
+    'after a comment, quoted marks and a blank subject': RR + '# rr:x\n<#Z> <http://e/note> "a ; \\" b"@en , """x " . y""" . [] rr:logicalTable [ rr:tableName "a" ] .',
+    'the file is broken further on': RR + '<#A> rr:logicalTable [ rr:tableName "a" ] ; rr:subjectMap [ ',
+  };
+  for (const [name, text] of Object.entries(mappings)) for (const path of ['mappings/a.ttl', 'ontology/hub-alignment.ttl', 'data/a.nt']) assert.equal(kindOf(path, text), 'mapping', `${name} ${path}`);
+  const ontologies = {
+    'a comment': RR + '# <#A> rr:logicalTable [ rr:tableName "a" ] .\n<http://e/A> a <http://www.w3.org/2002/07/owl#Class> .',
+    'a string': RR + `<http://e/A> <http://e/note> "<#A> rr:logicalTable [ ]" , 'x ; rr:subjectMap [' , """\n; rr:logicalTable [ rr:tableName "a" ]""" .`,
+    'the terms as subjects and objects': RR + 'rr:logicalTable a <http://www.w3.org/2002/07/owl#ObjectProperty> ; <http://e/of> rr:subjectMap , rr:subject .\n<http://e/p> <http://www.w3.org/2000/01/rdf-schema#subPropertyOf> rr:predicateObjectMap .\n<http://e/l> <http://e/list> ( rr:logicalTable rr:subjectMap rr:subject ) .',
+    'an import': `<http://e/> <http://www.w3.org/2002/07/owl#imports> <${NS}> . <http://e/logicalTable> <http://e/subjectMap> <http://e/x> .`,
+    'rr is something else': '@prefix rr: <http://e/railroad#> .\nrr:line rr:subject rr:north ; rr:logicalTable [ rr:tableName "a" ] .',
+    'other R2RML terms': RR + '<http://e/A> rr:class <http://e/B> .',
+    'RDF/XML': `<rdf:RDF xmlns:rr="${NS}"><owl:Class rdf:about="http://e/A"><rdfs:comment>; rr:logicalTable [ ]</rdfs:comment></owl:Class></rdf:RDF>`,
+  };
+  for (const [name, text] of Object.entries(ontologies)) assert.equal(kindOf('ontology/a.ttl', text), 'ontology', name);
+  assert.equal(kindOf('vendor/r2rml.ttl', mappings['logical table']), 'vendor');
+});
