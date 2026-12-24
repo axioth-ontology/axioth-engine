@@ -357,19 +357,21 @@ test('Ctrl+C in the middle of a refresh: the new login is saved before the progr
   };
   const until = async (check, what) => { for (let i = 0; i < 1000; i++) { if (check()) return; await new Promise((r) => setTimeout(r, 10)); } assert.fail(what()); };
   f.delay = 600;
-  const kept = () => { const s = saved().session; assert.ok(s && f.live.has(s.refreshToken), '저장된 갱신 토큰이 살아 있다'); assert.equal(f.of('/responses').length, 0, '모델은 부르지 않는다'); };
+  // 서버가 토큰을 바꾸는 것까지 기다린 뒤에 본다: 그 전에는 옛 토큰도 아직 살아 있다.
+  const kept = async (n) => { await until(() => f.n > n, () => '서버가 토큰을 바꾸지 않았다'); const s = saved().session; assert.ok(s && f.live.has(s.refreshToken), '저장된 갱신 토큰이 살아 있다'); assert.equal(f.of('/responses').length, 0, '모델은 부르지 않는다'); };
 
   // axioth llm test: 신호가 두 번 와도 저장하고 끝낸다.
   expire(); f.seen = [];
+  let before = f.n;
   const one = start(go('llm', ['test', '--driver', 'chatgpt']));
   await until(() => f.of('/token').length, () => one.out);
   one.kill('SIGINT'); await new Promise((r) => setTimeout(r, 100)); one.kill('SIGINT');
   assert.equal(await one.done, 130, one.out);
   assert.match(one.out, /저장하고 끝냅니다/);
-  kept();
+  await kept(before);
 
   // axioth serve --llm: 두 번째 신호도 저장을 기다린다.
-  expire(); f.seen = [];
+  expire(); f.seen = []; before = f.n;
   const port = 24000 + Math.floor(Math.random() * 2000), DEV = 'http://127.0.0.1:3178';
   const two = start(go('serve', ['--port', String(port), '--llm', '--allow-origin', DEV]));
   await until(() => /끝내려면/.test(two.out), () => two.out);
@@ -380,7 +382,7 @@ test('Ctrl+C in the middle of a refresh: the new login is saved before the progr
   await until(() => f.of('/token').length, () => two.out);
   two.kill('SIGINT'); await new Promise((r) => setTimeout(r, 100)); two.kill('SIGINT');
   await Promise.all([asked, two.done]);
-  kept();
+  await kept(before);
 });
 
 test('a registration that did not finish is used again, once, and a login without the plan is revoked before asking again', async (t) => {
