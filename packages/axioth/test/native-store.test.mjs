@@ -156,9 +156,11 @@ native('an index that is missing, unfinished or from another version is rebuilt 
   console.error = (m) => said.push(m);
   try {
     for (const spoil of [() => rmSync(place, { recursive: true }), () => rmSync(join(place, 'index.json')), () => writeFileSync(join(place, 'index.json'), '{ "engine": "older"')]) { spoil(); assert.equal(await count(), whole); assert.ok(existsSync(join(place, 'index.json'))); }
-    rmSync(place, { recursive: true });
-    // 여럿이 함께 다시 만들어도 하나만 남고 모두 답한다.
-    assert.deepEqual(await Promise.all([count(), count(), count()]), [whole, whole, whole]);
+    // 여럿이 함께 다시 만들어도 하나만 남고 모두 답한다: 늦은 쪽이 먼저 놓인 색인을 지우지 않는다. 만들다 만 것이 놓여 있을 때도 같다.
+    for (let round = 0; round < 6; round++) {
+      if (round % 2) rmSync(join(place, 'index.json')); else rmSync(place, { recursive: true });
+      assert.deepEqual(await Promise.all(Array.from({ length: 8 }, count)), Array(8).fill(whole));
+    }
   } finally { console.error = quiet; }
   assert.ok(said.every((m) => /다시 만듭니다/.test(m)) && said.length >= 4);
   assert.deepEqual(readdirSync(join(load.dir, 'loads')), [load.id]);

@@ -12,7 +12,7 @@ import { mkdir, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/pro
 import { dirname, join } from 'node:path';
 import { ruleAsk, ruleConstruct, ruleUpdate, termSparql } from '@axioth/core/inference';
 import { queryForm } from '@axioth/core/sparql-read';
-import { readJson } from '../config.mjs';
+import { readJson, withLock } from '../config.mjs';
 import { runRules } from './derive.mjs';
 import { VERSION, alive, requireEngine } from './engine.mjs';
 import { MEMORY, runEngine } from './native-process.mjs';
@@ -158,8 +158,13 @@ export async function nativeStore() {
           const home = await scratch(dirname(at));
           try {
             await mark(await build(home, files));
+            // 바꿔 놓는 일은 한 번에 하나만: 확인한 뒤 지우는 사이에 다른 프로세스가 놓은 멀쩡한 색인을 지우지 않게 한다. 만드는 일(몇 분)은 잠그지 않는다.
+            await withLock(`index-${id}.lock`, async () => {
+              if (await stored(place)) return;
+              await rm(place, { recursive: true, force: true, maxRetries: 5 });
+              await rename(home, place);
+            }, { waitMs: 120_000, staleMs: 300_000 });
             s = await stored(place);
-            if (!s) { await rm(place, { recursive: true, force: true, maxRetries: 5 }); await rename(home, place).catch(async (e) => { if (!(await stored(place))) throw e; }); s = await stored(place); }
           } finally { await rm(home, { recursive: true, force: true, maxRetries: 5 }); }
         }
       }
