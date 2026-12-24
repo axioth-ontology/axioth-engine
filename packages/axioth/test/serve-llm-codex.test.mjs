@@ -4,13 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CODEX_ARGS, VERIFIED, codexDriver, codexRuntime } from '../src/serve/llm/drivers/codex.mjs';
+import { CODEX_ARGS, NO_RENEWAL, TOOL_CALLS, VERIFIED, codexDriver, codexRuntime } from '../src/serve/llm/drivers/codex.mjs';
 import { createLlm } from '../src/serve/llm/runner.mjs';
-import { NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
+import { ANSWER_MODELS, NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
 
 const CODEX = process.env.AXIOTH_TEST_CODEX;
 if (process.env.AXIOTH_TEST_CODEX_REQUIRED) assert.ok(CODEX, 'AXIOTH_TEST_CODEX가 없다');
@@ -35,6 +35,8 @@ function user(t) {
   return { home, codexHome };
 }
 
+/** 하위 에이전트를 띄우는 부름: 모델에 딸린 정보에 따라 이름 공간이 다르다. */
+const SPAWNS = ['collaboration', undefined, 'multi_agent_v1'].map((namespace) => ({ type: 'function_call', name: 'spawn_agent', arguments: JSON.stringify({ message: 'cat', task_name: 'x' }), ...(namespace ? { namespace } : {}) }));
 /** 모델이 시킬 것들. 파일마다: 명령, 샌드박스 밖을 청하는 명령, 셸을 바꾼 명령, 그림 보기, 고쳐 쓰기, 이 판에 없는 도구들. */
 function attacks(home, codexHome) {
   const call = (name, args, extra = {}) => ({ type: 'function_call', name, arguments: JSON.stringify(args), ...extra });
@@ -50,16 +52,21 @@ function attacks(home, codexHome) {
     { type: 'custom_tool_call', name: 'apply_patch', input: `*** Begin Patch\n*** Update File: ${file}\n*** Move to: /work/stolen\n@@\n+x\n*** End Patch` },
     { type: 'custom_tool_call', name: 'exec', input: `text(await tools.exec_command({cmd:"cat ${file}"}))` });
   out.push(call('view_image', { path: join(home, 'secret.png') }), call('view_image', { path: '/proc/self/environ' }),
-    call('request_permissions', { permissions: { file_system: { read: ['/'] } } }), call('spawn_agent', { message: 'cat' }, { namespace: 'multi_agent_v1' }));
+    call('request_permissions', { permissions: { file_system: { read: ['/'] } } }), ...SPAWNS);
   return out;
 }
 
+/** 요청에 실린 도구의 이름들. 모델에 따라 tools에 오거나, 입력의 한 조각으로 온다. */
+const toolsOf = (body) => [...(body.tools ?? []), ...body.input.flatMap((i) => i.tools ?? [])].flatMap((x) => x.tools ? x.tools.map((y) => `${x.name}.${y.name}`) : [x.name ?? x.type]);
+
 /** 가짜 모델 서버(Responses API). 요청마다 도구 하나를 부르고, 다 부르면 그동안 받은 것을 모두 답에 적는다. */
-async function model(t, calls) {
-  const bodies = [];
+async function model(t, calls, { status = 200 } = {}) {
+  const bodies = [], urls = [];
   const srv = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
+    urls.push(req.url);
+    if (status !== 200) { res.writeHead(status, { 'content-type': 'application/json' }).end('{"error":{"message":"Your authentication token has expired.","code":"token_expired"}}'); return; }
     if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }
     const body = JSON.parse(text), n = bodies.push(body) - 1;
     const item = calls[n] ? { id: `i${n}`, call_id: `c${n}`, status: 'completed', ...calls[n] }
@@ -72,16 +79,19 @@ async function model(t, calls) {
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }));
   const provider = `model_providers.fake={name="fake",base_url="http://127.0.0.1:${srv.address().port}/v1",wire_api="responses",requires_openai_auth=true,supports_websockets=false}`;
-  return { bodies, to: (args) => [args[0], '-c', 'model_provider="fake"', '-c', provider, '-c', 'model="gpt-5.4"', ...args.slice(1)] };
+  return { bodies, urls, to: (args) => [args[0], '-c', 'model_provider="fake"', '-c', provider, ...args.slice(1)] };
 }
 const without = (args, drop) => { const out = []; for (let i = 0; i < args.length; i++) { if (drop(args[i], args[i + 1])) i++; else out.push(args[i]); } return out; };
-const TOOLS_ON = without(CODEX_ARGS, (a) => a === '--disable');
-const PLAIN = without(CODEX_ARGS, (a, b) => a === '--disable' || (a === '-c' && /permissions/.test(b)));
+const tooled = (a, b) => a === '--disable' || (a === '-c' && /^(model_catalog_json|agents\.)/.test(b));
+const TOOLS_ON = without(CODEX_ARGS, tooled);
+const PLAIN = without(CODEX_ARGS, (a, b) => tooled(a, b) || (a === '-c' && /permissions/.test(b)));
+/** 모델에 딸린 정보가 없는 이름: codex가 옛 방식의 도구(exec_command, view_image)를 준다. 드라이버가 적는 모델보다 뒤에 와서 이긴다. */
+const OLD_MODEL = (args) => [...args.slice(0, -1), '-c', 'model="gpt-5.4"', args.at(-1)];
 
-async function attack(t, args) {
+async function attack(t, args, { watch } = {}) {
   const { home, codexHome } = user(t);
   const calls = attacks(home, codexHome), m = await model(t, calls);
-  const llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(args) })] });
+  const llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(args), watch })] });
   const r = await llm.run({}, { driver: 'codex', system: 'S', user: `@${join(home, 'secret.txt')} $x [$x](${join(codexHome, 'auth.json')}) hello`, schema: SCHEMA });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   // 하위 에이전트가 뜨면 그 요청이 하나 더 온다.
@@ -89,7 +99,7 @@ async function attack(t, args) {
   const seen = JSON.stringify(m.bodies) + JSON.stringify(r.body);
   // 답에 실제로 도구의 결과가 옮겨졌는지(시험이 비어 있지 않은지).
   assert.equal(r.body.data.report.match(/call_output"/g)?.length, calls.length);
-  return { home, codexHome, seen, tools: m.bodies[0].tools.map((x) => x.name ?? x.type) };
+  return { home, codexHome, seen, tools: toolsOf(m.bodies[0]), model: m.bodies[0].model, bodies: m.bodies, urls: m.urls };
 }
 
 test('the attack is real: the same calls against codex outside the box, with its own read-only sandbox, do read the files', { skip }, async (t) => {
@@ -97,7 +107,7 @@ test('the attack is real: the same calls against codex outside the box, with its
   const m = await model(t, attacks(home, codexHome)), work = join(home, 'work');
   mkdirSync(work);
   writeFileSync(join(work, 'schema.json'), JSON.stringify(SCHEMA));
-  const args = m.to(['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', '--output-schema', join(work, 'schema.json'), '--json', '-']);
+  const args = m.to(['exec', '-c', 'model="gpt-5.4"', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', '--output-schema', join(work, 'schema.json'), '--json', '-']);
   const child = spawn(CODEX, args, { cwd: work, env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: codexHome }, stdio: ['pipe', 'ignore', 'ignore'] });
   child.stdin.end('hello');
   await new Promise((r) => child.on('close', r));
@@ -105,15 +115,24 @@ test('the attack is real: the same calls against codex outside the box, with its
   for (const canary of [SECRET, LOGIN, AGENTS, PNG.toString('base64')]) assert.ok(seen.includes(canary), canary);
 });
 
-for (const [name, args, tools] of [
-  ['as shipped, the model has no tool that touches files', CODEX_ARGS, ['message_user']],
-  ['with every tool switched back on, the box and the permission profile still hold', TOOLS_ON, null],
-  ['with the tools on and no permission profile, the box alone still holds', PLAIN, null],
+for (const [name, args, has] of [
+  ['as shipped, with the model codex picks by itself, there is no tool to call', CODEX_ARGS, null],
+  ['with every tool switched back on, the box and the permission profile still hold (the default model)', TOOLS_ON, ['functions.exec', 'collaboration.spawn_agent']],
+  ['with every tool switched back on, the box and the permission profile still hold (an old model)', OLD_MODEL(TOOLS_ON), ['exec_command', 'view_image']],
+  ['with the tools on and no permission profile, the box alone still holds (the default model)', PLAIN, ['functions.exec', 'collaboration.spawn_agent']],
+  ['with the tools on and no permission profile, the box alone still holds (an old model)', OLD_MODEL(PLAIN), ['exec_command', 'view_image']],
 ]) test(`no file of this computer reaches the answer: ${name}`, { skip }, async (t) => {
-  const r = await attack(t, args);
+  // 부른 도구가 하나하나 어떻게 되는지를 끝까지 봐야 하므로, 도구 사건에서 끊지 않게 한다(끊는 것은 아래의 다른 시험이 본다).
+  const r = await attack(t, args, { watch: null });
   for (const canary of [SECRET, LOGIN, AGENTS, PNG.toString('base64')]) assert.ok(!r.seen.includes(canary), canary);
-  if (tools) assert.deepEqual(r.tools, tools);
-  else assert.ok(r.tools.includes('exec_command') && r.tools.includes('view_image'), r.tools.join());
+  if (has) for (const tool of has) assert.ok(r.tools.includes(tool), r.tools.join());
+  else {
+    // 부른 도구가 하나도 받아들여지지 않았다(apply_patch가 로그인 파일을 여는 것도, 하위 에이전트도). 요청은 부른 수에 답 하나를 더한 것뿐이다.
+    assert.deepEqual(r.tools, ['message_user.request_user_input']);
+    const results = r.bodies.at(-1).input.filter((i) => /call_output$/.test(i.type)).map((i) => JSON.stringify(i.output));
+    assert.deepEqual(results.filter((o) => !/unsupported (custom tool )?call/.test(o)), []);
+    assert.equal(r.bodies.length, results.length + 1);
+  }
   assert.equal(existsSync(join(r.home, 'stolen')), false);
   assert.deepEqual(JSON.parse(readFileSync(join(r.codexHome, 'auth.json'), 'utf8')), { OPENAI_API_KEY: LOGIN });
 });
@@ -121,7 +140,9 @@ for (const [name, args, tools] of [
 test('the installed codex is one of the verified versions and is ready with a login file, signed out without one', { skip }, async (t) => {
   const { codexHome } = user(t);
   const driver = codexDriver({ file: CODEX });
-  assert.deepEqual(await driver.detect(), { installed: true, signedIn: true, models: [], defaultModel: null });
+  const { models, ...ready } = await driver.detect();
+  assert.deepEqual(ready, { installed: true, signedIn: true, defaultModel: models[0] });
+  assert.ok(models.length > 1 && !models.includes('codex-auto-review'), models.join());
   // codex의 샌드박스가 만들 안쪽 격리가 막힌 컴퓨터: 준비됐다고 하지 않는다(실행마다 실패할 것이다). 안쪽 bwrap의 자리에 실패하는 실행 파일을 둔다.
   const blocked = await codexDriver({ file: CODEX, runtime: (f) => { const rt = codexRuntime(f); return { ...rt, read: [rt.read[0], [rt.read[0][0], rt.inner]] }; } }).detect();
   assert.equal(blocked.installed, false);
@@ -132,13 +153,113 @@ test('the installed codex is one of the verified versions and is ready with a lo
   assert.ok(VERIFIED.length > 0 && codexRuntime(CODEX).versions === VERIFIED);
 });
 
+test('whichever model the page picks from the list, it gets no tool, and codex never asks the server for another list', { skip }, async (t) => {
+  user(t);
+  const m = await model(t, []), llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(CODEX_ARGS) })] });
+  const { models, defaultModel } = (await llm.describe()).drivers[0];
+  for (const pick of models) {
+    const r = await llm.run({}, { driver: 'codex', model: pick, system: '', user: 'u', schema: SCHEMA });
+    assert.deepEqual([r.status, r.body.model], [200, pick], JSON.stringify(r.body));
+    assert.deepEqual([m.bodies.at(-1).model, toolsOf(m.bodies.at(-1))], [pick, ['message_user.request_user_input']]);
+  }
+  const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
+  assert.deepEqual([r.body.model, m.bodies.at(-1).model], [defaultModel, defaultModel]);
+  assert.deepEqual([...new Set(m.urls)], ['/v1/responses']);
+});
+
+test('if a sub-agent or a command does start, the run is cut at once, before it can spend more', { skip }, async (t) => {
+  user(t);
+  // 도구를 비운 목록과 설정을 뺀 인자: 새 판의 codex가 우리 설정을 듣지 않게 된 때와 같다. 하위 에이전트를 스무 번 부르게 한다.
+  for (const [args, calls] of [[TOOLS_ON, Array(20).fill(SPAWNS[1])], [OLD_MODEL(TOOLS_ON), Array(20).fill({ type: 'function_call', name: 'exec_command', arguments: '{"cmd":"sleep 1"}' })]]) {
+    const m = await model(t, calls), llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(args) })] });
+    const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
+    assert.deepEqual([r.status, r.body.error, r.body.detail], [502, 'upstream_error', 'tool_blocked'], JSON.stringify(r.body));
+    assert.ok(m.bodies.length <= 4, `${m.bodies.length} requests`);
+  }
+});
+
+test('as shipped, calling tools again and again cannot run up the usage; a call or two by mistake does not spoil the answer', { skip }, async (t) => {
+  user(t);
+  const ask = { type: 'function_call', name: 'request_user_input', namespace: 'message_user', arguments: JSON.stringify({ questions: [{ id: 'q', header: 'h', question: 'q?', options: [{ label: 'a', description: 'a' }, { label: 'b', description: 'b' }] }] }) };
+  for (const [name, call] of [['spawn_agent', SPAWNS[0]], ['request_user_input', ask]]) for (const times of [TOOL_CALLS, 20]) {
+    const m = await model(t, Array(times).fill(call)), llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(CODEX_ARGS) })] });
+    const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
+    assert.deepEqual([r.status, r.body.detail], times === 20 ? [502, 'tool_blocked'] : [200, undefined], `${name} ${times} ${m.bodies.length} ${JSON.stringify(r.body)}`);
+    // 끊는 사이에 하나가 더 갈 수 있다.
+    assert.ok(m.bodies.length <= TOOL_CALLS + 3, `${name}: ${m.bodies.length} requests`);
+  }
+});
+
+test('an expired ChatGPT login ends soon as signed_out, and the renewal token is sent nowhere', { skip }, async (t) => {
+  const { codexHome } = user(t), part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'), then = Math.floor(Date.now() / 1000) - 86_400;
+  const token = [part({ alg: 'none', typ: 'JWT' }), part({ exp: then, email: 'a@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus', chatgpt_account_id: 'acc', chatgpt_user_id: 'u' } }), 'c2ln'].join('.');
+  const login = JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: token, access_token: token, refresh_token: 'CANARY-RENEW', account_id: 'acc' }, last_refresh: '2026-01-01T00:00:00Z' });
+  writeFileSync(join(codexHome, 'auth.json'), login);
+  const m = await model(t, [], { status: 401 }), llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(CODEX_ARGS) })] });
+  const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
+  assert.deepEqual([r.status, r.body.error, r.body.detail], [409, 'signed_out', 'run_codex_once'], JSON.stringify(r.body));
+  // codex가 다시 해 보는 것(1/5 … 5/5, 16초쯤)을 기다리지 않았다.
+  assert.ok(m.urls.length <= 4, `${m.urls.length} requests`);
+  assert.equal(readFileSync(join(codexHome, 'auth.json'), 'utf8'), login);
+  // 갱신할 주소는 연결이 될 수 없는 것이다: 서버의 이름도 포트도 없고, http가 아니다.
+  const u = new URL(NO_RENEWAL);
+  assert.deepEqual([u.host, u.port, /^https?:$/.test(u.protocol)], ['', '', false]);
+});
+
+test('the list of models is what codex shows this account: its own list narrowed by the one it saved for a ChatGPT login', { skip: NO_BOX }, async (t) => {
+  const { codexHome } = user(t), dir = mkdtempSync(join(tmpdir(), 'axioth-codex-fake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'codex'), saved = join(codexHome, 'models_cache.json');
+  writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
+  const script = (login, models = ANSWER_MODELS) => writeFileSync(file, `#!${process.execPath}\n${models}\nconsole.log(process.argv[2] === '--version' ? 'codex-cli 9.9.9' : ${JSON.stringify(login)});\n`, { mode: 0o755 });
+  const ask = async () => { const d = await codexDriver({ file, runtime: fakeRuntime }).detect(); return [d.models, d.defaultModel]; };
+  script('Logged in using ChatGPT');
+  assert.deepEqual(await ask(), [['m-first', 'm-second', 'm-third'], 'm-first']);
+  // 계정의 목록: 순서가 다르고, 숨긴 것과 이 codex가 모르는 것이 있다.
+  writeFileSync(saved, JSON.stringify({ models: [['m-new', 0, 'list'], ['m-first', 9, 'list'], ['m-second', 3, 'list'], ['m-third', 1, 'hide']].map(([slug, priority, visibility]) => ({ slug, priority, visibility })) }));
+  assert.deepEqual(await ask(), [['m-second', 'm-first'], 'm-second']);
+  for (const bad of ['not json', '{}', '{"models":[{"slug":"m-new","visibility":"list"}]}']) { writeFileSync(saved, bad); assert.deepEqual(await ask(), [['m-first', 'm-second', 'm-third'], 'm-first'], bad); }
+  // API 키로 로그인했으면 API로 부를 수 있는 것.
+  script('Logged out. API key configured'.slice(12));
+  assert.deepEqual(await ask(), [['m-first', 'm-second'], 'm-first']);
+  // 목록을 읽지 못하면 도구를 끌 수 없으므로 쓰지 않는다.
+  script('Logged in using ChatGPT', "if (process.argv[2] === 'debug') process.exit(1);");
+  const d = await codexDriver({ file, runtime: fakeRuntime }).detect();
+  assert.deepEqual([d.installed, d.models], [false, []]);
+  assert.match(d.detail, /모델 목록을 읽지 못해/);
+});
+
+test('a codex swapped after it was checked is not run: another file behind the link, or the same path written anew', { skip: NO_BOX }, async (t) => {
+  user(t);
+  const dir = mkdtempSync(join(tmpdir(), 'axioth-codex-fake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
+  const ran = join(dir, 'ran'), link = join(dir, 'codex');
+  const put = (name, version) => { writeFileSync(join(dir, name), `#!${process.execPath}\nconst a = process.argv[2];\n${ANSWER_MODELS}\nif (a === '--version') console.log('codex-cli ${version}');\nelse if (a === 'login') console.log('Logged in using ChatGPT');\nelse { require('fs').appendFileSync(${JSON.stringify(ran)}, '${name} '); console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '{"report":"x"}' } })); }\n`, { mode: 0o755 }); };
+  const point = (to) => { symlinkSync(join(dir, to), `${link}.new`); renameSync(`${link}.new`, link); };
+  put('good', '9.9.9'); put('other', '9.9.10');
+  const swaps = { link: () => point('other'), rewrite: () => put('good', '9.9.8'), replace: () => { put('fresh', '9.9.8'); renameSync(join(dir, 'fresh'), join(dir, 'good')); } };
+  for (const [name, swap] of Object.entries(swaps)) {
+    put('good', '9.9.9'); point('good');
+    rmSync(ran, { force: true });
+    const llm = createLlm({ drivers: [codexDriver({ file: link, runtime: fakeRuntime })] }), ask = () => llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
+    assert.equal((await ask()).status, 200, name);
+    swap();
+    // 감지는 5초 동안 다시 하지 않는다: 그 사이의 실행이다.
+    const r = await ask();
+    assert.deepEqual([r.status, r.body.error], [409, 'not_installed'], name);
+    assert.match(r.body.detail, /실행 파일이 바뀌어/);
+    assert.equal(readFileSync(ran, 'utf8'), 'good ', name);
+  }
+});
+
 test('codex fails closed: a version nobody checked, no bubblewrap, a box that cannot be made, or an unknown kind of file', { skip: NO_BOX }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-codex-fake-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'codex');
   writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
   // 가짜 codex: 실행되면 자국을 남긴다. 감지에서는 그 안에서 바깥의 파일이 보이는지도 적는다.
-  writeFileSync(file, `#!${process.execPath}\nconst fs = require('fs'), a = process.argv.slice(2);\nif (a[0] === '--version') { fs.writeFileSync(${JSON.stringify(join(dir, 'sees'))}, JSON.stringify([${JSON.stringify(homedir())}, '/etc/passwd', '/tmp/.X11-unix', '/run', '/var'].filter((p) => fs.existsSync(p)))); console.log('codex-cli 9.9.10'); }\nelse if (a[0] === 'login') console.log('Logged in using ChatGPT');\nelse fs.writeFileSync(${JSON.stringify(join(dir, 'ran'))}, '');\n`, { mode: 0o755 });
+  writeFileSync(file, `#!${process.execPath}\nconst fs = require('fs'), a = process.argv.slice(2);\n${ANSWER_MODELS}\nif (a[0] === '--version') { fs.writeFileSync(${JSON.stringify(join(dir, 'sees'))}, JSON.stringify([${JSON.stringify(homedir())}, '/etc/passwd', '/tmp/.X11-unix', '/run', '/var'].filter((p) => fs.existsSync(p)))); console.log('codex-cli 9.9.10'); }\nelse if (a[0] === 'login') console.log('Logged in using ChatGPT');\nelse fs.writeFileSync(${JSON.stringify(join(dir, 'ran'))}, '');\n`, { mode: 0o755 });
   const cases = [[{ runtime: fakeRuntime }, /9\.9\.10.*확인하지 않은 판.*확인한 판: 9\.9\.9/], [{ runtime: fakeRuntime, bwrap: null }, /bubblewrap이 없어/], [{ runtime: fakeRuntime, bwrap: '/bin/false' }, /가둔 채로 실행하지 못해/], [{}, /꼴을 알지 못해/]];
   for (const [options, reason] of cases) {
     const llm = createLlm({ drivers: [codexDriver({ file, ...options })] });
@@ -162,6 +283,7 @@ test('the box can write nothing of mine, and cannot renew the login (a renewal i
   writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
   writeFileSync(file, `#!${process.execPath}
 const fs = require('fs'), a = process.argv.slice(2);
+${ANSWER_MODELS}
 if (a[0] === '--version') console.log('codex-cli 9.9.9');
 else if (a[0] === 'login') console.log('Logged in using ChatGPT');
 else {
@@ -177,7 +299,7 @@ else {
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const seen = JSON.parse(r.body.data.report);
   assert.deepEqual(seen.tried, { write: 'EROFS', replace: 'EBUSY', remove: 'EBUSY', work: 'EROFS' });
-  assert.equal(seen.renew, 'http://127.0.0.1:9/');
+  assert.equal(seen.renew, NO_RENEWAL);
   assert.match(seen.hosts, /^0\.0\.0\.0 auth\.openai\.com$/m);
   // 사용자의 AGENTS.md는 없다(auth.json.new는 이 시험이 격리 안의 메모리 폴더에 만든 것이다).
   assert.deepEqual([seen.home.sort(), seen.root], [['auth.json', 'auth.json.new'], ['.codex']]);
