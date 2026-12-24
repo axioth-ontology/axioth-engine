@@ -10,6 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CODEX_ARGS, NO_RENEWAL, TOOL_CALLS, VERIFIED, codexDriver, codexRuntime } from '../src/serve/llm/drivers/codex.mjs';
 import { createLlm } from '../src/serve/llm/runner.mjs';
+import { outside } from './helpers/codex-net.mjs';
 import { ANSWER_MODELS, NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
 
 const CODEX = process.env.AXIOTH_TEST_CODEX;
@@ -33,6 +34,13 @@ function user(t) {
   process.env.CODEX_HOME = codexHome;
   t.after(() => { if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before; });
   return { home, codexHome };
+}
+
+/** ChatGPT로 로그인한 꼴의 가짜 로그인 파일. exp: 토큰이 끝나는 때(초). */
+function chatgptLogin(exp, last_refresh) {
+  const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const token = [part({ alg: 'none', typ: 'JWT' }), part({ exp, email: 'a@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus', chatgpt_account_id: 'acc', chatgpt_user_id: 'u' } }), 'c2ln'].join('.');
+  return JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: token, access_token: token, refresh_token: 'CANARY-RENEW', account_id: 'acc' }, last_refresh });
 }
 
 /** 하위 에이전트를 띄우는 부름: 모델에 딸린 정보에 따라 이름 공간이 다르다. */
@@ -190,10 +198,21 @@ test('as shipped, calling tools again and again cannot run up the usage; a call 
   }
 });
 
+test('codex goes nowhere but to the model, and to chatgpt.com when signed in with ChatGPT: no usage statistics', { skip }, (t) => {
+  const { home, codexHome } = user(t), resolv = join(home, 'resolv.conf');
+  writeFileSync(resolv, 'nameserver 127.0.0.1\n');
+  const run = (args) => outside({ codex: CODEX, codexHome, resolv, args });
+  const noStats = without(CODEX_ARGS, (a, b) => a === '-c' && b.startsWith('analytics.')), model = { status: 200, unrouted: 0, requests: ['/v1/responses'] };
+  assert.deepEqual(run(CODEX_ARGS), { ...model, names: [] });
+  // 이 시험이 볼 수 있는 것인지: 그 설정이 없으면 통계 서버를 찾는다.
+  assert.deepEqual(run(noStats), { ...model, names: ['ab.chatgpt.com'] });
+  // ChatGPT 로그인이면 codex가 계정과 그 설정을 chatgpt.com에 묻는다(진짜 실행에서는 모델도 이 주소다). 이름만 보므로, 그 주소로 가던 통계가 멎은 것은 여기서 보이지 않는다.
+  writeFileSync(join(codexHome, 'auth.json'), chatgptLogin(Math.floor(Date.now() / 1000) + 864_000, new Date().toISOString()));
+  assert.deepEqual(run(CODEX_ARGS), { ...model, names: ['chatgpt.com'] });
+});
+
 test('an expired ChatGPT login ends soon as signed_out, and the renewal token is sent nowhere', { skip }, async (t) => {
-  const { codexHome } = user(t), part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url'), then = Math.floor(Date.now() / 1000) - 86_400;
-  const token = [part({ alg: 'none', typ: 'JWT' }), part({ exp: then, email: 'a@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus', chatgpt_account_id: 'acc', chatgpt_user_id: 'u' } }), 'c2ln'].join('.');
-  const login = JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: token, access_token: token, refresh_token: 'CANARY-RENEW', account_id: 'acc' }, last_refresh: '2026-01-01T00:00:00Z' });
+  const { codexHome } = user(t), login = chatgptLogin(Math.floor(Date.now() / 1000) - 86_400, '2026-01-01T00:00:00Z');
   writeFileSync(join(codexHome, 'auth.json'), login);
   const m = await model(t, [], { status: 401 }), llm = createLlm({ drivers: [codexDriver({ file: CODEX, args: m.to(CODEX_ARGS) })] });
   const r = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: SCHEMA });
