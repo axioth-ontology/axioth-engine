@@ -1,7 +1,7 @@
 // 이 컴퓨터에만 두는 설정: 로그인 토큰(credentials.json)과 DB 연결(connections.json). Workspace 명령과 db 명령이 함께 쓴다.
 // 위치는 $AXIOTH_CONFIG_DIR, 없으면 $XDG_CONFIG_HOME/axioth, 없으면 ~/.config/axioth다.
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,6 +17,19 @@ export async function readJson(file) {
     if (e.code === 'ENOENT') return null;
     throw new Error(`${file} is not valid JSON: ${e.message}`);
   }
+}
+
+/**
+ * 비밀값이 든 파일을 다른 사용자도 읽을 수 있게 넓혀져 있으면 0600으로 되돌린다. Windows에는 이 권한이 없다.
+ * @returns {Promise<'tight' | 'tightened' | 'stuck'>} stuck: 되돌리지 못했다(권한을 지원하지 않는 디스크, 다른 사용자의 파일)
+ */
+export async function tightenSecret(file) {
+  const loose = async () => process.platform !== 'win32' && Boolean((await stat(file)).mode & 0o077);
+  try {
+    if (!(await loose())) return 'tight';
+    await chmod(file, 0o600);
+    return (await loose()) ? 'stuck' : 'tightened';
+  } catch (e) { return e.code === 'ENOENT' ? 'tight' : 'stuck'; }
 }
 
 /** 비밀값이 든 설정 파일을 쓴다: 폴더는 0700, 파일은 0600. 쓴 파일의 경로를 돌려준다. */
