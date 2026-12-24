@@ -478,6 +478,8 @@ axioth llm logout chatgpt                               # 해지하고 토큰을
 axioth llm key set anthropic --model claude-haiku-5-5   # API 키를 이 컴퓨터에 넣는다(키는 묻는 말에 답하거나 표준 입력으로)
 axioth llm use anthropic                                # 준비된 것이 여럿일 때 먼저 쓸 것
 axioth llm test                                         # 짧은 질문 하나를 보내 본다(사용량을 한 번 쓴다)
+axioth llm browsers                                     # 코드 없이 다시 연결할 수 있게 기억된 브라우저
+axioth llm browsers forget <이름>                       # 하나를 끊는다. 모두 끊으려면 --all
 axioth serve --llm                                      # 켠다. 주지 않으면 /v1/llm 주소가 없다(404)
 axioth serve --llm --llm-hourly 20                      # 한 시간에 20번까지
 axioth serve --llm --llm-chatgpt-origin http://localhost:3000   # 이 컴퓨터에서 개발하는 Workspace도 ChatGPT 로그인을 쓰게 한다
@@ -489,7 +491,56 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 - **내 자격으로, 내 컴퓨터에서 나간다.** 글은 내가 고른 AI의 제공자에게만 간다(로컬 모델이면 어디로도 가지 않는다). Axioth의 서버를 거치지 않는다.
 - **뜻을 모른다.** 프롬프트도 기능 이름도 이 프로그램에 들어 있지 않다. 받은 글을 디스크에도 기록에도 남기지 않는다.
 - **그래프와 이어지지 않는다.** `llm:run`은 그래프도 DB도 읽지 못하고, LLM 실행 안에서 그래프를 조회하는 길이 없다. 질의 결과가 AI로 가지 않는다는 원칙은 그대로다.
+- **고르면 브라우저를 30일 기억한다.** 아래 "브라우저 기억하기".
 - **읽는 범위와 따로 승인한다.** 짝짓기 때 터미널에 `llm:run  내 AI에 요청 보내기(…내 계정의 사용량을 씁니다)`가 보인다.
+
+#### 브라우저 기억하기
+
+연결할 때 페이지에서 "이 브라우저 기억"을 고르면, 새로 고치거나 새 탭을 열거나 `axioth serve`를 다시 띄워도 코드 없이 AI에 다시 연결된다. 고르지 않으면 탭을 닫을 때 끊긴다.
+
+- **`llm:run`만** 기억한다. 그래프와 DB는 언제나 코드가 필요하다.
+- **30일**이다. 짝지은 때부터 세고, 써도 늘지 않는다.
+- 기억을 청한 것은 터미널에 코드와 함께 보인다. 다시 연결될 때도 한 줄이 뜬다.
+- 끊는 명령은 `axioth llm browsers forget <이름>`이다. 떠 있는 `axioth serve`에도 바로 통하고, 돌던 실행도 멈춘다. 그 기억을 만든 연결도 함께 끊긴다.
+- `--llm` 없이 띄우면 기억된 브라우저도 AI를 쓰지 못한다. 기억은 남아 있다.
+- 브라우저에는 토큰이 남지 않는다. 꺼낼 수 없는 키만 있다. 이 컴퓨터에는 `remembered.json`(0600)에 브라우저의 공개 키와 이 프로그램의 키가 있다. 이 파일이나 폴더를 나만 쓰게 만들 수 없으면 기억하지 않는다.
+- 다시 연결할 때 양쪽이 서로를 확인한다. 같은 포트를 다른 프로그램이 잡고 있으면 페이지가 그만둔다.
+
+페이지는 `@axioth/core/pairing`의 함수만 쓴다.
+
+```js
+import { forgetLocal, pairWithLocal, reconnectLocal, rememberedLocal } from '@axioth/core/pairing';
+
+const kept = await rememberedLocal({ account });              // { port, createdAt, expiresAt } 또는 null. 프로그램을 부르지 않는다
+const session = kept ? await reconnectLocal({ account })      // 코드 없이. 범위는 llm:run뿐
+  : await pairWithLocal({ port, scopes: ['llm:run'], remember: true, account, readCode });
+session.remembered;                                           // { expiresAt } 또는 null
+session.rememberProblem;                                      // remember를 줬을 때: null | 'unsupported' | 'program' | 'storage'
+await forgetLocal({ account, session });                      // { program }. 양쪽에서 지우고 끊는다
+```
+
+- `account`는 한 브라우저를 여럿이 쓸 때 기억을 가르는 이름이다(예: 로그인한 사람의 ID). 브라우저 밖으로 나가지 않는다.
+- 기억하지 못해도 짝짓기는 된다. `unsupported`는 프로그램이 옛 판이고, `program`은 프로그램이, `storage`는 브라우저가 저장하지 못한 것이다. `readCode`가 받는 `remember`로 코드를 입력하기 전에도 알 수 있다.
+- 다시 연결해 받은 토큰은 한 시간 산다. 401이면 `reconnectLocal`을 다시 부른다.
+- `reconnectLocal`이 던지는 `PairingError`의 `reason`: `none`(기억이 없거나 지남. 부르지 않았다), `forgotten`(프로그램이 모른다. 코드로 다시), `llm`(`--llm` 없이 떠 있다), `server`(전에 짝지은 프로그램이 아니다), `version`(옛 판이다), `refused`(429면 잠시 뒤에), `unreachable`, `timeout`, `aborted`.
+- `GET /v1/status`의 `remember`가 `"axioth-remember/1"`이면 기억을 지원한다. `--llm`으로 띄웠을 때만 있다. 다시 연결한 토큰으로 보면 `project`, `load`, `db`가 없다.
+
+```
+페이지   → POST /v1/pair            { …, remember: { version, key } }      key: 페이지의 공개 키(P-256, raw, base64url)
+프로그램 → 202                      { …, remember: { version, memory, key } }   저장할 수 없으면 null. 짝짓기의 기록에 네 줄이 붙는다: 버전, 페이지의 키, memory, 프로그램의 키
+프로그램 → 200 (/v1/pair/token)     { …, remember: { expiresAt } }
+
+페이지   → POST /v1/remember        { memory, client, version }
+프로그램 → 200                      { request, server, version, proof }    proof: "program\n" + 기록의 서명
+페이지   → POST /v1/remember/token  { request, proof }                     proof: "page\n" + 기록의 서명
+프로그램 → 200                      { token, scopes, expiresAt, proof }    proof: "token\n" + 기록 + "\n" + 토큰의 서명
+페이지   → POST /v1/remember/forget (토큰으로)
+```
+
+- 기록 = `axioth-remember/1`, 출처, 페이지가 부른 주소, `memory`, `request`, `client`, `server`, `llm:run`을 줄바꿈으로 이은 글. 서명은 ECDSA P-256, SHA-256이다.
+- 거절: 모르는 기억은 404 `unknown`(끊음, 만료, 다른 출처가 모두 같다), `--llm`이 꺼졌으면 409 `no_llm`, 한 출처가 1분에 6번을 넘으면 429 `too_many`, 서명이 틀리면 403 `proof`.
+
+왜 이렇게 했는지와 남는 약점은 ADR 0037에 있다.
 
 **드라이버**(AI 하나를 부르는 방법)는 코드에 적힌 등록부(`src/serve/llm/drivers/index.mjs`)에서만 나온다. 한 줄이 플랫폼 하나다. `GET /v1/llm`이 그 목록을 플랫폼마다의 상태(깔려 있는가, 로그인했거나 키가 있는가, 고를 모델)와 함께 돌려주고, 페이지는 준비된 것 가운데서 고른다.
 

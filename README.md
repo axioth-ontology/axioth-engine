@@ -51,7 +51,7 @@ With your own PostgreSQL and an R2RML mapping in the project folder, the next st
 | `axioth query` | Read-only SPARQL on the local graph |
 | `axioth infer`, `explain` | Re-runs inference; says whether a fact was stated or inferred, and from what |
 | `axioth serve` | Read-only API on 127.0.0.1 for pages in your browser |
-| `axioth llm`, `serve --llm` | Lets a paired page run a prompt on your own AI. Off by default |
+| `axioth llm`, `serve --llm` | Lets a paired page run a prompt on your own AI. Off by default. A page may ask to be remembered for 30 days; `axioth llm browsers` lists and ends these |
 | `axioth mcp` | MCP server for your agent. Row values are withheld unless you turn them on |
 | `axioth publish` | Sends chosen classes to a Workspace project, after showing them and asking |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | Keeps a repository's model files in step with a Workspace project |
