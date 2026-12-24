@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Parser } from 'n3';
 import { SNAPSHOT_LIMITS, checkManifest, checkParts } from '@axioth/core/snapshot';
 import { storeDir } from '../src/loads.mjs';
-import { buildSnapshot, survey } from '../src/publish/build.mjs';
+import { buildSnapshot, survey as surveyWith } from '../src/publish/build.mjs';
 import { sendSnapshot } from '../src/publish/send.mjs';
 import { Workspace } from '../src/workspace/sdk.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
@@ -32,13 +32,16 @@ async function setup(t, { workspace, load = {} } = {}) {
   const ws = await fakeWorkspace(t, workspace);
   writeFileSync(join(box.project, '.axioth', 'project.json'), JSON.stringify({ url: ws.url, project: PROJECT, name: 'x', dir: '.' }));
   const made = await makeLoad(box.project, { model: MODEL, data: DATA, ...load });
-  const env = { ...box.env, AXIOTH_TOKEN: TOKEN };
+  // 토큰은 사람이 정한 주소에만 가고, --yes에는 받을 프로젝트를 적어야 한다. 그것을 시험하는 곳에서는 이 둘을 뺀다.
+  const env = { ...box.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT };
   const run = (args, { cwd = box.project, extra = {} } = {}) => new Promise((done) => {
     execFile(process.execPath, [bin, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf8' }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
   });
   return { ...box, ws, load: made, env, run, manifest: () => JSON.parse(ws.files.get(MANIFEST).text) };
 }
 const quads = (ws) => [...ws.files].filter(([p]) => p.endsWith('.nt')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
+const KEY = Buffer.alloc(32, 7);
+const survey = (files) => surveyWith(files, KEY);
 const everything = (ws) => ws.requests.map((r) => JSON.stringify(r.body ?? '')).join('\n');
 
 test('nothing is made or sent until classes are named, and a name that fits nothing stops everything', async (t) => {
@@ -132,7 +135,8 @@ test('an excluded property does not come back under another name through inferen
   assert.deepEqual([m.excludedProperties, m.inference.without], [[e('email')], [e('email')]]);
   assert.ok(quads(ws).some((q) => q.predicate.value === e('wrote')), '상관없는 추론은 그대로다');
   // 적은 속성만 담기.
-  assert.equal((await run(['publish', '--class', 'Person', '--property', 'phone', '--yes'])).status, 0);
+  const few = await run(['publish', '--class', 'Person', '--property', 'phone', '--yes']);
+  assert.equal(few.status, 0, few.stderr);
   assert.deepEqual([...new Set(quads(ws).map((q) => q.predicate.value))].sort(), [e('phone'), TYPE].sort());
   assert.ok(!ws.files.has('data/snapshot/part-2.nt'), '줄어든 조각은 남지 않는다');
   assert.ok(!ws.files.has('data/snapshot/derived.nt'));
@@ -148,7 +152,7 @@ test('with inference off there is no derived part and the manifest says so', asy
 test('a sample load and capped inference never count as whole', async (t) => {
   const a = await setup(t, { load: { sample: true } });
   const r = await a.run(['publish', '--class', 'Book', '--yes']);
-  assert.match(r.stdout, /일부\s+Book\s+2 \/ 2\s+적재본이 테이블마다 앞의 1행만 읽음/);
+  assert.match(r.stdout, /일부\s+Book\s+2 \/ 2\s+http:\/\/e\/Book\s+적재본이 테이블마다 앞의 1행만 읽음/);
   assert.deepEqual([a.manifest().coverage[0].complete, a.manifest().coverage[0].reasons, a.manifest().source.limitRows], [false, ['limitRows'], 1]);
   const b = await setup(t, { load: { inference: { maxDerived: 1 } } });
   assert.equal((await b.run(['publish', '--class', 'Book', '--yes'])).status, 0);
@@ -169,7 +173,7 @@ test('a dry run writes the files outside the project and never touches the netwo
   assert.equal(statSync(join(out, MANIFEST)).mode & 0o777, 0o600);
   assert.equal((await run(['publish', '--class', 'Book', '--dry-run'])).status, 0);
   assert.ok(existsSync(join(await storeDir(project), 'snapshot', MANIFEST)));
-  for (const inside of ['.', 'data', join(project, 'a', 'b')]) assert.match((await run(['publish', '--class', 'Book', '--dry-run', '--out', inside])).stderr, /프로젝트 폴더 밖이어야/);
+  for (const inside of ['.', 'data', join(project, 'a', 'b')]) assert.match((await run(['publish', '--class', 'Book', '--dry-run', '--out', inside])).stderr, /밖이어야 합니다/);
   assert.equal(ws.requests.length, 0);
 });
 
@@ -181,7 +185,7 @@ test('a project that follows a repository, a missing sign-in and a missing link 
   assert.match((await run(args, { extra: { AXIOTH_TOKEN: 'axw_' + 'b'.repeat(64) } })).stderr, /로그인이 통하지 않습니다/);
   assert.match((await run([...args, '--url', 'http://workspace.example'])).stderr, /암호화하지 않는 주소/);
   writeFileSync(join(project, '.axioth', 'project.json'), '{}');
-  assert.match((await run(args)).stderr, /연결한 프로젝트가 없습니다/);
+  assert.match((await run(['publish', '--class', 'Book', '--remove', '--yes'].filter((x) => x !== '--class' && x !== 'Book'), { extra: { AXIOTH_PROJECT: '' } })).stderr, /--project <id>/);
   assert.deepEqual(ws.writes(), []);
 });
 
@@ -189,7 +193,7 @@ test('a Workspace that cannot show the coverage gets whole classes only, unless 
   const { ws, run } = await setup(t, { workspace: { snapshotKind: false }, load: { sample: true } });
   const refused = await run(['publish', '--class', 'Book', '--yes']);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /전체처럼 보여 줍니다\. 자료는 보내지 않았습니다/);
+  assert.match(refused.stderr, /전체처럼 보일 수 있습니다\. 자료는 보내지 않았습니다/);
   assert.ok(!everything(ws).includes('e/Book'), '확인용 빈 파일만 오갔다');
   assert.equal(ws.files.size, 0);
   assert.equal((await run(['publish', '--class', 'Book', '--yes', '--allow-unlabelled'])).status, 0);
@@ -221,7 +225,7 @@ test('a failed upload leaves the old snapshot, the new one or none, never a mixt
   assert.deepEqual(await attempt(null), { outcome: 'published', state: NEW, puts: 1 });
   // 서버가 받지 않음: 옛 것 그대로, 다시 보내지 않는다.
   assert.deepEqual(await attempt(put({ status: 400, error: 'tooLarge' })), { outcome: 'unchanged', state: OLD, puts: 1 });
-  assert.deepEqual(await attempt(put('drop')), { outcome: 'unchanged', state: OLD, puts: 3 });
+  assert.deepEqual(await attempt(put('drop')), { outcome: 'unchanged', state: OLD, puts: 4 });
   // 어디에서 멈추든: 한 번이면 다시 보내 끝내고, 계속 멈추면 내린다.
   for (const drop of [false, true]) for (let after = 0; after <= 4; after++) {
     assert.deepEqual((await attempt(once({ after, drop }))).state, NEW, `한 번 ${after}`);
@@ -340,4 +344,6 @@ test('neither the MCP server nor the local API can reach the code that publishes
   for (const start of ['mcp/tools.mjs', 'mcp/protocol.mjs', 'mcp/run-questions.mjs', 'commands/mcp.mjs', 'commands/serve.mjs', 'serve/app.mjs', 'serve/graph-worker.mjs']) walk(join(src, start));
   assert.ok(seen.size > 20);
   assert.deepEqual([...seen].filter((p) => /publish|workspace\//.test(p.slice(src.length))), []);
+  // 빈 노드의 주소를 만드는 비밀의 파일도 모른다: 답으로 나갈 길이 없다.
+  assert.deepEqual([...seen].filter((p) => p.startsWith(src) && p !== join(src, 'cli.mjs') && readFileSync(p, 'utf8').includes('publish-key')), []);
 });

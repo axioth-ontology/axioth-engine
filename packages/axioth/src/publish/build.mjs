@@ -6,24 +6,18 @@
 import { hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { SNAPSHOT_DERIVED, SNAPSHOT_DIR, SNAPSHOT_LIMITS } from '@axioth/core/snapshot';
+import { addressWith, keyOf } from './blank-key.mjs';
 
 const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 /** 모델의 말(온톨로지 언어)이 쓰는 타입. 자료의 클래스로 보지 않는다. */
 const META = /^http:\/\/www\.w3\.org\/(2002\/07\/owl|1999\/02\/22-rdf-syntax-ns|2000\/01\/rdf-schema|ns\/shacl)#/;
-/** 요청 하나(JSON)에 다 들어가야 한다. 서버가 받는 4MB에서 manifest의 자리를 남긴 바이트. */
+/** 요청 하나(JSON)에 다 들어가야 한다. 요청의 한도(send.mjs의 REQUEST_BYTES)에서 manifest의 자리를 남긴 바이트. */
 const ENCODED = 4_000_000;
 /** 타입 사실 한 줄은 아무리 짧아도 이보다 길다. 예산에 들어갈 수 있는 객체 수의 위쪽 한도를 셈할 때 쓴다. */
 const MIN_OBJECT = 50;
 
-/** 객체의 열쇠: 주소의 SHA-256 앞 16바이트. 순서를 정하고, 큰 집합을 주소 글 대신 이것으로 든다. */
-const keyOf = (term) => hash('sha256', term, 'latin1').slice(0, 16);
-/** 빈 노드의 이름은 적재본 ID로 시작한다(load.mjs의 scope). 떼면 같은 행의 빈 노드는 적재본이 달라도 같은 이름이다. */
-const plainBlank = (term) => term.replace(/^_:L\d{17}[0-9a-f]{4}_/, '_:');
-/** 빈 노드는 파일마다 따로라 조각 사이에서 이어지지 않는다. 주소로 바꾼다. 이름에 행의 값이 들어 있을 수 있어 해시만 쓴다. */
-const address = (term) => (term.startsWith('_:') ? `<urn:axioth:blank:${hash('sha256', plainBlank(term)).slice(0, 32)}>` : term);
-
 /** 글 조각들을 줄로. '\n'만 줄의 끝이다(리터럴에는 U+2028 같은 글자가 그대로 들어 있다). @param {string | string[]} source 파일 경로이거나 글의 목록 */
-async function eachLine(source, onLine) {
+export async function eachLine(source, onLine) {
   let pending = '';
   const feed = (text) => {
     pending += text;
@@ -37,7 +31,7 @@ async function eachLine(source, onLine) {
 }
 
 /** 우리가 쓴 N-Quads 한 줄: "주어 술어 목적어 <그래프> ." */
-function split(line) {
+export function split(line) {
   const a = line.indexOf(' '), b = line.indexOf(' ', a + 1), c = line.lastIndexOf(' <');
   return { s: line.slice(0, a), p: line.slice(a + 2, b - 1), o: line.slice(b + 1, c) };
 }
@@ -47,8 +41,10 @@ const own = (text) => Buffer.from(text).toString();
 /**
  * 적재본에 있는 클래스와 속성, 객체가 어느 클래스인지를 읽는다.
  * @param {{ data: string, model?: string, derived?: string | string[] }} files
+ * @param {Buffer} blankKey 빈 노드의 주소를 만드는 비밀(blank-key.mjs)
  */
-export async function survey(files) {
+export async function survey(files, blankKey) {
+  const address = addressWith(blankKey);
   const members = new Map(); // 클래스 → 객체 열쇠의 집합
   const properties = new Set(); // 자료와 파생에 나오는 속성
   const present = new Set(); // 적재본의 객체: 자료에 주어로 나오거나, 추론으로 타입을 얻은 것
@@ -57,7 +53,7 @@ export async function survey(files) {
     let last = null, key = null;
     await eachLine(source, (line) => {
       const { s, p, o } = split(line);
-      if (s !== last) { last = s; key = keyOf(plainBlank(s)); if (part === 'data') present.add(key); }
+      if (s !== last) { last = s; key = keyOf(address(s)); if (part === 'data') present.add(key); }
       if (p !== TYPE) { if (part !== 'model' && !properties.has(p)) properties.add(own(p)); return; }
       if (!o.startsWith('<')) return;
       const type = o.slice(1, -1);
@@ -72,7 +68,7 @@ export async function survey(files) {
     });
   }
   for (const c of [...members.keys()]) if (META.test(c)) members.delete(c);
-  return { members, properties, present };
+  return { members, properties, present, address };
 }
 
 /**
@@ -86,13 +82,16 @@ export async function survey(files) {
  * 처음 골라 담는 클래스는 (3)만 본다: 치우치지 않은 표본이다. 뒤의 클래스는 관계가 덜 끊기는 쪽이다.
  *
  * 끊긴 관계: 적재본에는 있으나 담지 않은 객체를 가리키는 관계는 뺀다. 고르지 않은 자료의 주소(키)가 따라 나가지 않게 하려는 것이다. 속성마다 뺀 수를 센다.
+ * 적재본에 객체로 없는 주소(코드 값, 바깥의 IRI, 적재하지 않은 객체)를 가리키는 관계는 값으로 보고 남긴다. 속성마다 그 수(away)를 센다.
  * 타입은 고른 클래스의 것만 담는다: 고르지 않은 상위 클래스가 일부 객체만으로 전체처럼 세어지지 않게.
  *
  * @param {{ data: string, model?: string, derived?: string | string[] }} files
  * @param {Awaited<ReturnType<typeof survey>>} found
+ *   found.present에는 원래 적재본의 객체가 다 들어 있어야 한다: 속성을 빼고 다시 추론한 사실로만 보면, 타입을 잃은 객체의 주소가 "바깥의 값"으로 나간다.
  * @param {{ classes: string[], allows: (property: string) => boolean, budget?: number }} options
  */
 export async function buildSnapshot(files, found, { classes, allows, budget = SNAPSHOT_LIMITS.bytes }) {
+  const { address } = found;
   // 1. 객체마다 임자 클래스 하나(먼저 적은 클래스).
   const chosen = new Set(classes);
   const isMember = (key) => classes.some((c) => found.members.get(c)?.has(key));
@@ -114,23 +113,24 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
       let last = null, object = null;
       await eachLine(files[part], (raw) => {
         const { s, p, o } = split(raw);
-        if (s !== last) { last = s; object = candidates.get(keyOf(plainBlank(s))) ?? null; if (object && !object.name) object.name = own(address(s)); }
+        if (s !== last) { last = s; const name = address(s); object = candidates.get(keyOf(name)) ?? null; if (object && !object.name) object.name = own(name); }
         if (!object) return;
         const isType = p === TYPE;
         if (isType ? !chosen.has(o.slice(1, -1)) : !allows(p)) return;
-        let target = null;
+        let target = null, away = false;
         if (!isType && !o.startsWith('"')) {
-          target = keyOf(plainBlank(o));
+          target = keyOf(address(o));
           // 담길 수 없는 객체를 가리키면 센 뒤 버린다. 적재본에 객체로 없는 주소(코드 값, 바깥의 IRI)는 값으로 보고 남긴다.
           if (!isMember(target)) {
             if (found.present.has(target) || o.startsWith('_:')) { const id = `${p} ${target}`; if (!object.seen.has(id)) { object.seen.add(id); object.outside.push({ p, derived: part === 'derived' }); } return; }
             target = null;
+            away = true;
           }
         }
         const text = own(`${object.name} <${p}> ${target ? address(o) : o} .\n`);
         if (object.seen.has(text)) return;
         object.seen.add(text);
-        const fact = { text, p, target, link: !o.startsWith('"'), ...cost(text) };
+        const fact = { text, p, target, link: !o.startsWith('"'), away: away ? own(o) : null, ...cost(text) };
         if (isType) object.types.add(own(o.slice(1, -1)));
         // 그 클래스의 객체임을 말해 주는 파생 타입은 객체와 함께 간다(잘리면 건수가 틀린다).
         object[part !== 'derived' ? 'raw' : isType ? 'member' : 'derived'].push(fact);
@@ -205,13 +205,13 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
 
   // 4. 담은 객체의 사실에서 끊긴 관계를 빼고, 조각으로 나눠 쓴다.
   const properties = new Map();
-  const note = (p) => { if (!properties.has(p)) properties.set(p, { property: p, triples: 0, dropped: 0, link: false }); return properties.get(p); };
+  const note = (p) => { if (!properties.has(p)) properties.set(p, { property: p, triples: 0, dropped: 0, link: false, away: 0, awayExample: null }); return properties.get(p); };
   const texts = new Map(), derivedText = [];
   const derived = { total: 0, included: 0 };
-  let example = null;
+  const examples = new Map(), addresses = new Set(); // 클래스 → 나가는 주소 하나, 나가는 주소 전부
   const keep = (facts, out, count = true) => facts.filter((f) => {
     if (f.target && !included.has(f.target)) { if (count) note(f.p).dropped++; return false; }
-    if (out) { out.push(f.text); if (f.p !== TYPE) { const n = note(f.p); n.triples++; n.link ||= f.link; } }
+    if (out) { out.push(f.text); if (f.p !== TYPE) { const n = note(f.p); n.triples++; n.link ||= f.link; if (f.away) { n.away++; n.awayExample ??= f.away; addresses.add(f.away); } } }
     return true;
   }).length;
   const partOf = (i) => `${SNAPSHOT_DIR}part-${Math.min(i, SNAPSHOT_LIMITS.parts - 2) + 1}.nt`;
@@ -221,7 +221,8 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
     texts.get(path).classes.push(g.iri);
     for (const o of g.objects.sort((a, b) => (a.key < b.key ? -1 : 1))) {
       if (!included.has(o.key)) continue;
-      example ??= o.name;
+      addresses.add(o.name);
+      for (const c of o.types) if (!examples.has(c)) examples.set(c, o.name);
       const lines = [], more = [];
       keep(o.raw, lines);
       for (const x of o.outside) note(x.p).dropped++;
@@ -239,6 +240,6 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
     coverage: classes.map((c) => ({ class: c, total: found.members.get(c)?.size ?? 0, included: [...included.values()].filter((o) => o.types.has(c)).length })),
     derived: { ...derived, complete: derived.included === derived.total },
     properties: [...properties.values()].sort((a, b) => (a.property < b.property ? -1 : 1)),
-    objects: included.size, example,
+    objects: included.size, examples, addresses: [...addresses],
   };
 }

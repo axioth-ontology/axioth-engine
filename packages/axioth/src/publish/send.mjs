@@ -1,19 +1,29 @@
 // 스냅샷을 Workspace 프로젝트에 올리고, 올라간 것을 확인하고, 내린다. 기존 파일 API만 쓴다.
 //
-// 섞이지 않게 하는 방법
-// - 조각, manifest, 남는 옛 조각의 삭제를 요청 하나로 보낸다(예산이 요청 하나에 들어가게 정해져 있다). 서버가 받기 전에 실패하면 옛 발행본이 그대로다.
-// - 서버는 파일을 하나씩 바꾸므로, 도중에 멈추면 옛 조각과 새 조각이 함께 있을 수 있다. 그래서 끝난 뒤 프로젝트의 파일 목록을 SHA-256으로 확인하고,
-//   섞였으면 다시 보내고, 그래도 안 되면 스냅샷을 통째로 내린다.
-// - 내리지도 못했으면(연결이 끊김) 그렇다고 알린다. manifest를 읽는 쪽은 조각의 해시가 어긋난 스냅샷을 보여 주지 않는다(@axioth/core/snapshot의 checkParts).
+// 이 파일이 지키는 약속
+// - 조각, manifest, 남는 옛 조각의 삭제를 요청 하나로 보낸다(REQUEST_BYTES 안).
+// - 답을 믿지 않고 프로젝트의 파일 목록을 SHA-256으로 확인한다. 목록이 보낸 것과 같을 때만 발행했다고 말한다.
+//   다르면 목록을 다시 읽어 지울 것을 새로 정하고 다시 보낸다. 그래도 안 되면 내가 올리다 만 것을 내린다.
+// - 다른 사람이 올린 것은 내리지 않는다: 내 것이 하나도 들어가지 않았으면 손대지 않는다.
+// - 내리지도 못했으면(연결이 끊김) 그렇다고 알린다. 읽는 쪽은 조각의 해시가 어긋난 스냅샷을 보여 주지 않아야 한다(@axioth/core/snapshot의 checkParts).
 import { SNAPSHOT_MANIFEST, isSnapshotPath } from '@axioth/core/snapshot';
 
+/** 요청 하나의 한도(바이트). */
+export const REQUEST_BYTES = 4 * 1024 * 1024;
 const SUPPORT_PROBE = 'data/snapshot/check.json';
-const snapshotOf = (files) => new Map(files.filter((f) => isSnapshotPath(f.path)).map((f) => [f.path, f.sha256]));
+/** 프로젝트에 있는 스냅샷의 파일. 확인용 빈 파일은 자료가 아니어서 견줄 때 세지 않는다. */
+const snapshotOf = (files) => new Map(files.filter((f) => isSnapshotPath(f.path) && f.path !== SUPPORT_PROBE).map((f) => [f.path, f.sha256]));
+const pathsOf = (files) => files.filter((f) => isSnapshotPath(f.path)).map((f) => f.path);
 const same = (a, b) => a.size === b.size && [...a].every(([path, sha]) => b.get(path) === sha);
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+/** 기다리는 시간을 흩는다: 동시에 발행한 둘이 같은 박자로 다시 부딪치지 않게. */
+const pause = (ms) => new Promise((done) => setTimeout(done, ms * (0.5 + Math.random())));
+const bodyOf = (files, remove) => ({ files: files.map(({ path, text, kind }) => ({ path, text, kind })), remove });
+
+/** 보낼 요청의 크기(바이트). 지울 옛 조각의 이름은 조금이라 자리만 남긴다. */
+export const requestBytes = (files) => Buffer.byteLength(JSON.stringify(bodyOf(files, []))) + 4096;
 
 /**
- * 이 Workspace가 스냅샷의 manifest를 아는가: 알면 그 파일의 종류가 snapshot이다. 모르면 화면이 표본을 전체처럼 센다.
+ * 이 Workspace가 스냅샷의 manifest를 아는가: 알면 그 파일의 종류가 snapshot이다.
  * 이미 발행한 것이 있으면 그 종류를 보고, 없으면 빈 파일 하나를 올렸다 지워 확인한다(자료는 보내지 않는다).
  */
 export async function readsManifest(ws, project, files) {
@@ -26,39 +36,70 @@ export async function readsManifest(ws, project, files) {
 /**
  * @param {import('../workspace/sdk.mjs').Workspace} ws @param {string} project
  * @param {{ path: string, text: string, sha256: string, kind: string }[]} files 조각들과 manifest(마지막)
- * @returns {Promise<{ outcome: 'published' | 'unchanged' | 'removed' | 'unknown', error?: Error, previous: boolean }>}
- *   unchanged: 실패했고 옛 상태 그대로다. removed: 실패했고, 섞인 것을 내렸다. unknown: 실패했고 지금 상태를 확인하지 못했거나 섞인 것을 내리지 못했다.
+ * @returns {Promise<{ outcome: 'published' | 'unchanged' | 'removed' | 'other' | 'unknown', error?: Error, previous: boolean }>}
+ *   unchanged: 실패했고 옛 상태 그대로다. removed: 실패했고, 올리다 만 것을 내렸다. other: 실패했고, 다른 사람이 올린 것이 있어 그대로 두었다.
+ *   unknown: 실패했고 지금 상태를 확인하지 못했거나 섞인 것을 내리지 못했다.
  */
-export async function sendSnapshot(ws, project, files, { attempts = 3, wait = 1000 } = {}) {
+export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 1000 } = {}) {
   const want = new Map(files.map((f) => [f.path, f.sha256]));
-  const before = snapshotOf(await ws.listFiles(project));
+  const list = () => ws.listFiles(project);
+  let there = await list();
+  const before = snapshotOf(there);
   const previous = before.size > 0;
-  const body = { files: files.map(({ path, text, kind }) => ({ path, text, kind })), remove: [...before.keys()].filter((p) => !want.has(p)) };
-  let error, now = null;
+  let error;
+  let touched = false; // 내 요청이 조금이라도 들어갔을 수 있는가
+  let finished = false; // 마지막 요청을 서버가 끝까지 했다고 답했는가
   for (let i = 0; i < attempts; i++) {
-    if (i) await pause(wait * i);
-    let answered = null;
+    if (i) {
+      await pause(wait * i);
+      // 그 사이 프로젝트가 달라졌을 수 있다: 지울 것을 지금 있는 것으로 다시 정한다.
+      try { there = await list(); } catch (e) { error = e; finished = false; continue; }
+      if (same(snapshotOf(there), want)) return { outcome: 'published', previous };
+    }
+    finished = false;
     error = undefined;
-    try { answered = (await ws.putFiles(project, body)).files; } catch (e) { error = e; }
-    // 답을 받지 못했어도 서버는 끝까지 했을 수 있다: 답이 아니라 프로젝트의 파일을 보고 정한다.
-    now = Array.isArray(answered) ? snapshotOf(answered) : await ws.listFiles(project).then(snapshotOf, () => null);
-    if (now && same(now, want)) return { outcome: 'published', previous };
-    // 서버가 받지 않겠다고 답한 것은 다시 보내도 같다.
-    if (error?.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) break;
+    try {
+      const answer = await ws.putFiles(project, bodyOf(files, pathsOf(there).filter((p) => !want.has(p))));
+      touched = finished = true;
+      there = Array.isArray(answer.files) ? answer.files : await list();
+      if (same(snapshotOf(there), want)) return { outcome: 'published', previous };
+    } catch (e) {
+      error = e;
+      // 서버가 받지 않겠다고 답한 것은 하나도 들어가지 않았고, 다시 보내도 같다. 그 밖에는 들어갔을 수 있다.
+      if (!finished && e?.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)) break;
+      touched = true;
+    }
   }
   error ??= new Error('올린 뒤 확인한 파일이 보낸 것과 다릅니다(다른 사람이 동시에 발행했을 수 있습니다)');
-  if (now && same(now, before)) return { outcome: 'unchanged', error, previous };
-  return { outcome: await takeDown(ws, project, [...want.keys(), ...before.keys()], { attempts, wait }) ? 'removed' : 'unknown', error, previous };
-}
 
-/** 프로젝트에서 스냅샷을 내린다. @returns {Promise<boolean>} 하나도 남지 않은 것을 확인했는가 */
-export async function takeDown(ws, project, paths = [], { attempts = 3, wait = 1000 } = {}) {
+  // 끝내지 못했다. 지금 무엇이 있는지 보고, 내가 올리다 만 것만 내린다.
   for (let i = 0; i < attempts; i++) {
     if (i) await pause(wait * i);
     try {
-      const there = [...snapshotOf(await ws.listFiles(project)).keys()];
-      const left = await ws.putFiles(project, { remove: [...new Set([...paths, ...there])] });
-      if (!snapshotOf(left.files).size) return true;
+      const now = await list(), have = snapshotOf(now);
+      if (touched && same(have, want)) return { outcome: 'published', previous };
+      if (same(have, before)) return { outcome: 'unchanged', error, previous };
+      if (!have.size) return { outcome: touched ? 'removed' : 'other', error, previous };
+      const mine = [...have].some(([path, sha]) => want.get(path) === sha && before.get(path) !== sha);
+      const manifest = have.get(SNAPSHOT_MANIFEST);
+      // 내 요청이 끝까지 된 뒤에 남의 manifest가 있으면, 남이 더 나중에 올린 것이다. 그쪽이 확인하고 맞춘다.
+      const theirs = finished && manifest && manifest !== want.get(SNAPSHOT_MANIFEST) && manifest !== before.get(SNAPSHOT_MANIFEST);
+      if (!touched || !mine || theirs) return { outcome: 'other', error, previous };
+      await ws.putFiles(project, { remove: pathsOf(now) });
+      if (!snapshotOf(await list()).size) return { outcome: 'removed', error, previous };
+    } catch { /* 다시 해 본다 */ }
+  }
+  return { outcome: 'unknown', error, previous };
+}
+
+/** 프로젝트에서 스냅샷을 내린다(사람이 내리라고 한 것이라 누가 올렸든 내린다). @returns {Promise<boolean>} 하나도 남지 않은 것을 확인했는가 */
+export async function takeDown(ws, project, { attempts = 3, wait = 1000 } = {}) {
+  for (let i = 0; i < attempts; i++) {
+    if (i) await pause(wait * i);
+    try {
+      const paths = pathsOf(await ws.listFiles(project));
+      if (paths.length) await ws.putFiles(project, { remove: paths });
+      if (!pathsOf(await ws.listFiles(project)).length) return true;
     } catch { /* 다시 해 본다 */ }
   }
   return false;

@@ -51,7 +51,7 @@ before(async () => {
     <#S> rr:logicalTable [ rr:tableName "staff" ] ; rr:subjectMap [ rr:template "staff/{id}" ; rr:class ex:Staff ] ; rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] .`);
   writeFileSync(join(project, 'shop.ttl'), `@prefix ex: <${X}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
     ex:Customer a owl:Class ; rdfs:subClassOf ex:Party . ex:Staff a owl:Class ; rdfs:subClassOf ex:Party . ex:Order a owl:Class . ex:Party a owl:Class . ex:Refund a owl:Class . ex:orderedBy owl:inverseOf ex:ordered .`);
-  env = { PATH: process.env.PATH, HOME: work, AXIOTH_DATA_DIR: join(work, 'data'), AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_TOKEN: TOKEN,
+  env = { AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT, PATH: process.env.PATH, HOME: work, AXIOTH_DATA_DIR: join(work, 'data'), AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_TOKEN: TOKEN,
     AXIOTH_PG_URL: `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${db.name}` };
   const r = await axioth('load');
   assert.equal(r.status, 0, r.stderr);
@@ -75,7 +75,7 @@ test('from the database to the project: a sampled class, a whole class, an empty
   const count = (c) => new Set(facts.filter((q) => q.predicate.value === TYPE && q.object.value === c).map((q) => q.subject.value)).size;
   assert.deepEqual(m.coverage.map((c) => c.included), m.coverage.map((c) => count(c.class)));
   assert.deepEqual([orders.complete, orders.reasons, customers.complete, refunds.complete], [false, ['budget'], true, true]);
-  assert.match(r.stdout, /표본\s+Order\s+[\d,]+ \/ 20,000\s+크기 한도로 골라 담음/);
+  assert.match(r.stdout, /표본\s+Order\s+[\d,]+ \/ 20,000\s+http\S+\s+크기 한도로 골라 담음/);
   assert.match(r.stdout, /전체\s+Customer\s+300 \/ 300/);
   // 담은 주문 하나하나가 데이터베이스의 행과 같다.
   const ids = [...new Set(facts.filter((q) => q.object.value === X + 'Order').map((q) => Number(q.subject.value.split('/').pop())))];
@@ -90,7 +90,7 @@ test('from the database to the project: a sampled class, a whole class, an empty
   assert.equal(put.length, 1);
   assert.ok(put[0].length < 4 * 1024 * 1024 && put[0].bytes < 4_500_000, String(put[0].bytes));
   assert.ok(m.parts.reduce((n, p) => n + p.bytes, 0) <= 3_500_000);
-  assert.deepEqual(m.basis.mappings.map((f) => f.path), ['shop/shop.r2rml.ttl']);
+  assert.deepEqual(m.basis.mappings.map((f) => [f.path, /^axioth-content\/1:/.test(f.contentHash)]), [['shop/shop.r2rml.ttl', true]]);
 });
 
 test('publishing again after a reload gives the same bytes, and a smaller choice leaves no old part', { skip }, async () => {

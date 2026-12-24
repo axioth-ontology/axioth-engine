@@ -23,34 +23,36 @@ export function resolveName(given, known, what) {
   throw new Error(`적재본에 ${what} "${given}"가 없습니다.\n있는 것:\n${all.sort().slice(0, 30).map((i) => '  ' + i).join('\n')}${all.length > 30 ? `\n  … 그 밖에 ${all.length - 30}개` : ''}`);
 }
 
-/** 규칙들에서 이 속성들을 전제로 삼는 것을 뺀다. 하위 속성을 한꺼번에 보는 규칙은 그 속성만 뺀다. */
-export function rulesWithout(rules, excluded) {
-  const out = [];
-  let changed = false;
+/** 규칙들에서 담지 않는 속성을 전제로 삼는 것을 뺀다. 하위 속성을 한꺼번에 보는 규칙은 그 속성만 뺀다. without: 그래서 전제에서 빠진 속성. */
+export function rulesWithout(rules, leftOut) {
+  const out = [], without = new Set();
+  const gone = (iri) => leftOut(iri) && Boolean(without.add(iri));
   for (const rule of rules) {
-    if (rule.body.some((t) => excluded.has(t.p.slice(1, -1)))) { changed = true; continue; }
-    if (rule.values && rule.values.iris.some((i) => excluded.has(i))) {
-      changed = true;
-      const iris = rule.values.iris.filter((i) => !excluded.has(i));
-      if (iris.length) out.push({ ...rule, values: { ...rule.values, iris } });
-      continue;
-    }
-    out.push(rule);
+    if (rule.body.map((t) => t.p.startsWith('<') && gone(t.p.slice(1, -1))).some(Boolean)) continue;
+    // 값의 목록(VALUES)은 하위 속성일 때만 본다. 하위 클래스를 한꺼번에 보는 규칙에서는 클래스의 목록이다.
+    if (!rule.values || !rule.body.some((t) => t.p === rule.values.name)) { out.push(rule); continue; }
+    const iris = rule.values.iris.filter((i) => !gone(i));
+    if (iris.length) out.push(iris.length === rule.values.iris.length ? rule : { ...rule, values: { ...rule.values, iris } });
   }
-  return { rules: out, changed };
+  return { rules: out, without: [...without].sort() };
 }
 
 /**
- * 발행에 쓸 파생 사실. 뺀 속성을 전제로 삼는 규칙이 있으면(예: 이메일 ⊑ 연락처) 그 규칙 없이 추론을 다시 돌린다:
- * 그러지 않으면 뺀 속성의 값이 다른 이름으로 나간다. 적재본은 바꾸지 않는다.
+ * 발행에 쓸 파생 사실. 담지 않는 속성(뺀 것, --property로 고르지 않은 것)을 전제로 삼는 규칙이 있으면(예: 이메일 ⊑ 연락처) 그 규칙 없이 추론을 다시 돌린다:
+ * 그러지 않으면 담지 않은 속성의 값이 다른 이름으로 나간다. 적재본은 바꾸지 않는다.
+ * @param {(property: string) => boolean} leftOut 담지 않는 속성인가(rdf:type에는 늘 아니라고 답한다)
  * @returns {Promise<{ derived: string | string[] | undefined, without: string[], capped: boolean }>}
  */
-export async function derivedFacts(dir, manifest, files, excluded) {
+export async function derivedFacts(dir, manifest, files, leftOut) {
   const same = { derived: files.derived, without: [], capped: Boolean(manifest.inference?.capped) };
-  if (!files.derived || !excluded.length) return same;
+  if (!files.derived) return same;
   const { rules: all } = JSON.parse(await readFile(join(loadDir(dir, manifest.id), 'rules.json'), 'utf8'));
-  const { rules, changed } = rulesWithout(all, new Set(excluded));
-  if (!changed) return same;
+  const { rules, without } = rulesWithout(all, leftOut);
+  if (!without.length) return same;
+  // 일부만 추론한 적재본은 다시 추론하면 다른 일부가 나온다: 건수를 적재본과 견줄 수 없다.
+  const capped = () => new Error(`담지 않는 속성(${without.slice(0, 5).map(short).join(', ')}${without.length > 5 ? ' …' : ''})이 추론에 쓰여 그 속성 없이 다시 추론해야 하는데, 추론이 상한에 걸려 건수를 적재본과 견줄 수 없습니다. 아무것도 보내지 않았습니다.
+프로젝트 설정의 inference.maxDerived를 올리거나 규칙을 줄여 axioth infer로 끝까지 추론한 뒤 다시 발행하세요. 추론 없이 적재해도(axioth load --inference none) 됩니다.`);
+  if (same.capped) throw capped();
   const graph = derivedGraph(manifest.id);
   const store = await openStore();
   try {
@@ -59,9 +61,10 @@ export async function derivedFacts(dir, manifest, files, excluded) {
       rules, loop: needsLoop(rules), graphs: { data: manifest.graph, model: manifest.model?.graph ?? null, derived: graph },
       limits: { rounds: LIMITS.rounds, ruleSeconds: LIMITS.ruleSeconds, maxDerived: manifest.inference.maxDerived },
     });
+    if (result.capped) throw capped();
     const texts = [];
     if (result.derived) await store.dump(manifest.id, graph, (text) => { texts.push(text); });
-    return { derived: texts, without: excluded, capped: same.capped || Boolean(result.capped) };
+    return { derived: texts, without, capped: false };
   } finally {
     await store.close();
   }
