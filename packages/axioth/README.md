@@ -480,6 +480,7 @@ axioth llm use anthropic                                # 준비된 것이 여�
 axioth llm test                                         # 짧은 질문 하나를 보내 본다(사용량을 한 번 쓴다)
 axioth serve --llm                                      # 켠다. 주지 않으면 /v1/llm 주소가 없다(404)
 axioth serve --llm --llm-hourly 20                      # 한 시간에 20번까지
+axioth serve --llm --llm-chatgpt-origin http://localhost:3000   # 이 컴퓨터에서 개발하는 Workspace도 ChatGPT 로그인을 쓰게 한다
 ```
 
 Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제안 등)이 Axioth의 서버 대신 **사용자 본인의 AI**로 돌 수 있게 하는 길이다. 페이지가 시스템 글, 사용자 글, JSON 스키마를 보내면 이 프로그램이 내 AI에 그대로 물어 스키마에 맞는 JSON 하나를 돌려준다.
@@ -533,14 +534,16 @@ Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제�
 
 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)의 오픈소스 앱용 길을 쓴다. 가짜 서버로만 시험했고 진짜 계정으로는 아직 돌려 보지 않았다.
 
-- `axioth llm login chatgpt`가 브라우저에서 OpenAI의 로그인 화면을 연다. 비밀번호는 거기에만 입력한다. 브라우저는 `127.0.0.1`의 빈 포트로 돌아오므로 **브라우저와 `axioth`가 같은 컴퓨터에 있어야 한다**(문서에 기기 코드 방식이 없다).
+- `axioth llm login chatgpt`가 브라우저에서 OpenAI의 로그인 화면을 연다. 비밀번호는 거기에만 입력한다. 이 컴퓨터의 시계가 5초 넘게 늦으면 로그인을 확인할 수 없어, 시계를 맞추라고 알리고 끝낸다. 브라우저는 `127.0.0.1`의 빈 포트로 돌아오므로 **브라우저와 `axioth`가 같은 컴퓨터에 있어야 한다**(문서에 기기 코드 방식이 없다).
+- 브라우저를 여는 명령의 인자는 같은 컴퓨터의 다른 사용자도 볼 수 있다. 그래서 거기에는 로그인에 끼어들 수 있는 진짜 주소 대신, 그리로 넘겨주는 `127.0.0.1`의 주소만 넣는다. 처음 연 브라우저에만 넘겨주고, 다른 곳에서 또 열리면 로그인을 멈추고 저장하지 않는다. 남이 내 브라우저보다 먼저 열어 **내 브라우저가 열리기도 전에** 로그인을 다 마치는 경우는 막지 못한다. 컴퓨터를 여럿이 함께 쓰면 `--no-browser`를 쓴다(주소가 이 터미널에만 보인다). 끝난 뒤에 나오는 이메일이 내 것인지 본다.
 - 미리 등록해 둔 클라이언트 ID가 없다. 처음 로그인할 때 사용자마다 하나씩 발급되고, 다음 로그인부터 그것을 쓴다. 계정이 여럿이면 `--new`로 더하고 `--account <번호>`로 고른다.
-- 토큰은 설정 폴더의 `chatgpt.json`(나만 읽는 파일, 0600)에만 있다. 인증 서버와 요청의 머리로만 나가고, 페이지, 화면, 기록, 오류에는 나오지 않는다. ID 토큰은 저장하지 않는다. 계정의 이메일은 저장하고 터미널에만 보인다.
+- 토큰은 설정 폴더의 `chatgpt.json`(나만 읽는 파일, 0600)에만 있다. 인증 서버와 요청의 머리로만 나가고, 페이지, 화면, 기록, 오류에는 나오지 않는다. ID 토큰은 저장하지 않는다. 계정의 이메일은 저장하고 터미널에만 보인다. 파일이 다른 사용자도 읽을 수 있게 열려 있으면 읽을 때 0600으로 되돌리고 터미널에 알린다(Windows에는 이 권한이 없다).
 - 접근 토큰은 1시간짜리이고 만료 2분 전부터 스스로 갱신한다. 갱신 토큰은 한 번 쓰면 바뀌므로, 여러 `axioth`가 함께 돌아도 한 번만 갱신하도록 잠근다(`chatgpt.lock`). 30일 동안 쓰지 않으면 다시 로그인한다. 갱신하는 중에 Ctrl+C를 누르면 새 토큰을 저장한 뒤에 끝난다.
-- 등록은 됐는데 로그인을 끝내지 못했으면, 다음 로그인이 그때 발급된 ID를 한 번 이어 쓴다. 요금제를 허락하지 않은 로그인 위에 다시 로그인하면 옛 로그인을 먼저 해지한다.
+- 토큰을 갱신한 뒤에도 추론이 401이면 목록에 `signed_out`으로 나온다. 바로 `axioth llm login chatgpt`로 다시 로그인하면 된다. 토큰은 지우지 않고, 10분이 지나면 한 번 더 써 본다(OpenAI의 일시적인 문제였으면 저절로 풀린다). 한도, 권한, 서버의 고장, 연결 실패는 로그인의 상태를 바꾸지 않는다.
+- 등록은 됐는데 로그인을 끝내지 못했으면, 다음 로그인이 그때 발급된 ID를 한 번 이어 쓴다. 요금제를 허락하지 않았거나 거절된 로그인 위에 다시 로그인하면 옛 로그인을 먼저 해지한다.
 - `axioth llm logout chatgpt`는 OpenAI에 해지를 청하고 토큰을 지운다. 해지를 확인하지 못하면 토큰은 지우되 그렇다고 말하고 1로 끝난다.
-- **`workspace.axioth.com`과 `studio.axioth.com`, 이 컴퓨터의 `http://localhost`·`http://127.0.0.1`, `axioth llm test`가 보낸 글만 실행한다.** 약관이 연결한 앱의 일에만 요금제를 쓰라고 하기 때문이다. `--allow-origin`으로 더한 다른 사이트에는 목록에서 준비 안 됨(`origin_not_allowed`)으로 나오고 `default`도 되지 않으며, 실행은 `not_installed`로 거절한다.
-- **이 컴퓨터의 주소는 포트와 앱을 가리지 않는다.** `--allow-origin http://localhost:<포트>`로 더하고 코드를 입력해 짝지으면, Axioth가 아닌 로컬 앱도 내 ChatGPT 요금제를 쓴다. Axioth를 이 컴퓨터에서 띄워 쓰기 위한 것이다. 다른 앱은 더하지 않는다.
+- **`workspace.axioth.com`과 `studio.axioth.com`, `axioth llm test`가 보낸 글만 실행한다.** 약관이 연결한 앱의 일에만 요금제를 쓰라고 하기 때문이다. `--allow-origin`으로 더한 다른 곳에는 목록에서 준비 안 됨(`origin_not_allowed`)으로 나오고 `default`도 되지 않으며, 실행은 `not_installed`로 거절한다.
+- **이 컴퓨터에서 띄운 화면은 따로 켠다.** Workspace를 이 컴퓨터에서 개발하면 `axioth serve --llm --llm-chatgpt-origin http://localhost:<포트>`로 띄운다. 적은 그 출처(포트까지)만 되고, `--allow-origin`으로도 더한 것이 되어 따로 적지 않아도 된다. 코드를 입력하는 짝짓기는 그대로 한다. `http://localhost`와 `http://127.0.0.1`만 받는다. 켜지 않았으면 목록과 실행의 `detail`이 그 화면에 맞는 옵션을 그대로 알려 준다. 그 포트를 잡은 것이 무엇인지는 `axioth`가 알 수 없으므로 Axioth의 화면일 때만 켠다.
 - 도구를 싣지 않는다. JSON 스키마 출력이 이 길에서 되는지 OpenAI의 문서에 없어, 스키마를 글로 알려 주고 **받은 뒤에 검사한다**. 맞지 않으면 `bad_output`이다.
 - `maxTokens`는 이 길이 받지 않아 무시된다.
 - 모델은 OpenAI가 이 계정에 보여 주는 목록이고 하루에 한 번 새로 받는다.
@@ -588,7 +591,7 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 | `signed_out` | 409 | 키가 없거나 제공자가 거절했다 | `reason: "signed_out"`, `upstreamStatus`, Codex의 로그인이 만료됐으면 `detail: "run_codex_once"` |
 | `upstream_limit` | 429 | 제공자의 사용 한도에 걸렸다 | `retryAfter`(초)나 `resetsAt`(ISO 시각)이 있으면 함께 |
 | `upstream_error` | 502 | 제공자가 실패했다 | `upstreamStatus`, Codex가 도구를 쓰려 해서 끊었으면 `detail: "tool_blocked"`. `chatgpt`의 `detail`: `plan_not_eligible`(이 계정이나 요금제로는 쓸 수 없다. 다시 로그인해도 같다), `try_later`, `not_permitted`, `unsupported`, `interrupted`, `network`, `login_server`, `login_busy` |
-| `bad_output` | 502 | 답이 JSON이 아니거나 스키마에 맞지 않는다 | `detail`: `not_json`, `schema`(+`path`), `truncated`, `refusal`, `empty`, `too_large` |
+| `bad_output` | 502 | 답이 JSON이 아니거나 스키마에 맞지 않는다 | `detail`: `not_json`, `schema`(+`path`), `truncated`, `refusal`, `empty`, `too_large`(답이 1MB를 넘었다. `chatgpt`는 응답 전체 32MB, 사건 하나 8MB도 본다) |
 | `timeout` | 504 | `timeoutMs`를 넘겨 끊었다 | |
 | `cancelled` | 499 | 페이지가 끊었다 | |
 | `closing` | 503 | `axioth serve`가 끝나는 중이다 | |
