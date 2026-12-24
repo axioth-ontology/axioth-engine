@@ -39,7 +39,9 @@ const PROFILE = ['-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
   '-c', 'permissions.axioth={filesystem={":root"="deny",":workspace_roots"={"."="read"}}}'];
 /** 도구를 비운 모델 목록과, 하위 에이전트를 끄는 설정(둘 다 codex의 공식 설정이다). */
 const CATALOG = '/opt/codex/models.json', TAMED = ['-c', `model_catalog_json="${CATALOG}"`, '-c', 'agents.enabled=false'];
-export const CODEX_ARGS = ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', ...PROFILE, ...TAMED, ...OFF.flatMap((f) => ['--disable', f]), '--output-schema', '/work/schema.json', '--json', '-'];
+/** codex가 실행마다 보내는 사용 통계를 끈다: ab.chatgpt.com의 수치와, ChatGPT 로그인일 때 chatgpt.com의 사건 기록(실측). */
+const NO_STATS = ['-c', 'analytics.enabled=false'];
+export const CODEX_ARGS = ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', ...PROFILE, ...TAMED, ...NO_STATS, ...OFF.flatMap((f) => ['--disable', f]), '--output-schema', '/work/schema.json', '--json', '-'];
 
 /** 격리 안의 자리들. */
 const BIN = '/opt/codex/bin/codex', INNER_BWRAP = '/opt/codex/codex-resources/bwrap', HOME = '/home/user', CODEX_HOME = `${HOME}/.codex`, CERTS = '/etc/ssl/certs/ca-certificates.crt';

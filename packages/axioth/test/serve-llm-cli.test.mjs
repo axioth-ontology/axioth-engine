@@ -200,6 +200,7 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
     const codex = fake.calls().at(-1);
     const argv = (model) => ['exec', '-c', `model="${model}"`, ...CODEX_ARGS.slice(1)];
     assert.deepEqual(codex.argv, argv('m-first'));
+    assert.equal(codex.argv[codex.argv.indexOf('analytics.enabled=false') - 1], '-c');
     assert.equal(codex.stdin, `${SYSTEM}\n\n${USER}`);
     assert.equal(codex.cwd, '/work');
     assert.deepEqual(codex.files, { 'schema.json': JSON.stringify(SCHEMA) });
