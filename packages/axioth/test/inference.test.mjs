@@ -114,15 +114,14 @@ test('with chains off, the result equals the browser\'s infer() on the same mode
     // 저장소의 도서관 예시: 온톨로지와 예시 자료.
     library: [readFileSync(library + 'library.ttl', 'utf8'), readFileSync(library + 'sample-data.ttl', 'utf8')],
     // 규칙이 서로 물리는 모델: 순환, 동치, 빈 노드를 거치는 계층, 역관계·대칭·이행의 조합, 리터럴, 모델 안의 개체.
-    // 역관계는 양쪽으로 적었다: 기존 infer()는 owl:inverseOf를 적힌 방향으로만 따른다(아래 테스트).
     tangled: [PREFIXES + `
       :Novel rdfs:subClassOf :Book . :Book rdfs:subClassOf :Work . :Work rdfs:subClassOf :Thing . :Tome owl:equivalentClass :Book . :Opus owl:equivalentClass :Work .
       :Loop1 rdfs:subClassOf :Loop2 . :Loop2 rdfs:subClassOf :Loop3 . :Loop3 rdfs:subClassOf :Loop1 .
       :Rare rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :age ; owl:someValuesFrom xsd:integer ] ; rdfs:subClassOf :Book .
-      :wrote rdfs:subPropertyOf :made ; rdfs:domain :Author ; rdfs:range :Work ; owl:inverseOf :writtenBy . :writtenBy owl:inverseOf :wrote . :made rdfs:subPropertyOf :touched ; rdfs:domain :Maker .
+      :wrote rdfs:subPropertyOf :made ; rdfs:domain :Author ; rdfs:range :Work ; owl:inverseOf :writtenBy . :made rdfs:subPropertyOf :touched ; rdfs:domain :Maker .
       :authored owl:equivalentProperty :wrote . :writtenBy rdfs:subPropertyOf :madeBy .
       :near a owl:SymmetricProperty ; rdfs:subPropertyOf :related . :related a owl:SymmetricProperty , owl:TransitiveProperty .
-      :partOf a owl:TransitiveProperty ; rdfs:range :Whole ; owl:inverseOf :hasPart . :hasPart owl:inverseOf :partOf . :Whole rdfs:subClassOf :Thing .
+      :partOf a owl:TransitiveProperty ; rdfs:range :Whole ; owl:inverseOf :hasPart . :Whole rdfs:subClassOf :Thing .
       :Author rdfs:subClassOf :Person . :Maker rdfs:subClassOf :Person . :Person rdfs:subClassOf :Agent .
       :age rdfs:domain :Person ; rdfs:range xsd:integer . :title rdfs:subPropertyOf rdfs:label .
       :classic a :Novel ; :title "A model individual" .`,
@@ -152,16 +151,17 @@ test('with chains off, the result equals the browser\'s infer() on the same mode
   t.diagnostic(`derived: ${JSON.stringify(derivedCounts)}`);
 });
 
-test('one known difference from the browser\'s infer(): owl:inverseOf is followed in both directions', async (t) => {
-  // 권고안의 prp-inv1과 prp-inv2는 한 번의 선언으로 양쪽을 다 만든다. 기존 infer()의 두 규칙은 변수 이름만 다른 같은 규칙이라,
-  // "p inverseOf q"에서 q로 적힌 사실로부터 p의 사실을 만들지 않는다.
-  const model = PREFIXES + ':wrote owl:inverseOf :writtenBy .', data = PREFIXES + ':kim :wrote :one . :two :writtenBy :lee .';
+test('owl:inverseOf declared once is followed in both directions, here and in the browser\'s infer()', async (t) => {
+  // 권고안의 prp-inv1과 prp-inv2: "p inverseOf q" 하나로 p의 사실에서 q의 사실을, q의 사실에서 p의 사실을 만든다.
+  // infer()는 한때 적힌 방향으로만 따랐다(두 규칙이 변수 이름만 다른 같은 규칙이었다). 그 회귀를 막는다.
+  const model = PREFIXES + ':wrote owl:inverseOf :writtenBy .', data = PREFIXES + ':kim :wrote :one . :two :writtenBy :lee . :three :writtenBy "a name, not a person" .';
   const load = await makeLoad(sandbox(t).project, { model: [{ path: 'ontology/m.ttl', kind: 'ontology', text: model }], data: data.replace(PREFIXES, '') });
   const key = (q) => `${q.subject.value.replace(E, ':')} ${q.predicate.value.replace(E, ':')} ${q.object.value.replace(E, ':')}`;
-  const theirs = new Set(oldInference(model, data).map(key));
-  const onlyMine = newInference(load).map(key).filter((k) => !theirs.has(k));
-  assert.deepEqual(onlyMine, [':lee :wrote :two']);
-  assert.ok(theirs.has(':one :writtenBy :kim'));
+  const theirs = oldInference(model, data).map(key).sort(), mine = newInference(load).map(key).sort();
+  assert.deepEqual(mine, theirs);
+  for (const fact of [':one :writtenBy :kim', ':lee :wrote :two']) assert.ok(theirs.includes(fact), fact);
+  // 리터럴은 어느 쪽으로도 뒤집지 않는다.
+  assert.equal(theirs.length, 4 + 2);
   assert.deepEqual(derivedOf(load), [':lee :wrote :two', ':one :writtenBy :kim']);
 });
 
