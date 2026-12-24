@@ -349,29 +349,86 @@ export function report(run, loaded, { engine = ENGINE, inference } = {}) {
   };
 }
 
+const int = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+const text = (v, max = 300) => (typeof v === 'string' && v.length <= max ? v : null);
+const flag = (v) => (typeof v === 'boolean' ? v : undefined);
+const pick = (o, shape) => {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const out = {};
+  for (const [k, read] of Object.entries(shape)) { const v = read(o[k]); if (v !== undefined && v !== null) out[k] = v; }
+  return out;
+};
+/** 판정에 붙는 주의. 값을 뺀 보고서에는 이 글만 남는다(그 밖의 글에는 무엇이 들었는지 알 수 없다). */
+export const RUN_WARNINGS = {
+  sample: '표본 적재본에 실행한 판정입니다. 전체 자료의 판정과 다를 수 있습니다.',
+  capped: '추론이 일부만 된 적재본에 실행한 판정입니다. 답이 틀릴 수 있습니다.',
+  model: '모델 파일이 이 적재본을 만든 뒤에 바뀌었습니다. 판정은 적재본에 든 모델과 그때의 추론 규칙으로 한 것입니다. `axioth infer`로 다시 추론하세요.',
+  shaclCapped: 'SHACL 검증에 쓸 계층 사실을 만들다 상한에 걸렸습니다. 셰이프로 검사한 질문의 판정이 틀릴 수 있습니다.',
+  shaclFailed: 'SHACL 검증기를 돌리지 못했습니다.',
+};
+/** 아는 주의면 그 글, 아니면 null. 검증기의 오류 글이 뒤에 붙은 것은 떼어 낸다(자료의 값이 섞일 수 있다). */
+const knownWarning = (w) => (typeof w !== 'string' ? null : w.startsWith(RUN_WARNINGS.shaclFailed.slice(0, -1)) ? RUN_WARNINGS.shaclFailed : Object.values(RUN_WARNINGS).includes(w) ? w : null);
+const OUTCOMES = ['pass', 'fail', 'error', 'todo', 'none'];
+
 /**
- * 판정 보고서에서 자료의 값을 뺀다: 질문마다 나온 답(actual)과, 기대한 답과 견준 결과에 든 값(difference의 found·missing·extra)을 빼고 건수만 남긴다.
- * 판정(ok, implemented, unverified), 셰이프와 검사 대상의 수, 판정의 기준과 그 밖의 메타데이터는 그대로다. 기대한 답(expected)은 질문 목록에 적힌 것이라 남긴다.
- * 오류 글은 자료에서 오지 않는 것만 남긴다: 파일이나 셰이프가 없다는 글, 질의의 문법 오류(질의 파일의 자리를 가리킨다), SHACL을 돌리지 못했다는 글.
- * 그 밖의 실행 중 오류 글은 엔진이 만든 것이라 싣지 않고 종류(errorKind)만 남긴다.
- * 보고서에 `values: 'omitted'`를, 행마다 `count`(나온 답의 수)와 `differenceCount`를 적어 받는 쪽이 값이 빠진 보고서임을 알 수 있게 한다.
- * `inferenceCompare`에 든 판정에도 같은 일을 한다.
+ * 판정 보고서에서 자료의 값을 뺀 보고서를 새로 만든다. **아는 항목만, 정해진 꼴일 때만 옮긴다**: 모르는 항목은 무엇이 들었는지 알 수 없으므로 버린다
+ * (다른 판의 도구가 쓴 보고서, 표시와 내용이 어긋난 보고서에서도 값이 따라오지 않게).
+ *   남는 것   판정(ok, implemented, unverified), 기대한 답(expected. 질문 목록에 적힌 것이다), 나온 답의 수(count), 기대한 답과 견준 수(differenceCount),
+ *             셰이프와 검사한 대상의 수, 판정의 기준과 추론 설정, 무엇을 읽었는지의 요약
+ *   빠지는 것 나온 답(actual), 견준 값(difference), 그 밖의 모든 항목
+ *   주의      아는 글(RUN_WARNINGS)만
+ *   오류 글   자료에서 오지 않는 것만: 파일이나 셰이프가 없다는 글, 질의의 문법 오류(질의 파일의 자리를 가리킨다), SHACL을 돌리지 못했다는 글. 그 밖에는 종류만
+ * 보고서에 `values: 'omitted'`를 적는다. 이미 값을 뺀 보고서를 넣어도 같은 꼴이 나온다.
  * @param {object} body report()가 만든 보고서(다른 항목을 더한 것이어도 된다) @returns {object} 새 보고서
  */
 export function withoutValues(body) {
-  const strip = ({ actual, difference, error, errorKind, ...row }) => ({
-    ...row,
-    count: Array.isArray(actual) ? actual.length : null,
-    ...(difference && !difference.boolean
-      ? { differenceCount: { mode: difference.mode, found: difference.found.length, missing: difference.missing.length, extra: difference.extra.length, judged: difference.judged } }
-      : {}),
-    ...(error ? { error: errorKind === 'syntax' || errorKind === 'missing' || error === 'SHACL unavailable' ? error : 'run error (message omitted)', ...(errorKind ? { errorKind } : {}) } : {}),
+  const expected = (v) => (typeof v === 'boolean' ? v : Array.isArray(v) && v.every((x) => ['string', 'number', 'boolean'].includes(typeof x)) ? v : null);
+  const errorOf = (row) => {
+    if (typeof row.error !== 'string') return {};
+    const kind = ['syntax', 'missing', 'run'].includes(row.errorKind) ? row.errorKind : 'run';
+    const plain = (kind === 'syntax' && /^error at \d+:\d+/.test(row.error)) || (kind === 'missing' && /^(missing |no query or shape$)/.test(row.error)) || row.error === 'SHACL unavailable' || row.error === 'run error (message omitted)';
+    return { error: plain ? row.error.slice(0, 300) : 'run error (message omitted)', errorKind: kind };
+  };
+  const strip = (row) => {
+    if (!row || typeof row !== 'object' || typeof row.id !== 'string') return null;
+    const d = row.difference && !row.difference.boolean ? { mode: row.difference.mode, found: row.difference.found?.length, missing: row.difference.missing?.length, extra: row.difference.extra?.length, judged: row.difference.judged } : row.differenceCount;
+    const counts = d && typeof d === 'object' && ['values', 'contains'].includes(d.mode) && [d.found, d.missing, d.extra].every((n) => int(n) !== null) ? { mode: d.mode, found: d.found, missing: d.missing, extra: d.extra, judged: Boolean(d.judged) } : null;
+    return {
+      id: row.id, ok: row.ok === true, implemented: row.implemented !== false, expected: expected(row.expected),
+      ...(typeof row.shape === 'string' ? { shape: row.shape, targets: int(row.targets) ?? 0 } : {}),
+      ...(row.unverified === true ? { unverified: true } : {}),
+      count: Array.isArray(row.actual) ? row.actual.length : int(row.count),
+      ...(counts ? { differenceCount: counts } : {}),
+      ...errorOf(row),
+    };
+  };
+  const rows = (list) => (Array.isArray(list) ? list.map(strip).filter(Boolean) : []);
+  const loaded = pick(body.loaded, {
+    files: (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined), triples: int, inferred: int,
+    load: (v) => pick(v, { id: (x) => text(x, 60), asOf: (x) => text(x, 60), dataFrom: (x) => text(x, 60), model: (x) => text(x, 100), modelCurrent: flag, sample: flag }),
   });
+  const inference = pick(body.inference, {
+    profile: (v) => text(v, 40), ruleSetHash: (v) => text(v, 100), derived: int, partial: flag,
+    rules: (v) => (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'boolean') ? v : undefined),
+    exclude: (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined),
+  });
+  const warnings = (Array.isArray(body.warnings) ? body.warnings : []).map(knownWarning).filter(Boolean);
+  const basis = body.basis && typeof body.basis === 'object' && !Array.isArray(body.basis) ? Object.fromEntries(Object.entries(body.basis).filter(([, v]) => typeof v === 'string' && v.length <= 100)) : null;
+  const compare = body.inferenceCompare && typeof body.inferenceCompare === 'object' ? {
+    without: { ...(int(body.inferenceCompare.without?.durationMs) !== null ? { durationMs: body.inferenceCompare.without.durationMs } : {}), results: rows(body.inferenceCompare.without?.results) },
+    dependsOnInference: (Array.isArray(body.inferenceCompare.dependsOnInference) ? body.inferenceCompare.dependsOnInference : [])
+      .filter((d) => d && typeof d.id === 'string' && OUTCOMES.includes(d.without) && OUTCOMES.includes(d.with)).map((d) => ({ id: d.id, without: d.without, with: d.with, verdictChanged: d.verdictChanged === true })),
+  } : null;
   return {
-    ...body,
+    checkedAt: text(body.checkedAt, 60), engine: text(body.engine, 60), modelHash: text(body.modelHash, 100), durationMs: int(body.durationMs),
+    loaded, ...(inference ? { inference } : {}),
+    results: rows(body.results),
     values: 'omitted',
-    results: body.results.map(strip),
-    ...(body.inferenceCompare ? { inferenceCompare: { ...body.inferenceCompare, without: { ...body.inferenceCompare.without, results: body.inferenceCompare.without.results.map(strip) } } } : {}),
+    ...(pick(body.shacl, { scope: (v) => (['asserted', 'hierarchy'].includes(v) ? v : undefined), derived: int, partial: flag }) ? { shacl: pick(body.shacl, { scope: (v) => (['asserted', 'hierarchy'].includes(v) ? v : undefined), derived: int, partial: flag }) } : {}),
+    ...(Array.isArray(body.inputs) && body.inputs.every((x) => Array.isArray(x) && x.length === 3 && x.every((y) => typeof y === 'string')) ? { inputs: body.inputs } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(compare ? { inferenceCompare: compare } : {}),
+    ...(basis ? { basis } : {}),
   };
 }
 

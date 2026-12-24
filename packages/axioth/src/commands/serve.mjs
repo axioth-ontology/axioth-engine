@@ -8,6 +8,10 @@ import { storeDir } from '../loads.mjs';
 import { findRoot, readSettings } from '../project.mjs';
 import { MAX_BODY, createApp } from '../serve/app.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
+import { createMcp } from '../mcp/protocol.mjs';
+import { rowsSwitch } from '../cq-record.mjs';
+import { localToken, tokenWatcher } from '../mcp/token.mjs';
+import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { LLM_LIMITS, createLlm } from '../serve/llm/runner.mjs';
 import { readLlmSettings } from '../serve/llm/settings.mjs';
@@ -27,6 +31,8 @@ export const HELP = `axioth serve [옵션]
                          개발 중인 페이지는 그 주소를 그대로 적는다(예: http://127.0.0.1:3178). *는 쓸 수 없다
                          이 컴퓨터의 주소를 허용하면 그 포트를 잡는 아무 프로그램이나 연결을 청할 수 있다. 그 포트에서 내 개발 서버가 돌 때만 켠다
   --query-timeout <초>   질의 하나의 시간 제한. 기본 10. 넘기면 그래프 일꾼을 끝내고 다시 띄운다
+  --mcp-allow-rows       /mcp(에이전트용)에서 행 값을 돌려주는 도구를 이 실행 동안 켠다. 기본은 꺼져 있다(axioth mcp --help).
+                         계속 켜 두려면 axioth mcp rows on
   --quiet                요청 기록을 내지 않는다
   --llm                  LLM 실행을 켠다. 켜지 않으면 /v1/llm 주소가 없다(404). 짝지은 페이지가 보낸 글 하나를 내 AI로 실행해 JSON 하나를 돌려준다
                          내 AI: 이 컴퓨터에 넣어 둔 API 키(axioth llm key set), 로컬 모델(Ollama). 무엇이 준비됐는지는 axioth llm으로 본다
@@ -49,14 +55,15 @@ const listen = (server, port) => new Promise((resolve, reject) => {
 
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
- * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function,
+ * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function, mcpAllowRows?: boolean,
  *   llm?: false | { perHour?: number, echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, now?: () => number } }} options
  *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
+ *   mcpAllowRows: /mcp의 행 값 도구를 명령줄에서 켰는가.
  *   llm: LLM 실행. 주지 않으면 꺼져 있다. drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), now는 시험용이다.
  * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, pending: () => number, close: () => Promise<void> }>}
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
-export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false }) {
+export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows }) {
   const settings = await readSettings(root);
   const dir = await storeDir(root);
   // 주소가 정해지기 전에 허용 출처의 꼴부터 본다.
@@ -103,13 +110,21 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   }) : null;
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
   const gate = gatekeeper({ origins: allowed, port: bound, notify, scopes: SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
-  handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, log });
+  // /mcp: 에이전트의 길. 같은 그래프 일꾼을 쓴다. 로컬 토큰은 설정 폴더에 있고, 없으면 만든다.
+  const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows === true || await rowsSwitch(dir) });
+  const token = await localToken();
+  if (token.tightened) log(`주의: 토큰 파일 ${token.file}이 다른 사용자도 읽을 수 있게 열려 있어 권한을 되돌렸습니다(0600). 그동안 읽혔을 수 있으면 axioth mcp token --rotate로 바꾸세요.`);
+  const tools = createTools({ root, dir, graph, version: await version(), transport: 'http', allowRows: mcpAllowRows });
+  // 토큰은 요청마다 파일에서 확인한다: axioth mcp token --rotate로 바꾸면 떠 있는 서버에서도 옛 토큰이 바로 죽는다.
+  const mcp = { token: tokenWatcher({ onTightened: (file) => log(`주의: 토큰 파일 ${file}의 권한이 넓혀져 있어 되돌렸습니다(0600).`) }), handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
+  handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, mcp, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).
   const timer = setInterval(() => { graph.refresh(); gate.counts(); }, 2000);
   timer.unref();
   graph.refresh();
   return {
+    mcp: { tokenFile: token.file, allowRows: mcpNow.allowRows, maxRows: mcpNow.maxRows, mask: mcpNow.mask, ignoredProjectSwitch: mcpNow.ignoredProjectSwitch },
     port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, llm: Boolean(llm), pending: () => gate.counts().pending,
     // 도는 LLM 실행을 먼저 끊는다(자식 프로세스를 남기지 않는다).
     async close() { clearInterval(timer); await llm?.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
@@ -118,7 +133,7 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
 
 export default async function serve(argv) {
   const { values } = parseArgs({ args: argv, options: {
-    port: { type: 'string' }, host: { type: 'string' }, 'allow-origin': { type: 'string', multiple: true }, 'query-timeout': { type: 'string' }, quiet: { type: 'boolean' },
+    port: { type: 'string' }, host: { type: 'string' }, 'mcp-allow-rows': { type: 'boolean' }, 'allow-origin': { type: 'string', multiple: true }, 'query-timeout': { type: 'string' }, quiet: { type: 'boolean' },
     llm: { type: 'boolean' }, 'llm-hourly': { type: 'string' }, 'llm-echo': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
@@ -153,7 +168,7 @@ export default async function serve(argv) {
     console.log(line);
   };
 
-  server = await startServer({ root, port, origins, notify, queryTimeout, log, llm: values.llm ? { perHour, echo: Boolean(values['llm-echo']) } : false });
+  server = await startServer({ root, port, origins, notify, queryTimeout, log, mcpAllowRows: values['mcp-allow-rows'], llm: values.llm ? { perHour, echo: Boolean(values['llm-echo']) } : false });
   console.log(`axioth serve: http://127.0.0.1:${server.port} (이 컴퓨터에서만 닿습니다)`);
   if (server.moved) {
     console.log(`\n경고: 기본 포트 ${DEFAULT_PORT}을 다른 프로그램이 쓰고 있어 ${server.port}로 옮겼습니다.`);
@@ -163,6 +178,15 @@ export default async function serve(argv) {
   console.log(`프로젝트   ${root}`);
   console.log(`허용 출처  ${server.origins.join(', ')}`);
   console.log(`DB         ${server.db ? `연결 "${server.db}" (프로젝트 설정)` : '열지 않음 (프로젝트 설정에 db가 없습니다)'}`);
+  console.log(`MCP        http://127.0.0.1:${server.port}/mcp (에이전트용. 토큰 파일 ${server.mcp.tokenFile}, 보려면 axioth mcp token)`);
+  console.log(`           ${STRUCTURE_NOTE}`);
+  if (server.mcp.ignoredProjectSwitch) console.log(`주의: ${PROJECT_SWITCH_NOTE}`);
+  if (server.mcp.allowRows) {
+    console.log(`주의: ${ROWS_WARNING} 한 번에 ${server.mcp.maxRows}행까지.`);
+    const masks = await unknownMasks({ db: server.db ?? undefined, mask: server.mcp.mask });
+    if (masks.unknown.length) console.log(`주의: 가리라고 한 열 가운데 DB에 없는 이름이 있습니다. 이 이름으로는 아무것도 가려지지 않습니다: ${masks.unknown.join(', ')}`);
+    else if (!masks.checked && server.mcp.mask.length) console.log('주의: 가릴 열의 이름이 DB에 있는지 확인하지 못했습니다(DB에 붙지 못했거나 연결이 정해지지 않았습니다).');
+  }
   console.log(`LLM 실행   ${server.llm ? `켜짐 (한 번에 하나, 한 시간에 ${perHour}번까지${values['llm-echo'] ? ', 가짜 드라이버 echo 포함' : ''}). 짝지은 페이지가 보낸 글을 내 AI로 실행합니다. 준비된 AI는 axioth llm으로 봅니다` : '꺼짐 (--llm으로 켭니다)'}`);
   console.log('끝내려면 Ctrl+C. 페이지가 연결을 청하면 여기에 코드가 뜹니다.');
   await new Promise((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });

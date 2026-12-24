@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
+import { localToken } from '../src/mcp/token.mjs';
 import { MAX_BODY } from '../src/serve/app.mjs';
 import { LLM_ERRORS, LlmError, MODEL_NAME } from '../src/serve/llm/driver.mjs';
 import { apiKeyDriver, PROVIDERS } from '../src/serve/llm/drivers/api-key.mjs';
@@ -606,4 +607,28 @@ test('the commands: axioth llm keeps the key out of the screen, and axioth serve
   assert.equal(asked.status, 202);
   await on.until(/범위   llm:run  내 AI에 요청 보내기\(이 페이지가 보낸 글이 내 AI로 가고, 내 계정의 사용량을 씁니다\)/);
   await on.until(/이 출처의 페이지가 위 범위를 씁니다\./);
+});
+
+test('the MCP token and the paired page tokens do not open each other', async (t) => {
+  const s = await server(t, { llm: { echo: true } });
+  const { token: mcp } = await localToken();
+  const llm = await tokenFor(s, ['llm:run']), graph = await tokenFor(s, ['graph:read'], OTHER);
+  const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+  // 둘 다 살아 있다: 각자의 길에서는 통한다.
+  assert.deepEqual([(await call(s.port, 'POST', '/mcp', { token: mcp, body: ping })).json, (await call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token: llm, body: ASK })).status, (await call(s.port, 'GET', '/v1/loads', { origin: OTHER, token: graph })).status], [{ jsonrpc: '2.0', id: 1, result: {} }, 200, 200]);
+  // 페이지가 받은 토큰으로는 /mcp가 열리지 않는다: 출처를 떼어도(401), 붙여도(403).
+  for (const [origin, token] of [[DEV, llm], [OTHER, graph]]) {
+    assert.deepEqual([(await call(s.port, 'POST', '/mcp', { token, body: ping })).status, (await call(s.port, 'POST', '/mcp', { origin, token, body: ping })).status], [401, 403]);
+  }
+  // MCP 토큰으로는 LLM을 실행하거나 상태를 보거나 끊을 수 없다. 출처가 있든 없든.
+  for (const origin of [undefined, DEV, OTHER]) for (const [method, path, body] of [['POST', '/v1/llm/run', ASK], ['GET', '/v1/llm'], ['POST', '/v1/llm/cancel', {}], ['GET', '/v1/loads']]) {
+    const r = await call(s.port, method, path, { origin, token: mcp, body });
+    assert.deepEqual([r.status, r.json.error], [401, 'token'], `${method} ${path} ${origin}`);
+  }
+  // 페이지끼리도 제 범위만: graph:read로는 LLM이, llm:run으로는 그래프가 열리지 않는다.
+  assert.deepEqual([(await call(s.port, 'POST', '/v1/llm/run', { origin: OTHER, token: graph, body: ASK })).status, (await call(s.port, 'GET', '/v1/loads', { origin: DEV, token: llm })).status], [403, 403]);
+  // MCP에는 LLM을 부르는 도구가 없다.
+  const tools = (await call(s.port, 'POST', '/mcp', { token: mcp, body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } })).json.result.tools.map((x) => x.name);
+  assert.equal(tools.length, 12);
+  assert.ok(!tools.some((x) => /llm|prompt/.test(x)));
 });

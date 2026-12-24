@@ -15,7 +15,7 @@ const store = await openStore();
 await store.put(id, filesOf(dir, id, manifest));
 const rules = manifest.inference?.derived ? JSON.parse(await readFile(join(loadDir(dir, id), 'rules.json'), 'utf8')).rules : [];
 const scoped = (scope) => (scope === 'asserted' ? { graphs: graphs.asserted } : {});
-let model = null;
+const models = new Map();
 
 const ops = {
   async query({ sparql, scope, limit }) {
@@ -32,13 +32,15 @@ const ops = {
       select: async (sparql) => (await store.query(id, sparql)).rows,
     });
   },
-  /** 모델의 요약: 클래스(라벨, 객체 수)와 속성(종류, 라벨, 정의역, 치역). 값은 들어 있지 않다. 한 번 만들어 둔다. */
-  async model() {
-    if (model) return model;
-    const select = async (sparql) => (await store.query(id, sparql)).rows;
+  /** 모델의 요약: 클래스(라벨, 객체 수)와 속성(종류, 라벨, 정의역, 치역). 한 번 만들어 둔다.
+   *  labels: 'model'이면 라벨을 모델 그래프에서만 읽는다(자료의 행이 만든 라벨은 행의 값이다). */
+  async model({ labels: from = 'all' } = {}) {
+    if (models.has(from)) return models.get(from);
+    const select = async (sparql, only) => (await store.query(id, sparql, only ? { graphs: only } : {})).rows;
     const counts = new Map((await select(`SELECT ?c (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x <${RDF}type> ?c FILTER(isIRI(?c)) } GROUP BY ?c`)).map((r) => [r.c.value, Number(r.n.value)]));
     const labels = new Map();
-    for (const r of await select(`SELECT ?t ?l WHERE { ?t <${RDFS}label> ?l FILTER(isIRI(?t)) }`)) if (!labels.has(r.t.value) || r.l['xml:lang'] === 'en') labels.set(r.t.value, r.l.value);
+    const labelGraphs = from === 'all' ? undefined : [manifest.model?.graph].filter(Boolean);
+    if (!labelGraphs || labelGraphs.length) for (const r of await select(`SELECT ?t ?l WHERE { ?t <${RDFS}label> ?l FILTER(isIRI(?t)) }`, labelGraphs)) if (!labels.has(r.t.value) || r.l['xml:lang'] === 'en') labels.set(r.t.value, r.l.value);
     const declared = await select(`SELECT DISTINCT ?c WHERE { { ?c a <${OWL}Class> } UNION { ?c a <${RDFS}Class> } FILTER(isIRI(?c)) }`);
     const meta = new Set([OWL, RDFS, RDF].flatMap((ns) => ['Class', 'ObjectProperty', 'DatatypeProperty', 'Property', 'TransitiveProperty', 'SymmetricProperty', 'Ontology', 'Restriction', 'NamedIndividual', 'AnnotationProperty', 'FunctionalProperty'].map((n) => ns + n)));
     const classes = [...new Set([...declared.map((r) => r.c.value), ...counts.keys()])].filter((c) => !meta.has(c)).sort()
@@ -54,7 +56,14 @@ const ops = {
         props.get(r.p.value)[key].push(r.c.value);
       }
     }
-    model = { classes, properties: [...props.values()].sort((a, b) => (a.iri < b.iri ? -1 : 1)) };
+    // 에이전트가 질의를 스스로 만들 수 있게: 클래스의 상위 클래스(모델에 적힌 것)와, 속성마다 쓰인 사실의 수.
+    const supers = new Map();
+    for (const r of await select(`SELECT ?c ?d WHERE { ?c <${RDFS}subClassOf> ?d FILTER(isIRI(?c) && isIRI(?d) && ?c != ?d) }`, graphs.asserted)) supers.set(r.c.value, [...(supers.get(r.c.value) ?? []), r.d.value].sort());
+    for (const c of classes) if (supers.has(c.iri)) c.subClassOf = supers.get(c.iri);
+    const uses = new Map((await select('SELECT ?p (COUNT(*) AS ?n) WHERE { ?s ?p ?o } GROUP BY ?p')).map((r) => [r.p.value, Number(r.n.value)]));
+    for (const x of props.values()) x.uses = uses.get(x.iri) ?? 0;
+    const model = { classes, properties: [...props.values()].sort((a, b) => (a.iri < b.iri ? -1 : 1)) };
+    models.set(from, model);
     return model;
   },
 };

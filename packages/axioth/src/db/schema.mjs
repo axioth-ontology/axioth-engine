@@ -88,7 +88,7 @@ export async function readSchema(session, { schemas = [], tables = [] } = {}) {
  * @param {string} table '이름' 또는 '스키마.이름'
  * @param {{ rows?: number, mask?: string[] }} [options]
  */
-export async function readSample(session, table, { rows = SAMPLE.rows, mask = [] } = {}) {
+export async function readSample(session, table, { rows = SAMPLE.rows, mask = [], ignoreUnknownMask = false } = {}) {
   if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw new Error(`행 수는 1에서 ${SAMPLE.max} 사이여야 합니다.`);
   const want = splitName(table);
   const { rows: matches } = await session.query(
@@ -105,7 +105,8 @@ export async function readSample(session, table, { rows = SAMPLE.rows, mask = []
      FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`,
     [oid],
   );
-  const unknown = mask.filter((m) => !cols.some(([c]) => c === m));
+  // 여러 테이블에 걸친 가릴 열 목록(프로젝트 설정)을 받을 때는 이 테이블에 없는 이름을 그냥 넘긴다.
+  const unknown = ignoreUnknownMask ? [] : mask.filter((m) => !cols.some(([c]) => c === m));
   if (unknown.length) throw new Error(`가릴 열을 찾지 못했습니다: ${unknown.join(', ')}. 이 테이블의 열: ${cols.map(([c]) => c).join(', ')}`);
   const columns = cols.map(([column, type, category, typname]) => ({
     name: column, type, kind: category === 'N' ? 'number' : category === 'B' ? 'boolean' : 'text',

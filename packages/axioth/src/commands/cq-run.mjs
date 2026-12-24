@@ -3,11 +3,12 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { LOCAL_ENGINE, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries, withoutValues } from '@axioth/core/cq/run.mjs';
+import { LOCAL_ENGINE, RUN_WARNINGS, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries, withoutValues } from '@axioth/core/cq/run.mjs';
 import { dirOf, findManifest, inputBasis, readManifest as readQuestions, withBasis } from '@axioth/core/cq/verdict.mjs';
 import { MODEL_KINDS, kindOf } from '@axioth/core/file-kinds';
 import { LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
 import { readJson } from '../config.mjs';
+import { inputFingerprint, recordRun } from '../cq-record.mjs';
 import { modelPartsOf, sha256 } from '../inference.mjs';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { findRoot, projectFiles, readSettings, uploadPrefix } from '../project.mjs';
@@ -41,12 +42,28 @@ const MARK = { pass: '통과', fail: '실패', error: '오류', todo: '보류', 
 const countsOf = (run) => { const n = { pass: 0, fail: 0, error: 0, todo: 0 }; for (const r of run.results) n[outcomeOf(r)]++; return n; };
 const summary = (n) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, 보류 ${n.todo}`;
 
+/**
+ * 사람이 터미널에서 치는 명령. "사람이 이 입력으로 실행했다"는 기록은 여기서만 남긴다(프로젝트 폴더 밖에):
+ * MCP의 axioth_run_cqs는 행 값이 꺼져 있으면 이 기록과 같은 입력일 때만 실행한다.
+ * MCP가 띄우는 실행은 이 함수를 지나지 않으므로(mcp/run-questions.mjs), 행 값이 켜져 있든 꺼져 있든 기록을 남길 수 없다.
+ */
 export default async function cqRun(argv) {
+  const { code, ran } = await runQuestions(argv);
+  if (ran) await recordRun(ran.dir, ran);
+  return code;
+}
+
+/**
+ * 질문을 실행하고 판정한다. 누가 실행했는지는 모르고, 실행 기록을 남기지 않는다.
+ * @param {string[]} argv @param {{ onlyInputs?: string }} [options] onlyInputs: 읽은 파일의 지문이 이것일 때만 실행한다
+ * @returns {Promise<{ code: number, ran?: { dir: string, fingerprint: string, manifest: string, questions: number } }>}
+ */
+export async function runQuestions(argv, { onlyInputs } = {}) {
   const { values } = parseArgs({ args: argv, options: {
     load: { type: 'string' }, manifest: { type: 'string' }, 'compare-inference': { type: 'boolean' }, ns: { type: 'string' },
     out: { type: 'string' }, 'no-save': { type: 'boolean' }, 'include-values': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
-  if (values.help) { console.log(HELP); return 0; }
+  if (values.help) { console.log(HELP); return { code: 0 }; }
   const say = values.json ? console.error : console.log;
   const root = await findRoot();
   const settings = await readSettings(root);
@@ -59,6 +76,10 @@ export default async function cqRun(argv) {
   let list;
   try { list = readQuestions(manifestFile.text); } catch (e) { throw new Error(`질문 목록 ${manifestFile.path}을 읽지 못했습니다: ${e.message}`); }
   if (!list.length) throw new Error(`질문 목록 ${manifestFile.path}에 질문이 없습니다.`);
+  // 행 값이 꺼진 MCP가 띄운 실행: 지금 읽은 파일이 사람이 마지막으로 실행한 것과 같을 때만 돈다.
+  // 견주는 것은 이 프로세스가 실제로 읽은 내용이다(확인한 뒤에 파일이 바뀌는 틈이 없다).
+  const fingerprint = inputFingerprint(files);
+  if (onlyInputs !== undefined && onlyInputs !== fingerprint) throw new Error('질문 목록이나 질의 파일이 사람이 마지막으로 실행한 뒤에 바뀌었습니다. 실행하지 않았습니다.');
   const shapeFiles = files.filter((f) => f.kind === 'shapes');
   const shapes = shapeQueries(shapeFiles);
   const ownNs = values.ns ?? projectNamespace(files);
@@ -74,11 +95,11 @@ export default async function cqRun(argv) {
   if (values['compare-inference'] && (load.inference?.profile ?? 'none') === 'none') throw new Error(`적재본 ${id}는 추론 없이 만든 것이라 견줄 것이 없습니다. \`axioth infer\`로 추론한 적재본을 만든 뒤 실행하세요.`);
 
   const warnings = [];
-  if (load.limitRows) warnings.push('표본 적재본에 실행한 판정입니다. 전체 자료의 판정과 다를 수 있습니다.');
-  if (load.inference?.capped) warnings.push('추론이 일부만 된 적재본에 실행한 판정입니다. 답이 틀릴 수 있습니다.');
+  if (load.limitRows) warnings.push(RUN_WARNINGS.sample);
+  if (load.inference?.capped) warnings.push(RUN_WARNINGS.capped);
   const modelNow = 'sha256:' + modelPartsOf(files).hash;
   const modelCurrent = !load.model?.hash || load.model.hash === modelNow;
-  if (!modelCurrent) warnings.push('모델 파일이 이 적재본을 만든 뒤에 바뀌었습니다. 판정은 적재본에 든 모델과 그때의 추론 규칙으로 한 것입니다. `axioth infer`로 다시 추론하세요.');
+  if (!modelCurrent) warnings.push(RUN_WARNINGS.model);
 
   const store = await openStore();
   let withInference, without = null, shacl;
@@ -92,15 +113,17 @@ export default async function cqRun(argv) {
         const made = await store.derive(id, { rules, loop, graphs: { data: load.graph, model: load.model?.graph ?? null, derived: shaclGraph(id) },
           limits: { rounds: LIMITS.rounds, ruleSeconds: LIMITS.ruleSeconds, maxDerived: load.inference.maxDerived ?? defaultMaxDerived(load.triples.distinct) } });
         shacl = { scope: 'hierarchy', derived: made.derived, ...(made.capped ? { partial: true } : {}) };
-        if (made.capped) warnings.push('SHACL 검증에 쓸 계층 사실을 만들다 상한에 걸렸습니다. 셰이프로 검사한 질문의 판정이 틀릴 수 있습니다.');
+        if (made.capped) warnings.push(RUN_WARNINGS.shaclCapped);
       }
     }
+    // 지문에 들지 않는 판정 보고서는 질의로도 쓰지 못하게 뺀다(질문이 가리켜도 "없는 파일"이다).
+    const readable = files.filter((f) => f.kind !== 'verification');
     const once = async (useInference) => {
       const view = store.view(id, { graphs: useInference ? [...graphs.asserted, graphs.derived].filter(Boolean) : graphs.asserted });
       const shaclView = store.view(id, { graphs: useInference && shacl.scope === 'hierarchy' ? [...graphs.asserted, shaclGraph(id)] : graphs.asserted });
       let core = null;
-      if (needsCore) core = await coreShacl(shaclView, shapeFiles).catch((e) => { warnings.push(`SHACL 검증기를 돌리지 못했습니다: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); return null; });
-      return runAll({ list, manifestPath: manifestFile.path, files, store: view, ownNs, shapes, core, shaclStore: shaclView });
+      if (needsCore) core = await coreShacl(shaclView, shapeFiles).catch((e) => { warnings.push(`${RUN_WARNINGS.shaclFailed.slice(0, -1)}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); return null; });
+      return runAll({ list, manifestPath: manifestFile.path, files: readable, store: view, ownNs, shapes, core, shaclStore: shaclView });
     };
     withInference = await once(true);
     if (values['compare-inference']) without = await once(false);
@@ -125,8 +148,8 @@ export default async function cqRun(argv) {
   const prefix = uploadPrefix(settings.link, folder);
   const named = files.map((f) => ({ ...f, path: prefix + f.path, kind: kindOf(f.path, f.text) }));
   body.inputs = inputBasis(named);
-  // 검증기가 낸 오류 글은 엔진의 것이라 자료의 값이 섞일 수 있다: 값을 뺀 보고서에는 무슨 일인지만 적는다(화면에는 그대로 보인다).
-  if (warnings.length) body.warnings = values['include-values'] ? warnings : warnings.map((w) => w.replace(/^(SHACL 검증기를 돌리지 못했습니다): .*$/s, '$1.'));
+  // 검증기가 낸 오류 글은 엔진의 것이라 자료의 값이 섞일 수 있다: withoutValues가 떼어 낸다(화면에는 그대로 보인다).
+  if (warnings.length) body.warnings = warnings;
   let depends = null;
   if (without) {
     depends = inferenceDependent(without, withInference);
@@ -160,5 +183,5 @@ export default async function cqRun(argv) {
   // 값을 넣은 보고서는 그 파일이 가는 곳으로 자료의 값도 함께 간다.
   if (values['include-values']) console.error('주의: 이 보고서에는 질문의 답(데이터베이스에서 읽은 값)이 들어 있습니다. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다.');
   if (values.json) process.stdout.write(text);
-  return n.fail || n.error ? 1 : 0;
+  return { code: n.fail || n.error ? 1 : 0, ran: { dir, fingerprint, manifest: manifestFile.path, questions: list.length } };
 }
