@@ -54,7 +54,7 @@ node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖�
 1. **Node**: `node`가 있고 `process.versions.node`의 큰 번호가 22 이상인지 본다. 아니면 아무것도 바꾸지 않고 5절의 글을 내고 1로 끝낸다.
 2. **json**을 받는다. `version`은 `^[0-9A-Za-z][0-9A-Za-z.+-]*$`, `sha256`은 16진 64자, `file`은 `axioth-cli.tar.gz`여야 한다. `version`은 폴더 이름과 실행 파일에 들어가므로 이 꼴이 아니면 멈춘다. 읽기는 `node`로 한다(jq를 요구하지 않는다).
 3. **tar.gz**를 임시 폴더에 받아 sha256을 json의 값과 견준다. 다르면 지우고 멈춘다. macOS에는 `sha256sum`이 없으므로 `node`의 `crypto`로 셈한다. PowerShell은 `Get-FileHash`.
-4. `<lib>/versions/` 안의 임시 이름 폴더에 **푼다**: `tar -xzf <파일> -C <임시> --strip-components 1`. Windows에서는 `$env:SystemRoot\System32\tar.exe`를 경로째 부른다(PATH의 tar가 Git Bash의 것이면 `C:`를 원격 주소로 읽는다).
+4. `<lib>/versions/` 안의 임시 이름 폴더에 **푼다**: `tar -xzf <파일> -C <임시> --strip-components 1`. Windows에서는 `$env:SystemRoot\System32\tar.exe`를 경로째 부른다(PATH의 tar가 Git Bash의 것이면 `C:`를 원격 주소로 읽는다). 또 받은 파일을 그 임시 폴더 안에 두고, 그 폴더로 옮겨 가 상대 이름으로 푼 뒤 지운다: `Push-Location -LiteralPath <임시>; & $env:SystemRoot\System32\tar.exe -xzf axioth-cli.tar.gz --strip-components 1; Pop-Location`. `tar.exe`는 시스템 코드 페이지에 없는 글자가 든 경로(영문 Windows의 한글 사용자 이름 등)를 인자로 받으면 `could not chdir`로 실패한다.
 5. **돌려 본다**: `node <임시>/bin/axioth.mjs --version`이 `axioth <version>`을 내야 한다. 아니면 지우고 멈춘다.
 6. 임시 폴더의 이름을 `<version>`으로 바꾼다. 같은 판이 이미 있으면 새로 푼 것을 버리고 있는 것을 쓴다(떠 있는 `axioth serve`가 그 폴더의 파일을 읽는다).
 7. **지금 있는 실행 파일**을 본다. 이 계약의 실행 파일이면(둘째 줄이 `# axioth launcher <판>`, Windows는 6절의 꼴) 그 판 이름을 `previous`에 적는다. 새 판과 같으면 적지 않는다. 옛 단일 파일이면 지우지 말고 `<lib>/legacy/axioth-workspace.mjs`로 옮기고 `previous`에 `legacy`를 적는다. Windows에서는 옛 `axioth.mjs`가 그 파일이다.

@@ -47,7 +47,11 @@ function install() {
   const place = path.join(data, 'versions', about.version);
   mkdirSync(place, { recursive: true }); mkdirSync(bin, { recursive: true });
   // Windows 10부터 있는 System32의 tar.exe. PATH의 tar(Git Bash의 GNU tar)는 C:를 원격 주소로 읽는다.
-  const r = spawnSync(WIN ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar', ['-xzf', tarball, '-C', place, '--strip-components', '1'], { encoding: 'utf8' });
+  // tar.exe는 시스템 코드 페이지에 없는 글자가 든 경로를 인자로 받지 못한다. 받은 파일을 풀 폴더에 두고 그 안에서 상대 이름으로 부른다.
+  if (WIN) writeFileSync(path.join(place, 'axioth-cli.tar.gz'), bytes);
+  const r = WIN ? spawnSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xzf', 'axioth-cli.tar.gz', '--strip-components', '1'], { cwd: place, encoding: 'utf8' })
+    : spawnSync('tar', ['-xzf', tarball, '-C', place, '--strip-components', '1'], { encoding: 'utf8' });
+  if (WIN) rmSync(path.join(place, 'axioth-cli.tar.gz'));
   assert.equal(r.status, 0, r.stderr);
   const entry = path.join(place, 'bin', 'axioth.mjs');
   const launcher = path.join(bin, WIN ? 'axioth.cmd' : 'axioth');
