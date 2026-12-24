@@ -2,6 +2,8 @@
 // 판정 보고서(verification)는 질문마다 맞았는지와, 무엇을 기준으로 판정했는지(basis)를 담는다.
 // Axioth Workspace의 lib/cq.js와 lib/verification.js의 inputBasis를 옮겨 왔다. 순수 함수라 브라우저와 Node에서 같이 돈다.
 
+import { isSnapshotPath } from '../snapshot.mjs';
+
 export const LAYER_ORDER = ['model', 'domain', 'task', 'constraint'];
 export const STATES = ['fail', 'todo', 'pass', 'none'];
 
@@ -83,12 +85,13 @@ export function changedSince(verification, files, { inference } = {}) {
 }
 
 /**
- * 프로젝트의 입력 전체: 판정 보고서를 뺀 모든 파일의 [경로, 종류, sha256], 경로순.
+ * 프로젝트의 입력 전체: 판정 보고서와 발행한 데이터 스냅샷을 뺀 모든 파일의 [경로, 종류, sha256], 경로순.
+ * 스냅샷(@axioth/core/snapshot)은 적재본에서 만든 결과물이라, 다시 발행해도 판정의 기준은 바뀌지 않는다.
  * 보고서의 inputs에 적어, 어느 파일 한 벌에서 나온 판정인지 견준다.
  */
 export function inputBasis(files) {
   return files
-    .filter((f) => f.kind !== 'verification')
+    .filter((f) => f.kind !== 'verification' && !isSnapshotPath(f.path))
     .map((f) => [f.path, f.kind, f.sha256])
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }

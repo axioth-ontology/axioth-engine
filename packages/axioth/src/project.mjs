@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/pro
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { MAX_FILE, SKIP, TEXT, kindOf } from '@axioth/core/file-kinds';
+import { isSnapshotPath } from '@axioth/core/snapshot';
 import { readJson } from './config.mjs';
 import { safe, screen } from './screen.mjs';
 
@@ -108,6 +109,7 @@ async function projectAt(root) {
 
 /**
  * 폴더에서 프로젝트 파일을 찾는다. 판단은 Workspace의 올리기와 같다(@axioth/core/file-kinds).
+ * 발행한 데이터 스냅샷은 프로젝트의 파일이 아니라 결과물이라 뺀다(axioth push도 보내지 않는다).
  * @param {string} dir @param {string[]} kinds 남길 종류
  * @returns {Promise<{ path: string, kind: string, text: string }[]>} path는 폴더 기준, 경로순
  */
@@ -117,7 +119,7 @@ export async function projectFiles(dir, kinds) {
     for (const e of await readdir(d, { withFileTypes: true })) {
       const full = join(d, e.name);
       const path = relative(dir, full).split(sep).join('/');
-      if (SKIP.test(path) || e.name.startsWith('.')) continue;
+      if (SKIP.test(path) || e.name.startsWith('.') || isSnapshotPath(path)) continue;
       if (e.isDirectory()) await walk(full);
       else if (e.isFile() && TEXT.test(path) && (await stat(full)).size <= MAX_FILE) {
         const text = await readFile(full, 'utf8');

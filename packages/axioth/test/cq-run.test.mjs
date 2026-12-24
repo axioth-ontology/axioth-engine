@@ -175,6 +175,22 @@ test('the report is written in the Workspace format, and its basis changes with 
   assert.deepEqual(plus.body.inputs, inputBasis(plus.body.inputs.map(([path, kind, hash]) => ({ path, kind, sha256: hash }))));
 });
 
+test('a published snapshot in the project folder is not an input of the verdict: publishing again does not make it old', async (t) => {
+  const box = await project(t);
+  const inputs = () => { const r = cq(box); assert.equal(r.status, 1, r.stderr); return JSON.parse(readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8')).inputs; };
+  const ran = () => JSON.parse(readFileSync(join(box.load.dir, 'cq-last-run.json'), 'utf8')).fingerprint;
+  const before = inputs(), first = ran();
+  // 스냅샷은 자료다: 그 안의 글이 매핑이나 셰이프처럼 보여도 프로젝트의 파일로 읽지 않는다.
+  box.write('data/snapshot.manifest.json', '{"format":"axioth.snapshot/1"}');
+  box.write('data/snapshot/part-1.nt', '<http://e/a> <http://e/p> "rr:TriplesMap sh:NodeShape" .\n');
+  box.write('data/snapshot/derived.nt', '<http://e/a> <http://e/p> <http://e/b> .\n');
+  assert.deepEqual(inputs(), before);
+  assert.equal(ran(), first);
+  // 스냅샷이 아닌 자료 파일은 그대로 입력이다.
+  box.write('data/mine.nt', '<http://e/a> <http://e/p> <http://e/b> .\n');
+  assert.deepEqual(inputs().map(([path]) => path).filter((path) => path.startsWith('data/')), ['data/mine.nt']);
+});
+
 test('--compare-inference gives both verdicts and names the questions that lean on inference', async (t) => {
   const box = await project(t);
   const r = cq(box, '--compare-inference', '--json', '--no-save', '--include-values');
