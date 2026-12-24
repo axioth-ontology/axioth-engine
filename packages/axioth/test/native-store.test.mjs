@@ -4,7 +4,8 @@ import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pairWithLocal, reconnectLocal } from '@axioth/core/pairing';
@@ -17,8 +18,9 @@ import { enginePath } from '../src/store/engine.mjs';
 import { openStore } from '../src/store/graph-store.mjs';
 import { INDEX } from '../src/store/native.mjs';
 import { MEMORY, runEngine } from '../src/store/native-process.mjs';
-import { makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
+import { PREFIXES, makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
 import { install, skip } from './helpers/native.mjs';
+import { DATA, MODEL, QUERIES as FORMS, REWRITTEN } from './helpers/queries.mjs';
 import { NO_CLI, browser, send } from './helpers/remember.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
@@ -34,25 +36,8 @@ const cli = (box, args, options = {}) => new Promise((done) => execFile(process.
 const ENDLESS = 'SELECT (COUNT(*) AS ?n) WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n1 ?o }';
 const MANY = Array.from({ length: 120 }, (_, i) => `:x${i} a :A ; :p :x${(i * 7) % 120} ; :v ${i} .`).join('\n');
 
-const MODEL = `:Novel rdfs:subClassOf :Book . :Book rdfs:subClassOf :Work . :wrote owl:inverseOf :writtenBy . :writtenBy rdfs:range :Author ; rdfs:domain :Book .
-  :near a owl:SymmetricProperty . :partOf a owl:TransitiveProperty . :email rdfs:subPropertyOf :contact . :inRegion owl:propertyChainAxiom ( :livesIn :partOf ) . :Thing2 owl:equivalentClass :Work .`;
-const DATA = String.raw`:n1 a :Novel ; :writtenBy :kim ; :title "하나" , "One"@en-GB , "tab\tquote\"\\back\nline" ; :price 12.50 , "012"^^xsd:integer , 1e3 , true ; :on "2026-02-30"^^xsd:date .
-  :n2 a :Novel ; :writtenBy _:ghost ; :title "Two"@en ; :price "1.50"^^xsd:decimal . _:ghost :name "이름 없는 사람" ; :near _:other ; :livesIn :gu . _:other :near _:other2 .
-  :kim :name "김" ; :email "kim@x" ; :livesIn :gu ; :near :lee . :lee :livesIn :si . :gu :partOf :si . :si :partOf :do . :do :partOf :gu .
-  :n3 a :Book ; :title "_:not a blank node" , "" ; :size "5"^^:cm . <http://e/한글/경로?q=1&r=%20> a :Work ; :title "x" .`;
-const QUERIES = [
-  'SELECT * WHERE { ?s ?p ?o }', 'SELECT ?g (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g',
-  'PREFIX : <http://e/> SELECT ?b ?t WHERE { ?b a :Work OPTIONAL { ?b :title ?t FILTER(lang(?t) = "en") } }',
-  'PREFIX : <http://e/> SELECT ?b (SUM(?x) AS ?t) (AVG(?x) AS ?a) (GROUP_CONCAT(STR(?x); separator="|") AS ?c) WHERE { SELECT ?b ?x WHERE { ?b :price ?x FILTER(isNumeric(?x)) } ORDER BY ?x } GROUP BY ?b HAVING (COUNT(?x) > 0) (SUM(?x) > 1)',
-  'PREFIX : <http://e/> SELECT ?a ?b WHERE { ?a :partOf+/^:livesIn? ?b }', 'PREFIX : <http://e/> SELECT ?a ?b WHERE { ?a (:near|^:near)* ?b . ?a :name ?n }',
-  'PREFIX : <http://e/> SELECT ?a WHERE { ?a a :Book MINUS { ?a a :Novel } }', 'PREFIX : <http://e/> SELECT ?a WHERE { ?a a :Book FILTER NOT EXISTS { ?a :writtenBy ?w } }',
-  'PREFIX : <http://e/> SELECT * WHERE { VALUES (?a ?z) { (:n1 UNDEF) (UNDEF 3) } ?a :title ?t BIND(STRLEN(?t) + COALESCE(?z, 0) AS ?k) }',
-  'SELECT ?o WHERE { ?s ?p ?o FILTER(isLiteral(?o) && REGEX(STR(?o), "[a-z]", "i")) } ORDER BY DESC(STR(?o)) LIMIT 5 OFFSET 1',
-  'SELECT (1/0 AS ?bad) (xsd:integer("7") AS ?x) (NOW() > "2000-01-01T00:00:00Z"^^xsd:dateTime AS ?y) (IF(BOUND(?q), 1, 2) AS ?z) WHERE {}',
-  'PREFIX : <http://e/> ASK { :kim a :Author }', 'ASK { ?s <http://e/nothing> ?o }', 'BASE <http://e/> SELECT ?t WHERE { <n1> <title> ?t . }',
-  'PREFIX : <http://e/> CONSTRUCT { ?w :by ?a . ?a :named ?n } WHERE { ?w :writtenBy ?a OPTIONAL { ?a :name ?n } }', 'PREFIX : <http://e/> CONSTRUCT WHERE { ?a :near ?b }', 'PREFIX : <http://e/> DESCRIBE :kim :n2',
-  'PREFIX : <http://e/> SELECT DISTINCT ?c WHERE { { ?x a ?c } UNION { ?c rdfs:subClassOf ?d } GRAPH ?g { ?c ?any ?thing } }',
-].map((q) => `PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>\n${q}`);
+/** 질의의 여러 꼴과, 다시 쓰다가 뜻이 바뀌기 쉬운 것들. */
+const QUERIES = [...FORMS, ...Object.values(REWRITTEN).flat()];
 /** 차례를 정하지 않은 답을 견줄 수 있게. */
 const settled = (r, ordered) => (r.rows ? { variables: r.variables, rows: ordered ? r.rows : r.rows.map((x) => JSON.stringify(Object.entries(x).sort())).sort() } : r.ntriples === undefined ? r : r.ntriples.split('\n').filter(Boolean).sort());
 /** 같은 자료를 두 저장소로. 적재본의 ID가 달라 그래프 이름과 빈 노드의 앞머리(ID와, 파서가 세는 수)가 다르다: 그것만 지우고 견준다. */
@@ -292,4 +277,87 @@ native('on a disk load the gates of serve hold: a remembered browser gets the AI
   const open = await startServer({ root: project, port: 0, mcpAllowRows: true });
   t.after(() => open.close());
   assert.ok((await agent(open.port)).includes('김'));
+});
+
+native('axioth cq run gives the same verdicts on both stores for the queries that rewriting once got wrong', {}, async (t) => {
+  // 답이 달라지면 판정이 뒤집히게: 내장 저장소의 답을 기대값으로 적는다.
+  const P = 'PREFIX : <http://e/> ', S = 'SELECT ?s WHERE { ?s :size2 ?a ; :paid ?p ';
+  const asked = {
+    in: [`${P}${S}FILTER((?p || ?a > 50) IN (false)) }`, { var: 's', values: ['o2'] }], notin: [`${P}${S}FILTER((?a > 50 && ?p) NOT IN (true)) }`, { var: 's', values: ['o2', 'o3'] }],
+    dots: ['BASE <http://e/x/y> SELECT ?s WHERE { ?s <../size2> ?a }', { var: 's', values: ['o1', 'o2', 'o3'] }], host: ['BASE <http://e> SELECT ?s WHERE { ?s <size2> ?a }', { var: 's', values: ['o1', 'o2', 'o3'] }],
+    line: [`${P}SELECT ?s WHERE {\n  ?s :note ?t FILTER(?t = "줄\u2028바꿈") }`, { var: 's', values: ['o1'] }], empty: [`${P}CONSTRUCT { } WHERE { ?s :size2 ?a }`, { boolean: true }],
+  };
+  const verdicts = {};
+  for (const store of ['wasm', 'native']) {
+    const box = installed(sandbox(t));
+    const write = (path, text) => { mkdirSync(join(box.project, path, '..'), { recursive: true }); writeFileSync(join(box.project, path), text); };
+    write('ontology/model.ttl', PREFIXES + '<http://e/> a owl:Ontology . :Novel a owl:Class .\n');
+    for (const [name, [text]] of Object.entries(asked)) write(`queries/${name}.rq`, text);
+    write('queries/manifest.json', JSON.stringify(Object.entries(asked).map(([name, [, expected]]) => ({ id: name, question: name, file: `${name}.rq`, expected }))));
+    await makeLoad(box.project, { data: DATA, model: [{ path: 'ontology/model.ttl', kind: 'ontology', text: readFileSync(join(box.project, 'ontology/model.ttl'), 'utf8') }], store });
+    const r = await cli(box, ['cq', 'run', '--json']);
+    assert.ok(r.stdout.startsWith('{'), r.stderr);
+    verdicts[store] = JSON.parse(r.stdout).results.map(({ ms: _ms, ...x }) => x);
+  }
+  assert.deepEqual(verdicts.native, verdicts.wasm);
+  assert.deepEqual(verdicts.native.filter((x) => x.id !== 'empty').map((x) => [x.id, x.ok]), Object.keys(asked).filter((id) => id !== 'empty').map((id) => [id, true]));
+});
+
+native('no error of the disk store that can reach a paired page names a path of this computer, and each says what to do', {}, async (t) => {
+  const { project, dir } = sandbox(t);
+  const load = await makeLoad(project, { model: MODEL, data: DATA, store: 'native' });
+  const place = join(loadDir(load.dir, load.id), INDEX), engine = enginePath(), cfg = process.env.AXIOTH_CONFIG_DIR;
+  const said = [];
+  /** serve가 페이지에 돌려주는 글: 일꾼이 새로 적재본을 넣고 답하는 길 그대로. */
+  const page = async () => {
+    const host = graphHost(load.dir, { timeoutSeconds: 20 });
+    try { await host.ask('query', { sparql: 'SELECT * WHERE { ?s ?p ?o }', scope: 'all', limit: 5 }); return null; } catch (e) { said.push(e.message); return e.message; } finally { await host.close(); }
+  };
+  assert.equal(await page(), null);
+
+  // 서버가 도는 동안 엔진이 없어진다.
+  const store = await openStore('native');
+  t.after(() => store.close());
+  await store.put(load.id, load.files);
+  renameSync(engine, engine + '.away');
+  try {
+    await assert.rejects(store.query(load.id, 'ASK {}'), (e) => { said.push(e.message); return /실행하지 못했습니다\(ENOENT\).*axioth store install/.test(e.message); });
+    assert.match(await page(), /axioth store install/);
+    writeFileSync(engine, 'not the engine');
+    assert.match(await page(), /실행하지 않았습니다.*axioth store install/);
+  } finally { rmSync(engine, { force: true }); renameSync(engine + '.away', engine); }
+
+  // 색인이 깨진다: 표시는 있는데 파일이 상했거나 없다. 답하지 않고, 고칠 길을 말한다.
+  for (const f of readdirSync(join(place, 'db')).filter((n) => n.endsWith('.sst'))) { rmSync(join(place, 'db', f)); writeFileSync(join(place, 'db', f), 'junk'); }
+  assert.match(await page(), /색인이 깨졌습니다.*axioth infer/);
+  rmSync(join(place, 'db'), { recursive: true });
+  assert.match(await page(), /색인이 깨졌습니다.*axioth infer/);
+
+  // 다시 만들 파일이 잘못되었다: 어느 파일의 어디인지 말한다. 파일이 없으면 그 이름을.
+  rmSync(place, { recursive: true });
+  const text = readFileSync(load.files.model, 'utf8');
+  writeFileSync(load.files.model, '<http://e/a> <http://e/b> bad <http://e/g> .\n' + text);
+  assert.match(await page(), /error/i);
+  const plain = await makeLoad(project, { data: ':a :b :c .', store: 'native' });
+  rmSync(join(loadDir(plain.dir, plain.id), INDEX), { recursive: true });
+  writeFileSync(plain.files.data, '<http://e/a> <http://e/b> <http://e/c> <http://e/g> .\n<http://e/a> <http://e/b> bad <http://e/g> .\n');
+  assert.match(await page(), /data\.nq: Parser error at line 2 between columns 27 and 30/);
+  rmSync(plain.files.data);
+  assert.match(await page(), /ENOENT, data\.nq/);
+  assert.equal(said.length, 8);
+  for (const m of said) for (const path of [dir, cfg, tmpdir(), process.cwd()]) assert.ok(!m.includes(path), m);
+});
+
+native('a damaged index is replaced by axioth infer, from the files', {}, async (t) => {
+  const box = installed(sandbox(t));
+  writeFileSync(join(box.project, 'model.ttl'), PREFIXES + '<http://e/> a owl:Ontology . :Author rdfs:subClassOf :Person .\n');
+  const load = await makeLoad(box.project, { data: ':a1 a :Author .', store: 'native' });
+  rmSync(join(loadDir(load.dir, load.id), INDEX, 'db'), { recursive: true });
+  const ask = () => cli(box, ['query', '--json', '-e', 'ASK { <http://e/a1> a <http://e/Person> }']);
+  const broken = await ask();
+  assert.notEqual(broken.code, 0);
+  assert.match(broken.stderr, /axioth infer/);
+  const again = await cli(box, ['infer']);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse((await ask()).stdout).boolean, true);
 });

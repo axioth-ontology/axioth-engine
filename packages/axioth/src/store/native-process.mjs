@@ -5,8 +5,9 @@
 //   환경                 토큰과 비밀번호가 든 환경 변수를 넘기지 않는다.
 //   정리                 우리가 어떻게 끝나든(강제 종료도) 띄운 것이 남지 않는다: 지킴이 프로세스가 파이프가 끊기는 것을 보고 끝낸다.
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
+import { basename, isAbsolute } from 'node:path';
 
 const PASSED = ['SystemRoot', 'windir', 'TEMP', 'TMP', 'TMPDIR'];
 const cleanEnv = () => Object.fromEntries(PASSED.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
@@ -39,6 +40,15 @@ export const MAX_OUTPUT = 400 * 1024 * 1024;
 /** 질의 하나가 쓸 수 있는 메모리. 내장 저장소는 4GB에서 스스로 멈추지만 네이티브에는 끝이 없어, 정렬 하나가 컴퓨터를 멈추게 할 수 있다. Linux에서만 잰다. */
 export const MEMORY = Math.max(4 * 1024 ** 3, Math.floor(totalmem() / 2));
 const residentOf = (pid) => { try { const [, resident, shared] = readFileSync(`/proc/${pid}/statm`, 'utf8').split(' ').map(Number); return (resident - shared) * 4096; } catch { return 0; } };
+
+/** 고칠 길. 이 프로세스가 내는 오류는 짝지은 페이지로도 간다: 이 컴퓨터의 경로(사용자 이름이 든다)를 싣지 않는다. */
+const REBUILD = '적재본의 파일은 그대로이니 axioth infer로 새 적재본을 만들면 색인도 새로 만듭니다';
+function reasonOf(said, args) {
+  // 엔진은 파일을 못 읽으면 자리를 앞줄에, "One or more files failed to load"를 끝줄에 적는다.
+  const reason = /^Error while loading file .*$/m.exec(said)?.[0] ?? /^Error: (.*)$/m.exec(said)?.[1] ?? /^(?:Error while|Failed to|thread '.*panicked).*$/m.exec(said)?.[0] ?? said.trim().split('\n').at(-1);
+  const text = args.filter((a) => isAbsolute(a)).reduce((t, path) => t.replaceAll(path, basename(path)), reason);
+  return /^Corruption|^IO error: No such file/.test(text) ? `디스크 저장소의 색인이 깨졌습니다. ${REBUILD}. (${text})` : text;
+}
 
 /**
  * @param {string} file 실행 파일 @param {string[]} args
@@ -78,12 +88,12 @@ export function runEngine(file, args, { cwd, input = '', lines, memory, onData }
       if (lines) { for (let at = -1; (at = chunk.indexOf(10, at + 1)) >= 0;) newlines++; if (newlines >= lines) { enough = true; child.kill('SIGKILL'); } }
     });
     child.stderr.setEncoding('utf8').on('data', (t) => { said = (said + t).slice(-8000); });
-    child.once('error', (e) => { clearInterval(timer); reject(new Error(`디스크 저장소를 실행하지 못했습니다(${/** @type {any} */ (e).code ?? e.message}): ${file}`)); });
+    child.once('error', (e) => { clearInterval(timer); reject(new Error(`디스크 저장소를 실행하지 못했습니다(${/** @type {any} */ (e).code ?? '알 수 없는 까닭'}). ${existsSync(cwd) ? 'axioth store install로 다시 설치하세요' : `색인의 폴더가 없습니다. ${REBUILD}`}.`)); });
     child.once('close', (code, signal) => {
       clearInterval(timer);
       if (failure) return reject(failure);
       if (code === 0 || enough) return resolve(Buffer.concat(chunks).toString('utf8'));
-      const reason = /^Error: (.*)$/m.exec(said)?.[1] ?? /^(?:Error while|Failed to|thread '.*panicked).*$/m.exec(said)?.[0] ?? said.trim().split('\n').at(-1);
+      const reason = reasonOf(said, args);
       reject(new Error(signal ? `저장소 프로세스가 도중에 끝났습니다(${signal}). 자료는 그대로입니다. 다시 실행하세요.` : reason || `저장소 프로세스가 실패했습니다(종료 코드 ${code}).`));
     });
   });

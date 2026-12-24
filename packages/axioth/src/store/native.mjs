@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ruleAsk, ruleConstruct, ruleUpdate, termSparql } from '@axioth/core/inference';
 import { queryForm } from '@axioth/core/sparql-read';
 import { readJson, withLock } from '../config.mjs';
@@ -90,7 +90,8 @@ export async function nativeStore() {
           for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) await lines.push(chunk);
           await lines.end();
         }
-      } });
+      // 여러 파일과 이름을 이어 넣은 흐름의 줄 번호는 파일의 줄이 아니다.
+      } }).catch((e) => { throw new Error(e.message.replace(/ at line \d+/, '')); });
     }
     s.graphs = (await rowsOf(s, 'SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }')).map((r) => r.g.value).filter((g) => g !== NAMES).sort();
     return s;
@@ -120,8 +121,9 @@ export async function nativeStore() {
   /** 엔진이 문법 오류를 냈거나 우리가 읽지 못한 글이면, 내장 엔진(같은 판)이 원래 글에서 가리키는 자리를 말한다. */
   const syntaxOf = (oxigraph, e, sparql) => {
     if (!(e instanceof Unreadable) && !/^error at \d+:\d+/.test(e.message)) return e;
-    try { new oxigraph.Store().query(sparql); } catch (own) { if (/^error at \d+:\d+/.test(String(own?.message))) return new Error(String(own.message)); }
-    return new Error(`디스크 저장소가 읽지 못하는 글입니다: ${e.message}. 디스크 저장소는 표준 SPARQL 1.1만 받습니다(1.2의 새 문법은 내장 저장소에서만).`);
+    let known = true;
+    try { new oxigraph.Store().query(sparql); } catch (own) { if (/^error at \d+:\d+/.test(String(own?.message))) return new Error(String(own.message)); known = false; }
+    return new Error(`이 글은 디스크 저장소가 읽지 못합니다: ${e instanceof Unreadable ? e.message : '엔진이 읽는 꼴로 다시 쓰지 못했습니다'}. ${known ? '문법은 맞습니다. ' : ''}다른 꼴로 적거나 내장 저장소로 만든 적재본에 물으세요. SPARQL 1.2의 새 문법과 IRI 안의 \\u 표기가 그렇습니다.`);
   };
   const wasm = async () => (await import('oxigraph')).default;
 
@@ -136,41 +138,44 @@ export async function nativeStore() {
     return copy;
   }
 
+  async function fill(id, files, { index } = {}) {
+    const at = dirname(files.data);
+    let s;
+    if (index) {
+      // 새 적재본: 만들고 있는 폴더 안에 만든다. seal이 불려야 다 만든 것이 된다.
+      await mkdir(join(index, INDEX), { mode: 0o700 });
+      s = { ...(await build(join(index, INDEX), files)), keep: true };
+    } else if (index === null) {
+      const home = await scratch(dirname(at));
+      try { s = await build(home, files); } catch (e) { await rm(home, { recursive: true, force: true, maxRetries: 5 }); throw e; }
+    } else {
+      const place = join(at, INDEX);
+      s = await stored(place);
+      if (!s) {
+        // 색인이 없거나 만들다 만 것이다. 파일로 다시 만들어 한 번에 옮겨 놓는다. 그 사이 다른 프로세스가 만들었으면 그것을 쓴다.
+        console.error('디스크 저장소의 색인을 적재본의 파일로 다시 만듭니다. 큰 자료면 몇 분 걸립니다.');
+        const home = await scratch(dirname(at));
+        try {
+          await mark(await build(home, files));
+          // 바꿔 놓는 일은 한 번에 하나만: 확인한 뒤 지우는 사이에 다른 프로세스가 놓은 멀쩡한 색인을 지우지 않게 한다. 만드는 일(몇 분)은 잠그지 않는다.
+          await withLock(`index-${id}.lock`, async () => {
+            if (await stored(place)) return;
+            await rm(place, { recursive: true, force: true, maxRetries: 5 });
+            await rename(home, place);
+          }, { waitMs: 120_000, staleMs: 300_000 });
+          s = await stored(place);
+        } finally { await rm(home, { recursive: true, force: true, maxRetries: 5 }); }
+      }
+    }
+    if (loads.has(id)) await drop(get(id));
+    loads.set(id, /** @type {any} */ (s));
+  }
+
   return {
     kind: 'native',
     engine: ENGINE,
-    async put(id, files, { index } = {}) {
-      const at = dirname(files.data);
-      let s;
-      if (index) {
-        // 새 적재본: 만들고 있는 폴더 안에 만든다. seal이 불려야 다 만든 것이 된다.
-        await mkdir(join(index, INDEX), { mode: 0o700 });
-        s = { ...(await build(join(index, INDEX), files)), keep: true };
-      } else if (index === null) {
-        const home = await scratch(dirname(at));
-        try { s = await build(home, files); } catch (e) { await rm(home, { recursive: true, force: true, maxRetries: 5 }); throw e; }
-      } else {
-        const place = join(at, INDEX);
-        s = await stored(place);
-        if (!s) {
-          // 색인이 없거나 만들다 만 것이다. 파일로 다시 만들어 한 번에 옮겨 놓는다. 그 사이 다른 프로세스가 만들었으면 그것을 쓴다.
-          console.error('디스크 저장소의 색인을 적재본의 파일로 다시 만듭니다. 큰 자료면 몇 분 걸립니다.');
-          const home = await scratch(dirname(at));
-          try {
-            await mark(await build(home, files));
-            // 바꿔 놓는 일은 한 번에 하나만: 확인한 뒤 지우는 사이에 다른 프로세스가 놓은 멀쩡한 색인을 지우지 않게 한다. 만드는 일(몇 분)은 잠그지 않는다.
-            await withLock(`index-${id}.lock`, async () => {
-              if (await stored(place)) return;
-              await rm(place, { recursive: true, force: true, maxRetries: 5 });
-              await rename(home, place);
-            }, { waitMs: 120_000, staleMs: 300_000 });
-            s = await stored(place);
-          } finally { await rm(home, { recursive: true, force: true, maxRetries: 5 }); }
-        }
-      }
-      if (loads.has(id)) await drop(get(id));
-      loads.set(id, /** @type {any} */ (s));
-    },
+    /** 파일을 다루다 난 오류의 글에는 절대 경로가 든다. 짝지은 페이지로도 가므로 파일의 이름만 말한다. */
+    put: (id, files, options) => fill(id, files, options).catch((e) => { throw e.syscall ? new Error(`적재본의 파일을 다루지 못했습니다(${e.code}${e.path ? `, ${basename(e.path)}` : ''}).`) : e; }),
     has: (id) => loads.has(id),
     async count(id, graph) { return Number((await rowsOf(get(id), `SELECT (COUNT(*) AS ?n) WHERE { GRAPH <${graph}> { ?s ?p ?o } }`))[0].n.value); },
     async query(id, sparql, { graphs, maxRows } = {}) {

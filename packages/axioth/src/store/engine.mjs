@@ -50,7 +50,7 @@ export async function engineState() {
 export async function requireEngine() {
   const { path, state } = await engineState();
   if (state === 'missing') throw new Error('디스크 저장소가 설치되어 있지 않습니다. axioth store install로 설치하세요(Oxigraph의 공식 배포 파일을 받습니다).');
-  if (state === 'changed') throw new Error(`디스크 저장소의 실행 파일이 고정한 해시와 달라 실행하지 않았습니다: ${path}. axioth store install로 다시 설치하세요.`);
+  if (state === 'changed') throw new Error('디스크 저장소의 실행 파일이 고정한 해시와 달라 실행하지 않았습니다. axioth store install로 다시 설치하세요.');
   return path;
 }
 
