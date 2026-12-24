@@ -24,9 +24,9 @@ export function ollamaUrl(value) {
 export function ollamaDriver({ url = ollamaUrl(process.env.OLLAMA_HOST), fetch: fetchFn = fetch } = {}) {
   return {
     id: 'ollama', label: 'Ollama (로컬 모델)', kind: 'local', needsModel: true,
-    async detect() {
+    async detect({ signal } = {}) {
       try {
-        const r = await fetchFn(`${url}/api/tags`, { signal: AbortSignal.timeout(1500), redirect: 'error' });
+        const r = await fetchFn(`${url}/api/tags`, { signal: AbortSignal.any([AbortSignal.timeout(1500), ...(signal ? [signal] : [])]), redirect: 'error' });
         if (!r.ok) throw new Error('status');
         const body = JSON.parse(await readLimited(r, MAX_RESPONSE));
         const models = (Array.isArray(body.models) ? body.models : []).map((m) => m?.name).filter((n) => typeof n === 'string' && MODEL_NAME.test(n)).slice(0, 200);
