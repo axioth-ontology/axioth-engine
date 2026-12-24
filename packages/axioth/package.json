@@ -29,6 +29,7 @@
   },
   "license": "MIT",
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "rdf-isomorphic": "^2.0.2"
   }
 }

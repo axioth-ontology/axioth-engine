@@ -301,10 +301,12 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   assert.deepEqual([status.name, status.api, status.project, status.load.id, status.scopes, status.db], ['axioth', 1, 'project', load.id, ['graph:read'], 'main']);
   assert.ok(Date.parse(status.expiresAt) - Date.now() > (TOKEN_HOURS - 1) * 3600_000);
   // 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없고, 아는 주소도 다른 메서드로는 열리지 않는다.
-  for (const [method, path] of [['POST', '/v1/loads'], ['DELETE', '/v1/loads'], ['DELETE', `/v1/loads/${load.id}`], ['POST', '/v1/load'], ['PUT', '/v1/query'], ['POST', '/v1/update'], ['POST', '/v1/loads/use'], ['POST', '/mcp'], ['GET', '/'], ['GET', '/v1/query']]) {
+  for (const [method, path] of [['POST', '/v1/loads'], ['DELETE', '/v1/loads'], ['DELETE', `/v1/loads/${load.id}`], ['POST', '/v1/load'], ['PUT', '/v1/query'], ['POST', '/v1/update'], ['POST', '/v1/loads/use'], ['GET', '/'], ['GET', '/v1/query']]) {
     const r = await call(p, method, path, { origin: APP, token, ...(method === 'GET' || method === 'DELETE' ? {} : { body: {} }) });
     assert.ok([404, 405].includes(r.status), `${method} ${path} → ${r.status}`);
   }
+  // /mcp는 에이전트의 길이다: 브라우저의 토큰으로는, 출처가 붙은 요청으로는 열리지 않는다(mcp.test.mjs).
+  assert.deepEqual([(await call(p, 'POST', '/mcp', { origin: APP, token, body: {} })).status, (await call(p, 'POST', '/mcp', { token, body: {} })).status], [403, 401]);
   // 버리면 끝이다.
   assert.equal((await call(p, 'POST', '/v1/pair/revoke', { origin: APP, token })).status, 200);
   assert.equal((await call(p, 'POST', '/v1/query', { origin: APP, token, body: q })).status, 401);

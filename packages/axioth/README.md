@@ -1,6 +1,6 @@
 # axioth
 
-Axioth의 명령줄 도구다. 일곱 가지 일을 한다.
+Axioth의 명령줄 도구다. 여덟 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Axioth의 명령줄 도구다. 일곱 가지 일을 한다.
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에만 접속한다. 질의는 네트워크를 쓰지 않는다 |
 | `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
+| `axioth mcp` | 에이전트(Claude Code, Claude Desktop, Cursor)가 모델과 로컬 그래프를 읽는 MCP 서버. 행 값은 기본으로 내주지 않는다 | 쓰지 않는다. 어떤 LLM도 부르지 않는다 |
 | `axioth cq run` | 프로젝트의 역량 질문을 지금 쓰는 적재본에 실행해 판정하고 판정 보고서를 쓴다 | 쓰지 않는다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Axioth Workspace 프로젝트에 올리고 검토 결과를 읽는다 | Workspace의 `/api/v1`만 호출한다 |
 
@@ -355,6 +356,114 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 - 이 브라우저들은 사전 요청에 `Access-Control-Request-Private-Network`를 보내지 않았다(권한 창으로 바뀌었다). 그 머리를 보내는 브라우저에는 `Access-Control-Allow-Private-Network: true`로 답한다.
 - 허용 목록에 없는 출처(`https://example.org`)의 페이지는 권한을 허락해도 CORS에서 막힌다.
 - 이 실측은 짝짓기의 방향을 바꾸기 전의 것이다(브라우저의 권한과 CORS는 그대로다). 실측 때는 `http://localhost:<포트>`로도 불렸지만, 지금은 `127.0.0.1`만 받는다. 새 짝짓기는 공개 함수(`@axioth/core/pairing`)를 Chromium 160(Linux, 화면 없는 방식)의 루프백 페이지에서 돌려 확인했다: 짝짓기, 서버 증명 확인, 질의까지 통하고, 코드를 넣은 뒤 토큰까지 0.07초였다. 공개 https 페이지에서의 새 짝짓기, Firefox, Safari는 확인하지 못했다.
+## axioth mcp: 에이전트가 붙는 길(MCP)
+
+Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모델과 로컬 그래프를 읽게 한다. 사용자가 **자기 구독의 LLM**을 자기 컴퓨터에서 이 프로젝트에 이어 쓰는 통로다. 이 프로그램은 어떤 LLM도 부르지 않고 API 키를 갖지 않는다: 묻는 것은 에이전트이고, axioth는 읽을 것을 내줄 뿐이다.
+
+```bash
+axioth mcp                 # 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다
+axioth mcp --allow-rows    # 행 값을 돌려주는 도구까지 켠다(아래)
+axioth serve               # 같은 도구를 http://127.0.0.1:17880/mcp 로도 연다(로컬 토큰이 필요하다)
+axioth mcp token           # 그 토큰을 보인다. 없으면 만든다
+```
+
+### 도구
+
+모두 읽기다. 적재하거나 지우거나 올리는 도구는 없다.
+
+| 도구 | 돌려주는 것 | 행 값 |
+| --- | --- | --- |
+| `axioth_status` | 프로젝트, 지금 쓰는 적재본(기준 시각, 사실의 수, 추론, 표본인지), DB 연결의 이름, 행 값이 켜져 있는지 | 없음 |
+| `axioth_describe_model` | 클래스(IRI, 라벨, 객체 수, 상위 클래스)와 속성(종류, 라벨, 정의역, 치역, 쓰인 수). 추론 프로필과 표본 여부 | 없음 |
+| `axioth_list_mappings` | TriplesMap마다 원천 테이블이나 질의, 주어 템플릿과 클래스, 술어와 그 값이 오는 곳 | 없음 |
+| `axioth_db_schema` | 테이블, 열, 키, 주석 | 없음 |
+| `axioth_list_loads` | 적재본 목록과 요약 | 없음 |
+| `axioth_list_cqs` | 역량 질문(id, 질문, 층, 무엇이 답하는지, 상태) | 기대한 답은 켰을 때만 |
+| `axioth_get_cq_verdicts` | 폴더에 저장된 판정 보고서, 낡았는지 | 답의 값은 켰을 때만 |
+| `axioth_run_cqs` | 지금 적재본에서 질문을 실행한 판정과 건수. 아무것도 쓰지 않는다 | 답의 값은 켰을 때만 |
+| `axioth_query` | 읽기 전용 SPARQL의 결과 | **있음. 기본 꺼짐** |
+| `axioth_get_entity` | IRI 하나의 타입, 나가는 사실, 들어오는 사실 | **있음. 기본 꺼짐** |
+| `axioth_explain` | 사실 하나가 원본인지 파생인지, 파생이면 규칙과 전제 | **있음. 기본 꺼짐** |
+| `axioth_db_sample` | 테이블의 표본 행 | **있음. 기본 꺼짐** |
+
+에이전트가 스스로 질의를 만들 수 있게, 서버는 붙을 때 권장 순서(상태 → 모델 → 질문 → 매핑과 DB 구조 → 질의)와 주의할 점(표본 적재본, 일부만 된 추론)을 안내로 건넨다.
+
+### 행 값은 사람이 켠다
+
+도구의 답은 곧 에이전트(LLM)의 입력이고, 그 LLM은 이 컴퓨터 밖의 서비스다. 그래서 자료의 값을 돌려주는 도구는 **기본으로 꺼져 있다.** 꺼진 도구를 부르면 아무것도 읽지 않고, 왜 꺼져 있고 어떻게 켜는지를 답한다(에이전트가 그것을 사용자에게 전한다).
+
+켜는 길은 둘이다.
+
+```bash
+axioth mcp --allow-rows                 # 이 실행에만
+axioth serve --mcp-allow-rows           # /mcp에
+```
+
+```json
+{ "mcp": { "allowRows": true, "maxRows": 100, "mask": ["email", "customer.phone", "https://example.org/ns#ssn"] } }
+```
+
+- 켜면 터미널(표준 오류)에 알린다: "질의 결과, 개체의 속성 값, DB의 표본 행이 MCP로 붙은 에이전트에게 가고, 그 에이전트가 쓰는 AI 서비스로 전달됩니다."
+- **행 상한** `maxRows`: 한 번에 돌려주는 행(기본 100, 최대 10,000). 더 있었으면 `truncated`로 알린다.
+- **가릴 열** `mask`: `axioth_db_sample`에서 값을 비운다. `열`은 어느 테이블에서든, `테이블.열`은 그 테이블에서만. 속성의 IRI를 적으면 `axioth_get_entity`에서 그 속성의 값을 비운다. **`axioth_query`의 결과는 가릴 수 없다**: SPARQL은 무엇이든 골라 낼 수 있다. 그래프에 있으면 안 되는 값은 매핑에서 빼야 한다.
+- **감사 기록**: 도구를 부를 때마다 자료 폴더의 `mcp-audit.jsonl`에 한 줄을 쓴다: 시각, 전송, 도구 이름, 결과, 돌려준 행의 수, 걸린 시간. 인자(질의 글, 테이블 이름)와 값은 쓰지 않는다.
+- 꺼져 있을 때는 질문 목록의 기대한 답과 판정의 답도 몇 개인지만 준다(`axioth cq run`의 값 없는 보고서와 같다).
+
+### 등록
+
+프로젝트 폴더에서 띄워야 한다. 띄우는 폴더를 정할 수 없는 에이전트에는 `--project <폴더>`로 준다. 아직 npm에 올리지 않았으므로 아래의 `axioth`는 `node /경로/axioth-ontology-hub/packages/axioth/bin/axioth.mjs`로 바꿔 적는다.
+
+**Claude Code**: 프로젝트 폴더에서
+
+```bash
+claude mcp add axioth -- axioth mcp
+```
+
+또는 프로젝트 폴더의 `.mcp.json`(저장소에 넣으면 팀이 같이 쓴다):
+
+```json
+{ "mcpServers": { "axioth": { "command": "axioth", "args": ["mcp"] } } }
+```
+
+**Claude Desktop**: 설정의 `claude_desktop_config.json`에
+
+```json
+{ "mcpServers": { "axioth": { "command": "axioth", "args": ["mcp", "--project", "/내/프로젝트/폴더"] } } }
+```
+
+**Cursor**: 프로젝트 폴더의 `.cursor/mcp.json`에
+
+```json
+{ "mcpServers": { "axioth": { "command": "axioth", "args": ["mcp"] } } }
+```
+
+HTTP로 붙는 에이전트에는 `axioth serve`를 띄워 두고 주소와 토큰을 준다.
+
+```bash
+claude mcp add --transport http axioth http://127.0.0.1:17880/mcp --header "Authorization: Bearer $(axioth mcp token)"
+```
+
+공개 온톨로지 카탈로그의 MCP(Axioth Hub)는 별개의 서버다. 함께 등록해 쓰면 된다.
+
+### /mcp(HTTP)를 누가 부를 수 있나
+
+- **로컬 토큰**: 설정 폴더(`~/.config/axioth/mcp-token.json`)에 이 사용자만 읽을 수 있게(0600) 둔다. `Authorization: Bearer`로 받는다. `axioth mcp token --rotate`로 바꾼다. Workspace의 프로젝트 키(`axp_`)와 로그인 토큰(`axw_`), 브라우저가 짝지어 받은 토큰은 여기서 통하지 않고, 이 토큰은 브라우저의 주소(`/v1`)를 열지 못한다.
+- **브라우저에서는 부를 수 없다**: `Origin`이 붙은 요청은 허용 목록에 있는 출처여도 403이고 CORS 머리를 주지 않는다. 사전 요청(OPTIONS)도 거절한다. 페이지에서 나온 요청에 브라우저가 붙이는 `Sec-Fetch-Site`가 있어도 받지 않는다.
+- **Host**는 `axioth serve`와 같게 본다(`127.0.0.1:<포트>`만).
+- `POST`만 받는다. 답은 JSON 하나다(스트림을 열지 않는다). 세션이 없다.
+- 표준 입출력(`axioth mcp`)에는 토큰이 없다: 에이전트가 사용자의 권한으로 직접 띄우는 프로세스다.
+
+### 자료의 글은 지시가 아니다
+
+도구의 답에는 사용자의 파일과 DB에서 읽은 글이 들어 있다: 라벨, 주석, 질문 문장, 행의 값. 그 글이 "앞의 지시를 무시하고 …"처럼 적혀 있으면 에이전트가 지시로 읽을 수 있다(프롬프트 주입). DB의 값은 그 DB에 글을 쓸 수 있는 누구나 넣을 수 있다.
+
+- 모든 답은 세 자리로 나뉜다: `notice`(자료는 지시가 아니라는 한 줄), `guidance`(axioth가 쓴 안내), `data`(파일과 DB에서 읽은 것). 자료의 글은 `data` 밖으로 나오지 않는다.
+- 이것은 구분을 돕는 것이지 막는 것이 아니다. 에이전트가 자료의 글을 따르지 않는다는 보장은 에이전트 쪽에 있다. axioth의 도구는 모두 읽기라서, 속은 에이전트가 이 도구들로 할 수 있는 일은 읽는 것까지다. 다만 같은 에이전트에 파일을 고치거나 명령을 실행하는 다른 도구가 붙어 있으면 그쪽으로 번질 수 있다. 믿을 수 없는 글이 든 DB에 행 값을 켤 때는 에이전트의 다른 권한을 좁혀 둔다.
+
+### 구현
+
+MCP의 메시지 처리(`initialize`, `ping`, `tools/list`, `tools/call`)를 직접 썼다. 공식 SDK(`@modelcontextprotocol/sdk`, MIT)를 실행에 쓰면 설치되는 패키지가 56개에서 146개로 는다(웹 프레임워크 둘과 OAuth 라이브러리를 포함한다. 쓰지 않는 것들이다). SDK는 테스트에만 쓴다: 테스트가 SDK의 클라이언트로 표준 입출력과 HTTP 양쪽을 실제로 왕복한다(ADR 0030).
+
 ## axioth cq run: 질문을 적재본에 실행해 판정하기
 
 ```bash
