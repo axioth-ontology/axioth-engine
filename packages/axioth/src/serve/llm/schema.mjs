@@ -120,13 +120,20 @@ export function validate(schema, value) {
   return check(schema, value, '', new Set());
 }
 
+/** sample이 만드는 값의 크기 상한(값의 개수와 글자 수의 합). */
+export const SAMPLE_LIMIT = 200_000;
+
 /**
  * 스키마에 맞는 값 하나를 만든다. 언제나 같은 값이다(가짜 드라이버 echo의 답).
  * 만들 수 없는 스키마(끝없이 자기를 품는 것 등)면 던진다. 만든 값이 맞는지는 부른 쪽이 validate로 본다.
  */
 export function sample(schema) {
+  // 만드는 값의 개수와 글자 수에 상한을 둔다: 페이지가 준 minItems와 minLength가 메모리를 정하게 두지 않는다.
+  let left = SAMPLE_LIMIT;
+  const spend = (n) => { left -= n; if (left < 0) throw new Error('too large'); };
   const make = (s, depth) => {
     if (depth > 24) throw new Error('too deep');
+    spend(1);
     if (own(s, '$ref')) { const m = REF.exec(s.$ref); return make(schema[m[1]][m[2]], depth + 1); }
     if (own(s, 'const')) return s.const;
     if (own(s, 'enum')) return s.enum[0];
@@ -144,8 +151,10 @@ export function sample(schema) {
     }
     if (type === 'array') {
       const n = Math.min(Math.max(s.minItems ?? 0, s.items && depth < 6 ? 1 : 0), s.maxItems ?? Infinity);
+      spend(n);
       return Array.from({ length: n }, () => (s.items ? make(s.items, depth + 1) : 'echo'));
     }
+    if (type === 'string') spend(s.minLength ?? 0);
     if (type === 'string') return [...'echo'.padEnd(s.minLength ?? 0, '.')].slice(0, s.maxLength ?? Infinity).join('');
     if (type === 'number' || type === 'integer') {
       let n = s.minimum ?? (own(s, 'exclusiveMinimum') ? Math.floor(s.exclusiveMinimum) + 1 : 0);

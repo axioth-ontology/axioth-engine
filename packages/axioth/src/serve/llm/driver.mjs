@@ -4,6 +4,8 @@
 // 새 플랫폼을 더하는 법(Codex, Claude Code가 이 자리에 꽂힌다): 드라이버 파일 하나와 등록부의 한 줄이다.
 //   1. 아래 Driver 꼴의 객체를 만드는 모듈을 drivers/에 둔다. detect가 그 플랫폼의 감지 규칙이다(깔려 있는가, 로그인했는가, 어떤 모델이 있는가).
 //   2. 프로그램을 실행하는 드라이버는 process.mjs의 runCommand만 쓴다: 셸 없이, 고정한 인자로, 빈 임시 폴더에서, 고른 환경 변수만 넘겨 실행하고, 취소되면 끝낸다.
+//      실행 파일은 find-command.mjs로 찾는다(프로젝트 폴더 안의 것은 쓰지 않는다). 모델이 부를 도구를 가진 프로그램이면 isolate.mjs로 가둔다:
+//      그 프로그램의 설정으로 도구를 끄는 것만으로는 판이 바뀔 때 다시 열린다.
 //      페이지의 글(system, user, schema)은 인자가 아니라 표준 입력이나 그 임시 폴더의 파일로 넘긴다. 인자에 들어가도 되는 페이지 입력은 모델 이름뿐이다(runner가 목록에 있는 이름만 넘긴다).
 //   3. 실패는 LlmError로 던진다. 그 밖의 예외는 runner가 upstream_error로 바꾸고 내용을 밖에 내지 않는다.
 //   4. drivers/index.mjs의 등록부(REGISTRY)에 한 줄을 더한다. 등록부의 순서가 페이지가 고르는 순서다.
@@ -38,7 +40,8 @@
  * @property {boolean} [experimental]  약관 확인 전인 길(화면이 따로 동의를 받는다)
  * @property {string} [notice]         연결 화면에 보일 한 줄: 누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유 같은 것
  * @property {boolean} [needsModel]    모델 목록이 비면 쓸 수 없는가
- * @property {() => Promise<DriverStatus>} detect
+ * @property {string | null} [file]    실행할 파일의 절대 경로(시작할 때 정한다. 없으면 null). 터미널에만 보이고 페이지에는 가지 않는다
+ * @property {(context?: { signal?: AbortSignal }) => Promise<DriverStatus>} detect  signal: 시간이 넘거나 서버를 닫으면 꺼진다. 띄운 프로세스를 끝내야 한다
  * @property {(run: DriverRun) => Promise<DriverResult>} run
  */
 
@@ -47,11 +50,12 @@ export const LLM_ERRORS = {
   bad_output: 502,       // 답이 JSON이 아니거나 스키마에 맞지 않는다. 잘렸거나 모델이 거절했다
   upstream_error: 502,   // 제공자나 도구가 실패했다
   upstream_limit: 429,   // 제공자의 사용 한도에 걸렸다. 알면 resetsAt(ISO 시각)이나 retryAfter(초)가 붙는다
-  not_installed: 409,    // 도구가 없다(로컬 서버가 떠 있지 않다)
+  not_installed: 409,    // 도구가 없다(로컬 서버가 떠 있지 않다). 있지만 안전하게 실행할 수 없는 것도 이것이고, detail이 이유다
   signed_out: 409,       // 로그인이 풀렸다, 키가 없거나 거절됐다
   cancelled: 499,        // 페이지가 끊었다(/v1/llm/cancel이나 연결을 닫음)
   timeout: 504,          // 실행의 제한 시간을 넘겼다
   busy: 429,             // 이미 하나가 돌고 있다(동시 1건)
+  closing: 503,          // 서버를 닫는 중이다
   rate_limited: 429,     // 이 프로그램의 시간당 상한을 넘겼다. retryAfter(초)가 붙는다
 };
 

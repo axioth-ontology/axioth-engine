@@ -13,6 +13,7 @@ import { rowsSwitch } from '../cq-record.mjs';
 import { localToken, tokenWatcher } from '../mcp/token.mjs';
 import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
+import { killAllRunning } from '../serve/llm/process.mjs';
 import { LLM_LIMITS, createLlm } from '../serve/llm/runner.mjs';
 import { readLlmSettings } from '../serve/llm/settings.mjs';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
@@ -35,7 +36,7 @@ export const HELP = `axioth serve [옵션]
                          계속 켜 두려면 axioth mcp rows on
   --quiet                요청 기록을 내지 않는다
   --llm                  LLM 실행을 켠다. 켜지 않으면 /v1/llm 주소가 없다(404). 짝지은 페이지가 보낸 글 하나를 내 AI로 실행해 JSON 하나를 돌려준다
-                         내 AI: 이 컴퓨터에 넣어 둔 API 키(axioth llm key set), 로컬 모델(Ollama). 무엇이 준비됐는지는 axioth llm으로 본다
+                         내 AI: 이 컴퓨터에 깔고 로그인해 둔 Codex와 Claude Code, 넣어 둔 API 키(axioth llm key set), 로컬 모델(Ollama). 무엇이 준비됐는지는 axioth llm으로 본다
   --llm-hourly <수>      한 시간에 실행할 수 있는 횟수. 기본 ${LLM_LIMITS.perHour.default}, 최대 ${LLM_LIMITS.perHour.max}. 한 번에 하나만 실행한다
   --llm-echo             가짜 드라이버 echo를 더한다(AI를 부르지 않고 스키마에 맞는 고정 답을 준다. 연결을 시험할 때만)
 
@@ -56,11 +57,12 @@ const listen = (server, port) => new Promise((resolve, reject) => {
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
  * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function, mcpAllowRows?: boolean,
- *   llm?: false | { perHour?: number, echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, now?: () => number } }} options
+ *   llm?: false | { perHour?: number, echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, commands?: Record<string, string>, codex?: object, now?: () => number } }} options
  *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
  *   mcpAllowRows: /mcp의 행 값 도구를 명령줄에서 켰는가.
- *   llm: LLM 실행. 주지 않으면 꺼져 있다. drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), now는 시험용이다.
- * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, pending: () => number, close: () => Promise<void> }>}
+ *   llm: LLM 실행. 주지 않으면 꺼져 있다. drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), commands(드라이버가 실행할 파일), codex(Codex 드라이버의 선택), now는 시험용이다.
+ * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, tools: { id: string, file: string | null }[], pending: () => number, close: () => Promise<void> }>}
+ *   tools: LLM 실행이 쓸 이 컴퓨터의 도구와 그 실행 파일의 절대 경로(찾지 못했으면 null). 시작할 때 정한 것이다.
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
 export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows }) {
@@ -104,8 +106,9 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   // 문지기는 주소가 정해진 뒤에 만든다: 짝짓기의 증명이 이 주소에 묶인다.
   const db = typeof settings.db === 'string' && settings.db ? settings.db : null;
   // LLM 실행은 켰을 때만 만든다.
+  const drivers = llmOptions ? [...builtinDrivers({ echo: Boolean(llmOptions.echo), endpoints: llmOptions.endpoints, commands: llmOptions.commands, codex: llmOptions.codex, root }), ...(llmOptions.drivers ?? [])] : [];
   const llm = llmOptions ? createLlm({
-    drivers: [...builtinDrivers({ echo: Boolean(llmOptions.echo), endpoints: llmOptions.endpoints }), ...(llmOptions.drivers ?? [])],
+    drivers,
     perHour: llmOptions.perHour, preferred: async () => (await readLlmSettings()).default, log, ...(llmOptions.now ? { now: llmOptions.now } : {}),
   }) : null;
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
@@ -125,7 +128,8 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   graph.refresh();
   return {
     mcp: { tokenFile: token.file, allowRows: mcpNow.allowRows, maxRows: mcpNow.maxRows, mask: mcpNow.mask, ignoredProjectSwitch: mcpNow.ignoredProjectSwitch },
-    port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, llm: Boolean(llm), pending: () => gate.counts().pending,
+    port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, llm: Boolean(llm),
+    tools: drivers.filter((d) => d.file !== undefined).map((d) => ({ id: d.id, file: d.file ?? null })), pending: () => gate.counts().pending,
     // 도는 LLM 실행을 먼저 끊는다(자식 프로세스를 남기지 않는다).
     async close() { clearInterval(timer); await llm?.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
   };
@@ -188,8 +192,18 @@ export default async function serve(argv) {
     else if (!masks.checked && server.mcp.mask.length) console.log('주의: 가릴 열의 이름이 DB에 있는지 확인하지 못했습니다(DB에 붙지 못했거나 연결이 정해지지 않았습니다).');
   }
   console.log(`LLM 실행   ${server.llm ? `켜짐 (한 번에 하나, 한 시간에 ${perHour}번까지${values['llm-echo'] ? ', 가짜 드라이버 echo 포함' : ''}). 짝지은 페이지가 보낸 글을 내 AI로 실행합니다. 준비된 AI는 axioth llm으로 봅니다` : '꺼짐 (--llm으로 켭니다)'}`);
+  for (const tool of server.tools) console.log(`  ${tool.id.padEnd(12)} ${tool.file ?? '찾지 못함 (프로젝트 폴더 안과 node_modules/.bin은 보지 않습니다)'}`);
   console.log('끝내려면 Ctrl+C. 페이지가 연결을 청하면 여기에 코드가 뜹니다.');
-  await new Promise((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+  // 첫 신호(Ctrl+C, 끝내라는 요청, 터미널을 닫음)에는 차례로 닫는다. 기다리는 동안 신호가 또 오면 도는 AI를 바로 끝내고 나간다.
+  // 신호를 받는 것은 다 닫을 때까지 떼지 않는다: 떼면 두 번째 신호가 이 프로그램만 끝내고 띄운 것을 남긴다.
+  await new Promise((resolve) => {
+    let asked = false;
+    for (const [name, number] of Object.entries({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1 })) process.on(name, () => {
+      if (asked) { killAllRunning(); process.exit(128 + number); }
+      asked = true;
+      resolve(undefined);
+    });
+  });
   await server.close();
   return 0;
 }
