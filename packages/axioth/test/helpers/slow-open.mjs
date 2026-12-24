@@ -1,0 +1,19 @@
+// 쓰려고 여는 파일을 늦게 연다(node --import로 먼저 불러온다). 바쁜 컴퓨터에서 가끔 나는 일을 늘 나게 한다:
+// 파일이 아직 열리지 않았을 때 일이 실패하면, 지운 뒤나 지우는 도중에 파일이 다시 생길 수 있다.
+// 여는 중인 파일이나 그 폴더를 지우면 표준 오류에 REMOVED_WHILE_OPENING이라고 적는다. 폴더는 때가 맞아야만 남으므로 결과로는 늘 드러나지 않는다.
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const opening = new Set();
+const { open } = fs, { rm } = fs.promises;
+fs.open = (path, flags, ...rest) => {
+  if (flags !== 'w' || !/\.(nq|part)$/.test(String(path))) return open(path, flags, ...rest);
+  const done = rest.pop();
+  opening.add(path);
+  setTimeout(() => open(path, flags, ...rest, (...answer) => { opening.delete(path); done(...answer); }), 300);
+};
+fs.promises.rm = (path, options) => {
+  for (const file of opening) if (file === path || file.startsWith(path + '/')) console.error('REMOVED_WHILE_OPENING ' + file);
+  return rm(path, options);
+};
+syncBuiltinESMExports();
