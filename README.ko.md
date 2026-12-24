@@ -51,7 +51,7 @@ axioth cq --questions questions.json --queries queries --ontology library.ttl --
 | `axioth query` | 로컬 그래프에 읽기 전용 SPARQL로 묻는다 |
 | `axioth infer`, `explain` | 추론을 다시 돌리고, 사실이 적힌 것인지 추론된 것인지와 근거를 보여 준다 |
 | `axioth serve` | 브라우저의 페이지가 읽도록 127.0.0.1에 읽기 전용 API를 연다 |
-| `axioth llm`, `serve --llm` | 짝지은 페이지가 보낸 글을 내 AI로 실행한다. 기본은 꺼져 있다 |
+| `axioth llm`, `serve --llm` | 짝지은 페이지가 보낸 글을 내 AI로 실행한다. 기본은 꺼져 있다. 고르면 브라우저를 30일 기억하고, `axioth llm browsers`로 보고 끊는다 |
 | `axioth mcp` | 내 에이전트를 위한 MCP 서버. 행의 값은 켜기 전에는 내주지 않는다 |
 | `axioth publish` | 고른 클래스를 보여 주고 확인을 받은 뒤 Workspace 프로젝트로 보낸다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Workspace 프로젝트에 맞춰 둔다 |

@@ -7,10 +7,9 @@
 // 토큰은 설정 폴더의 chatgpt.json(0600)에만 있다. 갱신할 때는 인증 서버로, 모델을 부를 때는 요청의 머리로만 나간다. 응답, 기록, 오류, 화면, 주소에는 싣지 않는다.
 // 갱신 토큰은 한 번 쓰면 새것으로 바뀐다. 두 프로세스가 같은 것을 함께 쓰면 로그인이 풀리므로, 갱신과 파일을 고치는 일은 잠금 파일(chatgpt.lock)을 잡고 한다.
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto';
-import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { configDir, readJson, replaceSecret, tightenSecret } from '../../config.mjs';
+import { configDir, readJson, replaceSecret, tightenSecret, withLock } from '../../config.mjs';
 import { LlmError, MODEL_NAME, readLimited } from './driver.mjs';
 
 const FILE = 'chatgpt.json', LOCK = 'chatgpt.lock';
@@ -80,35 +79,8 @@ export const isRenewing = () => renewing.size > 0;
 /** 프로그램을 끝내기 전에 기다린다. 요청의 시간 제한(requestMs)이 있어 오래 걸리지 않는다. */
 export const renewed = () => Promise.allSettled(renewing);
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-
 /** 이 컴퓨터의 모든 axioth 가운데 하나만 work를 돌린다. */
-async function locked(work, limits) {
-  await mkdir(configDir(), { recursive: true, mode: 0o700 });
-  const file = join(configDir(), LOCK), mine = `${process.pid} ${b64url(9)}`;
-  for (const until = Date.now() + limits.lockWaitMs; ;) {
-    try { await writeFile(file, mine, { flag: 'wx', mode: 0o600 }); break; } catch (e) {
-      // Windows는 지워지는 중인 파일에 EPERM이나 EBUSY를 준다.
-      if (e.code !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(e.code))) throw e;
-    }
-    const [held, info] = await Promise.all([readFile(file, 'utf8').catch(() => null), stat(file).catch(() => null)]);
-    if (held !== null && info) {
-      const pid = Number(held.split(' ')[0]);
-      if ((pid && !alive(pid)) || Date.now() - info.mtimeMs > limits.lockStaleMs) {
-        // 버려진 잠금을 옆으로 치운다. 그 사이 다른 프로세스가 새로 잡은 것을 치웠으면 돌려놓는다.
-        const aside = `${file}.${b64url(6)}`;
-        if (await rename(file, aside).then(() => true, () => false)) {
-          if ((await readFile(aside, 'utf8').catch(() => held)) !== held) await link(aside, file).catch(() => {});
-          await rm(aside, { force: true });
-        }
-        continue;
-      }
-    }
-    if (Date.now() > until) throw new LlmError('upstream_error', { detail: 'login_busy' });
-    await sleep(50);
-  }
-  try { return await work(); } finally { if ((await readFile(file, 'utf8').catch(() => null)) === mine) await rm(file, { force: true }); }
-}
+const locked = (work, limits) => withLock(LOCK, work, { waitMs: limits.lockWaitMs, staleMs: limits.lockStaleMs, busy: () => new LlmError('upstream_error', { detail: 'login_busy' }) });
 
 /**
  * ID 토큰을 확인한다: 서명(RS256, OpenAI가 공개한 열쇠), 발급자, 받는 쪽, 만료, nonce.

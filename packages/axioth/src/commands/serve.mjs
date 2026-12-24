@@ -18,6 +18,8 @@ import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { killAllRunning } from '../serve/llm/process.mjs';
 import { LLM_LIMITS, createLlm } from '../serve/llm/runner.mjs';
 import { readLlmSettings } from '../serve/llm/settings.mjs';
+import { createMemories } from '../serve/remember.mjs';
+import { REMEMBER_DAYS } from '@axioth/core/pairing';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
 const SCOPE_TEXT = { 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
@@ -28,6 +30,7 @@ export const HELP = `axioth serve [옵션]
   이 컴퓨터(127.0.0.1)에 읽기 전용 API를 연다. Workspace와 Studio의 페이지가 브라우저에서 직접 불러, 지금 쓰는 적재본에 질의하고 내 DB의 구조를 읽는다.
   페이지가 연결을 청하면 여기 터미널에 출처와 범위와 일회용 코드가 뜬다. 그 코드를 페이지에 입력해야 그 출처에 ${TOKEN_HOURS}시간짜리 토큰이 나간다.
   코드는 이 터미널에만 보이고 ${PAIRING.seconds}초 동안, ${PAIRING.attempts}번까지만 통한다. 내가 연 페이지가 아니면 입력하지 않으면 된다.
+  페이지에서 "이 브라우저 기억"을 고르면 AI 연결(llm:run)만 ${REMEMBER_DAYS}일 동안 코드 없이 다시 연결된다. 보고 끊는 명령은 axioth llm browsers다.
 
   --port <번호>          열 포트. 기본 ${DEFAULT_PORT}(쓰이고 있으면 다음 번호로 ${PORT_TRIES}개까지 옮기고 경고한다). 직접 주면 그 포트만 쓴다
   --allow-origin <출처>  연결을 청할 수 있는 출처를 더한다. 여러 번 쓸 수 있다. 기본: ${DEFAULT_ORIGINS.join(', ')}
@@ -62,15 +65,17 @@ const listen = (server, port) => new Promise((resolve, reject) => {
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
  * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function, mcpAllowRows?: boolean,
+ *   now?: () => number,
  *   llm?: false | { perHour?: number, chatgptOrigins?: string[], echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, commands?: Record<string, string>, codex?: object, chatgpt?: object, now?: () => number } }} options
  *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
+ *   now: 코드, 토큰, 기억의 기한을 재는 시계(시험용).
  *   mcpAllowRows: /mcp의 행 값 도구를 명령줄에서 켰는가.
  *   llm: LLM 실행. 주지 않으면 꺼져 있다. chatgptOrigins: ChatGPT 로그인도 쓰게 할, 이 컴퓨터에서 띄운 화면의 출처(연결을 청할 수 있는 출처에도 더해진다). drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), commands(드라이버가 실행할 파일), codex와 chatgpt(그 드라이버의 선택), now는 시험용이다.
- * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, tools: { id: string, file: string | null }[], pending: () => number, close: () => Promise<void> }>}
+ * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, tools: { id: string, file: string | null }[], remembered: () => Promise<number>, pending: () => number, close: () => Promise<void> }>}
  *   tools: LLM 실행이 쓸 이 컴퓨터의 도구와 그 실행 파일의 절대 경로(찾지 못했으면 null). 시작할 때 정한 것이다.
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
-export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows }) {
+export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows, now = Date.now }) {
   const settings = await readSettings(root);
   const dir = await storeDir(root);
   // 주소가 정해지기 전에 허용 출처의 꼴부터 본다.
@@ -118,7 +123,9 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
     perHour: llmOptions.perHour, preferred: async () => (await readLlmSettings()).default, log, ...(llmOptions.now ? { now: llmOptions.now } : {}),
   }) : null;
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
-  const gate = gatekeeper({ origins: allowed, port: bound, notify, scopes: SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
+  // 기억된 브라우저는 LLM 실행을 켰을 때만 본다. 기억을 끊으면 그 연결이 돌리던 실행도 멈춘다.
+  const memories = llm ? createMemories({ now, onNotice: log }) : null;
+  const gate = gatekeeper({ origins: allowed, port: bound, notify, now, memories, onEnd: (session) => llm?.cancel(session, {}), scopes: SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
   // /mcp: 에이전트의 길. 같은 그래프 일꾼을 쓴다. 로컬 토큰은 설정 폴더에 있고, 없으면 만든다.
   const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows === true || await rowsSwitch(dir) });
   const token = await localToken();
@@ -129,13 +136,13 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, mcp, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).
-  const timer = setInterval(() => { graph.refresh(); gate.counts(); }, 2000);
+  const timer = setInterval(() => { graph.refresh(); gate.counts(); gate.checkMemories().catch(() => {}); }, 2000);
   timer.unref();
   graph.refresh();
   return {
     mcp: { tokenFile: token.file, allowRows: mcpNow.allowRows, maxRows: mcpNow.maxRows, mask: mcpNow.mask, ignoredProjectSwitch: mcpNow.ignoredProjectSwitch },
     port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, llm: Boolean(llm),
-    tools: drivers.filter((d) => d.file !== undefined).map((d) => ({ id: d.id, file: d.file ?? null })), pending: () => gate.counts().pending,
+    tools: drivers.filter((d) => d.file !== undefined).map((d) => ({ id: d.id, file: d.file ?? null })), remembered: async () => (memories ? (await memories.list()).length : 0), pending: () => gate.counts().pending,
     // 도는 LLM 실행을 먼저 끊는다(자식 프로세스를 남기지 않는다).
     async close() { clearInterval(timer); await llm?.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
   };
@@ -166,8 +173,12 @@ export default async function serve(argv) {
       for (const scope of e.scopes) console.log(`  범위   ${scope}  ${SCOPE_TEXT[scope] ?? ''}`);
       console.log(`  코드   ${e.code}`);
       console.log(`  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요. ${TOKEN_HOURS}시간 동안 이 출처의 페이지가 위 범위를 ${e.scopes.includes('llm:run') ? '씁니다' : '읽습니다'}.`);
+      if (e.remember) console.log(`  기억   이 브라우저를 ${REMEMBER_DAYS}일 동안 기억해 달라고 합니다. 그동안 코드 없이 다시 연결해 내 AI를 씁니다(llm:run만). 끊으려면 axioth llm browsers`);
+      else if (e.remember === false) console.log('  기억   이 브라우저를 기억해 달라고 했지만, 안전하게 저장할 수 없어 기억하지 않습니다.');
       console.log(`  ${e.seconds}초 동안, ${PAIRING.attempts}번까지만 통합니다. 청한 적이 없으면 아무것도 하지 마세요.${e.waiting > 1 ? ` (떠 있는 연결 요청 ${e.waiting}개. 코드는 요청마다 다릅니다)` : ''}\n`);
-    } else if (e.type === 'paired') console.log(`연결됨: ${e.origin} (${e.scopes.join(', ')}). ${e.expiresAt}까지.`);
+    } else if (e.type === 'paired') console.log(`연결됨: ${e.origin} (${e.scopes.join(', ')}). ${e.expiresAt}까지.${e.remembered ? ` 이 브라우저를 ${REMEMBER_DAYS}일 동안 기억합니다(이름 ${e.remembered}).` : ''}`);
+    else if (e.type === 'reconnected') console.log(`다시 연결됨: ${e.origin} (${e.scopes.join(', ')}). 기억된 브라우저 ${e.name} (${e.label}). 끊으려면 axioth llm browsers forget ${e.name}`);
+    else if (e.type === 'forgotten') console.log(`연결을 끊었습니다: ${e.origin}. 기억된 브라우저 ${e.name}을 더는 기억하지 않습니다.`);
     else if (e.type === 'locked') console.log(`연결 요청을 버렸습니다: ${e.origin}의 요청에 틀린 코드가 ${PAIRING.attempts}번 왔습니다.`);
     else if (e.type === 'expired') console.log(`연결 요청의 시간이 지났습니다: ${e.origin}`);
   };
@@ -199,6 +210,8 @@ export default async function serve(argv) {
     else if (!masks.checked && server.mcp.mask.length) console.log('주의: 가릴 열의 이름이 DB에 있는지 확인하지 못했습니다(DB에 붙지 못했거나 연결이 정해지지 않았습니다).');
   }
   console.log(`LLM 실행   ${server.llm ? `켜짐 (한 번에 하나, 한 시간에 ${perHour}번까지${values['llm-echo'] ? ', 가짜 드라이버 echo 포함' : ''}). 짝지은 페이지가 보낸 글을 내 AI로 실행합니다. 준비된 AI는 axioth llm으로 봅니다` : '꺼짐 (--llm으로 켭니다)'}`);
+  const remembered = await server.remembered();
+  if (remembered) console.log(`  기억된 브라우저 ${remembered}개가 코드 없이 다시 연결할 수 있습니다. 보고 끊으려면 axioth llm browsers`);
   if (chatgptOrigins.length) console.log(`  chatgpt      ${chatgptOrigins.join(', ')}도 내 ChatGPT 요금제를 쓸 수 있습니다. 그 포트를 잡은 프로그램이 Axioth의 화면일 때만 켜 두세요`);
   const barred = server.llm ? server.origins.filter((o) => localOrigin(o) && !chatgptOrigins.includes(o)) : [];
   if (barred.length) console.log(`  chatgpt      ${barred.join(', ')}에서는 쓸 수 없습니다. Axioth의 화면이면 --llm-chatgpt-origin ${barred[0]}로 켭니다`);
