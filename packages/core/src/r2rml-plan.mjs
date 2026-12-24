@@ -7,7 +7,7 @@
 // 다루지 않는 것: rr:inverseExpression(결과에 영향이 없는 최적화 힌트라 읽지 않는다), rr:sqlVersion에 따른 분기, PostgreSQL 밖의 방언.
 import { Parser } from 'n3';
 import { TRIPLES_MAP_PROPERTIES } from './file-kinds.mjs';
-import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, iriSafe, naturalLexical, toIri, wellTyped } from './r2rml-values.mjs';
+import { NATURAL_DATATYPE, R2rmlDataError, blankLabel, holdsNonFinite, iriSafe, naturalLexical, nonFinite, toIri, wellTyped } from './r2rml-values.mjs';
 
 const RR = 'http://www.w3.org/ns/r2rml#';
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
@@ -210,19 +210,29 @@ export const graphMapCount = (mapping) => mapping.maps.reduce((n, m) => n + m.su
 
 /**
  * 용어 맵을 "행 → 용어" 함수로. get(열)은 { text, kind }나 null(NULL)을 준다.
- * @returns {(get: (column: string) => { text: string, kind: string } | null) => import('./r2rml-values.mjs').Term | null}
+ * skip(열, 데이터타입): 유한하지 않은 수를 그 데이터타입으로 적을 수 없어 이 용어를 만들지 않는다고 알린다. 주지 않으면 던진다(조용히 빼지 않는다).
+ * @returns {(get: (column: string) => { text: string, kind: string } | null, skip?: (column: string, datatype: string) => void) => import('./r2rml-values.mjs').Term | null}
  */
 function generator(map, base) {
   if (map.kind === 'constant') return () => map.term;
+  // 데이터타입이 정해지지 않는 자리(IRI, 빈 노드, 틀로 만든 글)에서는 유한하지 않은 수도 글이다: 실수 열이든 numeric 열이든 NaN, INF, -INF로 적는다.
+  const natural = (v) => nonFinite(v.text, v.kind) ?? naturalLexical(v.text, v.kind);
+  const unwritable = (get, datatype, skip) => {
+    const columns = holdsNonFinite(datatype) ? [] : columnsOf(map).filter((c) => { const v = get(c); return v && nonFinite(v.text, v.kind); });
+    if (!columns.length) return false;
+    if (!skip) throw new R2rmlDataError(`열 ${columns.join(', ')}의 유한하지 않은 수(${get(columns[0]).text})는 <${datatype}>로 적을 수 없습니다.`);
+    for (const c of columns) skip(c, datatype);
+    return true;
+  };
   const lexical = map.kind === 'column'
-    ? (get) => { const v = get(map.column); return v && naturalLexical(v.text, v.kind); }
+    ? (get) => { const v = get(map.column); return v && natural(v); }
     : (get) => {
       let text = '';
       for (const part of map.parts) {
         if (typeof part === 'string') { text += part; continue; }
         const v = get(part.column);
         if (!v) return null;
-        const value = naturalLexical(v.text, v.kind);
+        const value = natural(v);
         text += map.termType === 'IRI' ? iriSafe(value) : value;
       }
       return text;
@@ -231,15 +241,22 @@ function generator(map, base) {
   if (map.termType === 'BlankNode') return (get) => { const text = lexical(get); return text === null ? null : { type: 'blank', value: blankLabel(text) }; };
   if (map.language) return (get) => { const text = lexical(get); return text === null ? null : { type: 'literal', value: text, language: map.language }; };
   if (map.datatype) {
-    return (get) => {
+    return (get, skip) => {
       const text = lexical(get);
-      if (text === null) return null;
+      if (text === null || unwritable(get, map.datatype, skip)) return null;
       if (!wellTyped(text, map.datatype)) throw new R2rmlDataError(`"${text}"은 <${map.datatype}>의 값이 아닙니다.`);
       return { type: 'literal', value: text, datatype: map.datatype };
     };
   }
   // 열 하나에서 만드는 리터럴은 SQL 타입의 자연 매핑을 따른다. 틀에서 만든 리터럴은 타입 없는 글이다.
-  if (map.kind === 'column') return (get) => { const v = get(map.column); return v && { type: 'literal', value: naturalLexical(v.text, v.kind), datatype: NATURAL_DATATYPE[v.kind] ?? null }; };
+  if (map.kind === 'column') {
+    return (get, skip) => {
+      const v = get(map.column);
+      if (!v) return null;
+      const datatype = NATURAL_DATATYPE[v.kind] ?? null;
+      return datatype && unwritable(get, datatype, skip) ? null : { type: 'literal', value: natural(v), datatype };
+    };
+  }
   return (get) => { const text = lexical(get); return text === null ? null : { type: 'literal', value: text }; };
 }
 
@@ -252,9 +269,10 @@ const DEFAULT_GRAPH = RR + 'defaultGraph';
  *   graphs: false면 매핑의 그래프 맵을 없는 것으로 친다. 모든 쿼드가 그래프 없이 한 번씩 나온다(그래프 맵이 NULL인 행도 나온다).
  *   limitRows: 논리 테이블마다 읽을 행 수의 상한(표본 실행). 조인 질의에서는 자식과 부모의 논리 테이블 각각에 걸리므로,
  *   부모 쪽 앞의 limitRows행 안에 짝이 없는 자식 행은 이어지지 않는다. 전체를 읽었을 때보다 관계가 적게 나온다.
- * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[]) => { s: object, p: object, o: object, g: object | null }[] }[]}
+ * @returns {{ map: string, sql: string, columns: string[], views: string[], quads: (row: (string | null)[], kinds: string[], skip?: (column: string, datatype: string) => void) => { s: object, p: object, o: object, g: object | null }[] }[]}
  *   views: 이 단계가 읽는 R2RML 뷰(rr:sqlQuery)의 SQL. 실행하는 쪽이 결과에 같은 이름의 열이 없는지 확인한다(권고안 5.2절).
  *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
+ *     skip: 유한하지 않은 수(NaN, Infinity)를 담을 수 없는 데이터타입이라 그 값만 뺄 때 열과 데이터타입을 알린다. 주지 않으면 R2rmlDataError를 던진다.
  */
 export function planR2rml(mapping, { base, only = [], limitRows, graphs: useGraphs = true }) {
   if (limitRows !== undefined && !(Number.isInteger(limitRows) && limitRows > 0)) throw new R2rmlError('limitRows는 1 이상의 정수입니다.');
@@ -284,7 +302,7 @@ export function planR2rml(mapping, { base, only = [], limitRows, graphs: useGrap
       const bind = (map, alias) => {
         const index = new Map(columnsOf(map).map((c) => [c, ref(alias, c)]));
         const gen = generator(map, base);
-        return (read) => gen((column) => read(index.get(column)));
+        return (read, skip) => gen((column) => read(index.get(column)), skip);
       };
       const sql = () => `SELECT ${refs.length ? refs.map((r, i) => `${r} AS c${i}`).join(', ') : '1 AS c0'}\nFROM ${fromClause}${where ? '\nWHERE ' + where : ''}`;
       return { bind, sql, columns: () => (refs.length ? [...refs] : ['1']) };
@@ -302,7 +320,7 @@ export function planR2rml(mapping, { base, only = [], limitRows, graphs: useGrap
     }));
     steps.push({
       map: tm.name, sql: main.sql(), columns: main.columns(), views: 'sql' in tm.logical ? [tm.logical.sql] : [],
-      quads(row, kinds) {
+      quads(row, kinds, skip) {
         const read = reader(row, kinds);
         const quads = [];
         const s = subject(read);
@@ -315,7 +333,7 @@ export function planR2rml(mapping, { base, only = [], limitRows, graphs: useGrap
           for (const predicate of pom.predicates) {
             const p = predicate(read);
             if (!p) continue;
-            for (const object of pom.objects) { const o = object(read); if (o) emit(quads, s, p, o, graphs, mapped); }
+            for (const object of pom.objects) { const o = object(read, skip); if (o) emit(quads, s, p, o, graphs, mapped); }
           }
         }
         return quads;

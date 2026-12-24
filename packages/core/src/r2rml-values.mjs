@@ -20,11 +20,21 @@ export class R2rmlDataError extends Error {
   }
 }
 
+/**
+ * 유한하지 않은 수(PostgreSQL의 NaN, Infinity, -Infinity)면 XSD의 표기(NaN, INF, -INF), 아니면 null.
+ * @param {string} text @param {string} kind SQL 타입의 종류. 수가 아니면 늘 null이다(글자 'NaN'은 글이다)
+ */
+export function nonFinite(text, kind) {
+  if (kind !== 'double' && kind !== 'decimal') return null;
+  return /^nan$/i.test(text) ? 'NaN' : /^-inf(inity)?$/i.test(text) ? '-INF' : /^\+?inf(inity)?$/i.test(text) ? 'INF' : null;
+}
+/** 이 데이터타입에 유한하지 않은 수를 적을 수 있는가. XSD 밖의 데이터타입은 알 수 없으므로 막지 않는다. */
+export const holdsNonFinite = (datatype) => !datatype.startsWith(XSD) || ['double', 'float', 'string'].includes(datatype.slice(XSD.length));
+
 // xsd:double의 정규형: 가수는 소수점 앞 한 자리(0이 아닌)와 뒤 한 자리 이상, 지수는 부호 + 없이. 80.25 → 8.025E1
 function canonicalDouble(text) {
-  if (/^nan$/i.test(text)) return 'NaN';
-  if (/^-inf(inity)?$/i.test(text)) return '-INF';
-  if (/^\+?inf(inity)?$/i.test(text)) return 'INF';
+  const special = nonFinite(text, 'double');
+  if (special) return special;
   const m = text.match(/^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
   if (!m || !(m[2] || m[3])) throw new R2rmlDataError(`수가 아닌 값입니다: ${text}`);
   const sign = m[1] === '-' ? '-' : '';

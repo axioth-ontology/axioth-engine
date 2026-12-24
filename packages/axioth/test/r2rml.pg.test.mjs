@@ -208,7 +208,7 @@ test('the SQL in a mapping runs as written: what it can reach is decided by the 
 
 test('a date or time that XSD cannot write is a data error, not a wrong literal', { skip }, async () => {
   const one = (expr) => execute(`<#D> rr:logicalTable [ rr:sqlQuery "SELECT 1 AS id, ${expr} AS v" ] ; rr:subjectMap [ rr:template "http://example.com/d/{id}" ] ; rr:predicateObjectMap [ rr:predicate ex:v ; rr:objectMap [ rr:column "v" ] ] .`);
-  for (const expr of ["date 'infinity'", "date '-infinity'", "date '0044-03-15 BC'", "timestamp 'infinity'", "timestamptz 'infinity'", "timestamp '0044-03-15 12:00:00 BC'", "numeric 'NaN'"]) {
+  for (const expr of ["date 'infinity'", "date '-infinity'", "date '0044-03-15 BC'", "timestamp 'infinity'", "timestamptz 'infinity'", "timestamp '0044-03-15 12:00:00 BC'"]) {
     await assert.rejects(one(expr), (e) => e.name === 'R2rmlDataError' && /D, 1번째 행: .*로 적을 수 없는 값입니다/.test(e.message), expr);
   }
   // 적을 수 있는 가장자리 값은 그대로 나온다.

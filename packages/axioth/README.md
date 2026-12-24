@@ -125,7 +125,7 @@ axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan  # 
 - **값**: SQL 타입의 자연 매핑을 따르고 XSD 정규형으로 적는다. 정수 → `xsd:integer`, `numeric` → `xsd:decimal`(`80.25`, `30.0`), `real`·`double precision` → `xsd:double`(`8.025E1`), `boolean`, `date`, `time`, `timestamp` → `xsd:dateTime`(`2009-10-10T12:12:22`), `timestamptz`는 UTC로(`…Z`), `bytea` → `xsd:hexBinary`. `char(n)`은 채움 공백까지 값이다. 그 밖의 타입(uuid, json, 배열, interval)은 데이터베이스가 적는 글 그대로의 리터럴이다. 세션의 날짜 형식과 시간대 설정에 영향받지 않는다.
 - **NULL**이 낀 용어는 만들지 않고 그 트리플도 만들지 않는다. 틀(`rr:template`)에 넣는 값은 IRI 안전하게 퍼센트 인코딩한다.
 - **그래프**: 그래프 맵이 하나도 없으면 기본 그래프에 넣는다. 그래프 맵이 있는데 어떤 행에서 모두 NULL이면 그 행의 그 트리플은 만들지 않는다(권고안 11.1절). 기본 그래프로 흘려보내지 않는다.
-- **오류**: 없는 테이블과 열, 잘못된 SQL은 첫 행을 쓰기 전에 드러난다. IRI가 될 수 없는 값, 지정한 데이터타입에 맞지 않는 값, XSD로 적을 수 없는 값(무한대인 날짜와 시각, 기원전 날짜, `numeric`의 NaN)을 만나면 그 행을 알리고 멈춘다. `--out`은 끝까지 성공했을 때만 파일을 만든다.
+- **오류**: 없는 테이블과 열, 잘못된 SQL은 첫 행을 쓰기 전에 드러난다. IRI가 될 수 없는 값, 지정한 데이터타입에 맞지 않는 값, XSD로 적을 수 없는 값(무한대인 날짜와 시각, 기원전 날짜)을 만나면 그 행을 알리고 멈춘다. 유한하지 않은 수(`NaN`, `Infinity`, `-Infinity`)는 멈추지 않는다: `xsd:double`과 `xsd:float`로 나가면 `NaN`, `INF`, `-INF`로 적고, 담을 수 없는 데이터타입(`numeric` 열의 `xsd:decimal`, `rr:datatype xsd:integer` 등)이면 그 값만 빼고 열과 건수를 경고로 알린다(적재본의 manifest에도 `warnings`와 `maps[].skipped`로 남는다). IRI나 틀로 만든 글에서는 `NaN`, `INF`, `-INF`라는 글로 쓴다. `--out`은 끝까지 성공했을 때만 파일을 만든다.
 - **같은 쿼드가 여러 번 나올 수 있다.** 행이 겹치거나 여러 맵이 같은 트리플을 만들면 그대로 낸다. RDF 데이터셋으로는 같다.
 - **하지 않는 것**: `rr:inverseExpression`(결과에 영향이 없는 힌트라 읽지 않는다), `rr:sqlVersion`에 따른 분기(`rr:SQL2008`과 `rr:PostgreSQL`만 받는다), PostgreSQL 밖의 데이터베이스.
 
