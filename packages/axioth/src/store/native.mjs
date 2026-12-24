@@ -24,6 +24,8 @@ const NAMES = 'urn:axioth:blank-names', NAME = 'urn:axioth:blank-name';
 const TYPE = '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>';
 /** 빈 노드가 든 파생 사실을 한 번에 더하는 수. 엔진의 갱신은 한 번의 것을 모두 메모리에 쌓는다(사실 하나에 2KB쯤). */
 const BATCH = 100_000;
+/** 이보다 큰 자료(파일의 바이트)로 만든 색인은 다 만든 뒤 한 번 정리한다. 나눠 넣은 조각이 합쳐져 질의가 몇 배 빨라지고 디스크도 준다(1,000만 사실에서 31초가 들고, 조인 하나가 9.6초에서 1.8초로). 작은 것은 얻는 것이 없다. */
+const TIDY = 20 * 1024 * 1024;
 const FORMAT = { SELECT: 'json', ASK: 'json', CONSTRUCT: 'nt', DESCRIBE: 'nt' };
 
 /** 죽은 프로세스가 남긴 작업 폴더를 치운다. @param {string} dir 적재본들이 든 폴더 */
@@ -55,7 +57,7 @@ function byLines(onLines) {
 
 export async function nativeStore() {
   const file = await requireEngine();
-  /** @type {Map<string, { home: string, own: boolean, keep: boolean, graphs: string[], blanks: boolean, names: Map<string, string> | null, made?: string[] | null, derived?: string }>} home: db/가 든 폴더. own: 이 저장소가 만들어 고칠 수 있는 것. keep: 닫을 때 남길 것 */
+  /** @type {Map<string, { home: string, own: boolean, keep: boolean, graphs: string[], blanks: boolean, names: Map<string, string> | null, made?: string[] | null, derived?: string, bytes?: number }>} home: db/가 든 폴더. own: 이 저장소가 만들어 고칠 수 있는 것. keep: 닫을 때 남길 것 */
   const loads = new Map();
   let sync = null;
   const get = (id) => { const s = loads.get(id); if (!s) throw new Error(`적재본 ${id}가 저장소에 없습니다.`); return s; };
@@ -74,7 +76,7 @@ export async function nativeStore() {
     // 넣는 동안 임시 파일까지 파일의 세 배쯤 쓴다. 반쯤 쓰다 디스크를 채우기 전에 멈춘다.
     const disk = await statfs(home);
     if (disk.bavail * disk.bsize < bytes * 3) throw new Error(`디스크가 모자랍니다: 색인을 만들려면 ${(bytes * 3 / 1e9).toFixed(1)}GB쯤이 비어 있어야 합니다(지금 ${(disk.bavail * disk.bsize / 1e9).toFixed(1)}GB).`);
-    const s = { home, own: true, keep: false, graphs: [], blanks: blank.length > 0, names: null };
+    const s = { home, own: true, keep: false, graphs: [], blanks: blank.length > 0, names: null, bytes };
     if (plain.length) await engine(s, ['load', '--format', 'nq', ...plain.flatMap((path) => ['--file', path])]);
     if (blank.length) {
       await engine(s, ['load', '--format', 'nq', '--non-atomic'], { input: async (write) => {
@@ -93,7 +95,10 @@ export async function nativeStore() {
     s.graphs = (await rowsOf(s, 'SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }')).map((r) => r.g.value).filter((g) => g !== NAMES).sort();
     return s;
   }
-  const mark = (s) => writeFile(join(s.home, 'index.json'), JSON.stringify({ engine: ENGINE, graphs: s.graphs, blanks: s.blanks }, null, 2) + '\n');
+  const mark = async (s) => {
+    if (s.bytes > TIDY) await engine(s, ['optimize']);
+    await writeFile(join(s.home, 'index.json'), JSON.stringify({ engine: ENGINE, graphs: s.graphs, blanks: s.blanks }, null, 2) + '\n');
+  };
   async function scratch(near) {
     await sweepScratch(near);
     const home = join(near, `.scratch-${process.pid}-${randomBytes(4).toString('hex')}`);

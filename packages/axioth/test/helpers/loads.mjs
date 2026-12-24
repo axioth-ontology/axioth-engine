@@ -61,7 +61,7 @@ export async function makeLoad(project, { data, model = [], mappings = [], infer
   const graph = modelGraph(hash.slice(0, 16));
   const part = await modelQuads(files.filter((f) => f.kind !== 'rules'), graph, warnings);
   if (part.triples) writeFileSync(made.model, part.text);
-  const store = await openStore(kind);
+  const store = await (native ? native.withEngine(() => openStore(kind)) : openStore(kind));
   let distinct, inferred;
   try {
     await store.put(id, { data: made.data, ...(part.triples ? { model: made.model } : {}) }, { index: made.dir });
