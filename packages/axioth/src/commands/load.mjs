@@ -1,9 +1,7 @@
 // axioth load: R2RML 매핑을 내 PostgreSQL에 실행해 새 적재본을 만들고, 확인한 뒤, 지금 쓰는 적재본으로 올린다.
 // 데이터베이스는 읽기만 한다. 만든 자료는 이 컴퓨터의 자료 폴더에만 둔다.
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { once } from 'node:events';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { inferenceSettings } from '@axioth/core/inference';
@@ -15,6 +13,7 @@ import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
 import { FORMAT, KEEP, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent, storeDir } from '../loads.mjs';
 import { findRoot, modelFiles, readSettings, writeSettings } from '../project.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
+import { writeOut } from '../out-file.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
 import { dataGraph, modelGraph, openStore } from '../store/graph-store.mjs';
 
@@ -111,19 +110,14 @@ export default async function load(argv) {
     const scoped = (t) => (t.type === 'blank' ? { type: 'blank', value: scope + t.value } : t);
     const hash = createHash('sha256');
     let bytes = 0;
-    const stream = createWriteStream(made.data);
-    const write = async (text) => { hash.update(text); bytes += Buffer.byteLength(text); if (!stream.write(text)) await once(stream, 'drain'); };
     const started = Date.now();
     let counts;
     try {
-      counts = await runPlan(session, steps, write, { line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) });
+      counts = await writeOut(made.data, (write) => runPlan(session, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, { line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
     } catch (e) {
-      stream.destroy();
       if (e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 적재하세요.`);
       throw new Error(scrub(e.message, conn.password));
     }
-    stream.end();
-    await once(stream, 'finish');
     const asOf = session.asOf;
     await session.close();
     session = null;

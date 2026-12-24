@@ -1,7 +1,6 @@
 // axioth r2rml: R2RML 매핑을 내 PostgreSQL에 실행해 N-Quads로 낸다. 읽기 전용 트랜잭션에서 실행하고, 결과는 화면이나 파일로만 간다.
 // 매핑의 SQL은 그대로 실행되므로 그 SQL이 부르는 함수까지 막지는 못한다: 믿을 수 있는 매핑을 SELECT만 가진 역할로 실행해야 한다.
 // 적재본을 만들어 로컬 그래프에 넣는 일(axioth load)은 이 명령의 일이 아니다. 실행기를 직접 써 보는 길이다.
-import { createWriteStream } from 'node:fs';
 import { readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { once } from 'node:events';
@@ -9,6 +8,7 @@ import { parseArgs } from 'node:util';
 import { planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { describe, resolveConnection, scrub } from '../db/connections.mjs';
 import { TIMEOUTS, openReadOnly } from '../db/session.mjs';
+import { writeOut } from '../out-file.mjs';
 import { runPlan } from '../r2rml/execute.mjs';
 
 export const HELP = `axioth r2rml <매핑.ttl> [매핑.ttl …] --base <IRI> [옵션]
@@ -62,24 +62,16 @@ export default async function r2rml(argv) {
   // 파일로 낼 때는 옆에 쓰다가 끝까지 성공하면 이름을 바꾼다: 중간에 멈춘 결과가 온전한 것처럼 남지 않는다.
   const target = values.out ? resolve(values.out) : null;
   const partial = target && target + '.part';
-  const stream = target ? createWriteStream(partial) : process.stdout;
-  // 쓰다가 난 오류(디스크가 찼다, 권한이 없다)는 다음 쓰기에서 알린다.
-  let failed = null;
-  if (target) stream.on('error', (e) => { failed = e; });
-  const write = async (text) => { if (failed) throw new Error(`--out: ${failed.message}`); if (!stream.write(text)) await once(stream, 'drain'); };
+  const toScreen = async (text) => { if (!process.stdout.write(text)) await once(process.stdout, 'drain'); };
   try {
-    const counts = await runPlan(session, steps, write);
-    if (target) {
-      stream.end();
-      await once(stream, 'finish');
-      if (failed) throw new Error(`--out: ${failed.message}`);
-      await rename(partial, target);
-    }
+    const counts = target ? await writeOut(partial, (write) => runPlan(session, steps, write)) : await runPlan(session, steps, toScreen);
+    if (target) await rename(partial, target);
     for (const c of counts) console.error(`${c.map}: ${c.rows.toLocaleString('en')}행 → 쿼드 ${c.quads.toLocaleString('en')}개`);
     console.error(`쿼드 ${counts.reduce((n, c) => n + c.quads, 0).toLocaleString('en')}개. 기준 시각 ${session.asOf}${target ? `\n→ ${target}` : ''}`);
     return 0;
   } catch (e) {
-    if (target) { stream.destroy(); await rm(partial, { force: true }); }
+    if (target) await rm(partial, { force: true });
+    if (e.writing) throw new Error(`--out: ${e.message}`);
     if (e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 실행하세요.`);
     throw new Error(scrub(e.message, conn.password));
   } finally {
