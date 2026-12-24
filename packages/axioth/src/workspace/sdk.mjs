@@ -6,6 +6,7 @@
 //   const ws = new Workspace({ token: process.env.AXIOTH_TOKEN });
 //   const { review } = await ws.project(id);
 import { MAX_FILE, MODEL_KINDS, SKIP, TEXT, isModelFile } from '@axioth/core/file-kinds';
+import { isSnapshotPath } from '@axioth/core/snapshot';
 
 export { isModelFile };
 export const DEFAULT_URL = 'https://workspace.axioth.com';
@@ -107,6 +108,10 @@ export class Workspace {
   reportSync(id, report) {
     return this.request('/projects/' + encodeURIComponent(id) + '/syncs', { method: 'POST', body: report });
   }
+  /** What fills the project: {connection: {kind: 'sdk'|'cli'|'repo', …} | null, syncs}. */
+  connection(id) {
+    return this.request('/projects/' + encodeURIComponent(id) + '/syncs').then((d) => d.connection ?? null);
+  }
   /** Keep the current state as a version. `commit` (see gitCommit) records where the files came from. */
   createVersion(id, note = '', { commit } = {}) {
     return this.request('/projects/' + encodeURIComponent(id) + '/versions', {
@@ -138,7 +143,8 @@ export class Workspace {
    * Sync a local folder into the project, like dropping it on the Files tab: only model files
    * (RDF, SPARQL, manifest.json, rules.json, judgement reports), only the new or changed ones.
    * Paths start with the folder's name unless `as` says otherwise ('' for none).
-   * `prune` removes project files under that prefix that the folder no longer has.
+   * `prune` removes project files under that prefix that the folder no longer has. The data snapshot
+   * (data/snapshot/ and data/snapshot.manifest.json) belongs to `axioth publish`: never sent or removed here.
    */
   /**
    * Upload new and changed model files. With `commit` ({sha, branch, author, message, remote, dirty}, from
@@ -159,6 +165,12 @@ export class Workspace {
         const full = join(d, e.name);
         const path = prefix + relative(root, full).split(sep).join('/');
         if (SKIP.test(path)) continue;
+        // Published data goes out through `axioth publish` alone, which shows it and asks first.
+        if (isSnapshotPath(path)) {
+          log('! ' + path + ' (skipped: only axioth publish sends this path)');
+          skipped++;
+          continue;
+        }
         if (e.isDirectory()) await walk(full);
         else if (e.isFile()) {
           if (!TEXT.test(path) || (await stat(full)).size > MAX_FILE) {
@@ -180,7 +192,7 @@ export class Workspace {
     // Only what a sync brought ('source') is removed: files made on a Workspace screen are not this folder's to delete.
     const gone = prune
       ? [...remote.values()]
-          .filter((f) => f.path.startsWith(prefix) && !here.has(f.path) && MODEL_KINDS.includes(f.kind) && f.origin === 'source')
+          .filter((f) => f.path.startsWith(prefix) && !isSnapshotPath(f.path) && !here.has(f.path) && MODEL_KINDS.includes(f.kind) && f.origin === 'source')
           .map((f) => f.path)
       : [];
     // Unchanged files found here that the project does not yet count as coming from the source.

@@ -3,7 +3,7 @@
 //   그 밖의 명령(connect, login, link, push, status, open, review, files, version …): Workspace 명령(workspace/cli.mjs).
 import { readFile } from 'node:fs/promises';
 
-/** 내 컴퓨터에서 끝나는 명령. 값은 `export default async (argv) => 종료 코드`를 내는 모듈이다. */
+/** 이 표의 명령은 publish만 빼고 내 컴퓨터에서 끝난다(publish는 확인을 받고 Workspace로 보낸다). 값은 `export default async (argv) => 종료 코드`를 내는 모듈이다. */
 const LOCAL = {
   cq: () => import('./commands/cq.mjs'),
   db: () => import('./commands/db.mjs'),
@@ -13,6 +13,7 @@ const LOCAL = {
   query: () => import('./commands/query.mjs'),
   infer: () => import('./commands/infer.mjs'),
   explain: () => import('./commands/explain.mjs'),
+  publish: () => import('./commands/publish.mjs'),
   serve: () => import('./commands/serve.mjs'),
   mcp: () => import('./commands/mcp.mjs'),
   llm: () => import('./commands/llm.mjs'),
