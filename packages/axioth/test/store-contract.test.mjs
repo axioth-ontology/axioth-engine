@@ -40,8 +40,10 @@ for (const kind of KINDS) {
       `SELECT * WHERE { VALUES ?e { <${endpoint}> } SERVICE ?e { ?s ?p ?o } }`,
       // 검토에서 글 검사를 빠져나간 꼴.
       `PREFIX :<${endpoint}/> SELECT * WHERE { ?a ?b ?c FILTER(1<2)SERVICE:s{?s?p?o}FILTER(2>1) } LIMIT 3`,
+      // 재검토에서 글 검사를 빠져나간 꼴: 이름 안의 \\# 뒤를 주석으로 보고 지웠다.
+      `PREFIX ex:<http://e/> SELECT * { BIND(ex:a\\# AS ?z) SERVICE <${endpoint}> { ?a ?b ?c }\n}`,
     ]) await assert.rejects(store.query(load.id, sparql), /service|SERVICE/i, sparql);
-    for (const sparql of [`SELECT * WHERE { SERVICE SILENT <${endpoint}> { ?s ?p ?o } }`, `ASK { SERVICE SILENT <${endpoint}> { ?s ?p ?o } }`]) await store.query(load.id, sparql);
+    for (const sparql of [`PREFIX ex:<http://e/> SELECT * { BIND(ex:a\\# AS ?z) SERVICE SILENT <${endpoint}> { ?a ?b ?c }\n}`, `SELECT * WHERE { SERVICE SILENT <${endpoint}> { ?s ?p ?o } }`, `ASK { SERVICE SILENT <${endpoint}> { ?s ?p ?o } }`]) await store.query(load.id, sparql);
     await new Promise((r) => setTimeout(r, 200));
     assert.deepEqual(hits, []);
 
@@ -56,6 +58,7 @@ for (const kind of KINDS) {
       `SELECT * WHERE { GRAPH <${graphs.derived}> ${person} }`,
       `SELECT * WHERE { GRAPH ?g ${person} }`,
       `SELECT * FROM <${graphs.derived}> FROM NAMED <${graphs.derived}> WHERE { ${person} UNION { GRAPH ?g ${person} } }`,
+      `PREFIX ex:<http://e/> SELECT * FROM <${graphs.derived}> WHERE { BIND(ex:a\\# AS ?z)\n <${E}a1> a <${E}Person> }`,
       // 검토에서 글 검사를 빠져나간 꼴.
       `PREFIX :<${graphs.derived.replace(/derived$/, '')}> SELECT(1<2 AS?b)FROM:derived{<${E}a1> a <${E}Person> FILTER(2>1)}`,
     ]) assert.equal(await rows(sparql, asserted), 0, sparql);

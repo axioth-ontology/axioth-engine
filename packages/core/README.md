@@ -16,6 +16,7 @@
 | `@axioth/core/r2rml` | R2RML 매핑과 코드 표를 화면에 보이려고 읽기(`readMapping`, `readCodes`, `readSources`). 사람이 볼 요약이고, 실행에는 위의 `r2rml-plan`을 쓴다 |
 | `@axioth/core/inference` | 추론 규칙 컴파일러: 모델 파일과 `rules.json`에서 공리를 읽고(`readAxioms`), 계층을 닫아 공리마다의 규칙으로 바꾸고(`compileRules`), SPARQL 갱신으로 쓴다(`ruleUpdate`). 사실 하나의 근거를 한 단계 되짚는 `explainTriple`도 여기 있다 |
 | `@axioth/core/sparql-read` | 읽기 전용 SPARQL 검사: 질의가 읽기만 하는지 글에서 가려낸다(`checkQuery`, `bare`). 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)를 거른다 |
+| `@axioth/core/pairing` | 페이지가 이 컴퓨터의 `axioth serve`와 짝짓는 함수(`pairWithLocal`). 포트 번호 하나로 주소를 정해 요청과 증명에 같이 쓰고, 열쇠를 만드는 계산은 버전에 묶인 상수이며, 서버의 증명이 맞아야만 토큰을 돌려준다. 브라우저와 Node에서 돈다(WebCrypto, fetch) |
 | `@axioth/core/file-kinds` | 프로젝트 파일의 종류(`kindOf`)와 올리기가 받는 파일(`isModelFile`, `readable`) |
 
 아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`).

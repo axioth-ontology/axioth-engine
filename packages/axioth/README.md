@@ -253,33 +253,48 @@ Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth 
 
 `GET /v1/status`는 토큰 없이도 이름과 버전을 준다(페이지가 프로그램이 떠 있는지 알아보는 데 쓴다). 토큰이 있으면 프로젝트 이름, 지금 쓰는 적재본, 내 범위와 만료 시각을 더 준다.
 
-DB는 프로젝트 설정(`.axioth/project.json`의 `db`)에 연결 이름을 적어 두었을 때만 연다. 이름이 없으면 저장해 둔 연결이 하나뿐이어도, `AXIOTH_PG_URL`이 있어도 열지 않는다(409). 상태의 `db`가 말하는 연결이 곧 열리는 연결이다.
+DB는 프로젝트 설정(`.axioth/project.json`의 `db`)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 `db:schema`, `db:sample` 범위의 연결 요청부터 거절한다(400, 터미널에 뜨지 않는다). 이름이 없으면 저장해 둔 연결이 하나뿐이어도, `AXIOTH_PG_URL`이 있어도 열지 않는다(409). 상태의 `db`가 말하는 연결이 곧 열리는 연결이다.
 
 ### 짝짓기의 계산
 
 터미널의 코드는 사람이 눈으로 옮긴다. 그 코드를 HTTP로 그대로 보내면, 페이지와 서버 사이에 낀 프로그램이 그것을 받아 대신 쓸 수 있다. 그래서 코드를 보내지 않고, 양쪽이 코드에서 같은 열쇠를 만들어 **그 열쇠를 안다는 증명**만 주고받는다.
 
 ```
-페이지 → POST /v1/pair        { scopes, client }                      client: 페이지가 만든 임의의 값(32바이트, base64url)
-서버   → 202                  { request, server, salt, kdf: { name: "PBKDF2", hash: "SHA-256", iterations: 600000 }, scopes, expiresIn, attempts }
+페이지 → POST /v1/pair        { scopes, client, version }             client: 페이지가 만든 임의의 값(32바이트, base64url). version: "axioth-pair/1"
+서버   → 202                  { request, server, salt, version, scopes, expiresIn, attempts }
                               (터미널에 출처, 범위, 코드가 뜬다. 응답에는 코드가 없다)
 사람이 터미널의 코드를 페이지에 입력한다
 페이지 → POST /v1/pair/token  { request, proof }
 서버   → 200                  { token, scopes, expiresAt, proof }     틀리면 403 { error: "code", attemptsLeft }
 ```
 
-- 열쇠 = PBKDF2-HMAC-SHA256(코드, salt, iterations), 32바이트. 코드는 대문자로 바꾸고 코드의 글자(`2`-`9`, `I`와 `O`를 뺀 `A`-`Z`)만 남긴 글이다.
+- 열쇠 = PBKDF2-HMAC-SHA256(코드, salt, 600,000번), 32바이트. 해시와 반복 수는 버전 글자(`axioth-pair/1`)에 묶인 상수다. 요청으로도 응답으로도 오가지 않고, 서버의 옵션으로도 바꿀 수 없다. 코드는 대문자로 바꾸고 코드의 글자(`2`-`9`, `I`와 `O`를 뺀 `A`-`Z`)만 남긴 글이다.
 - 기록 = 다음 일곱 줄을 줄바꿈(`\n`)으로 이은 글: `axioth-pair/1`, 페이지의 출처, **페이지가 부른 주소**(`127.0.0.1:<포트>`), `request`, `client`, `server`, 범위(빈칸으로 이음).
 - 페이지의 증명 = base64url(HMAC-SHA256(열쇠, `"client\n"` + 기록)). 서버의 증명 = base64url(HMAC-SHA256(열쇠, `"server\n"` + 기록 + `"\n"` + 토큰)).
 
-페이지가 지켜야 하는 것(지키지 않으면 아래의 방어가 서지 않는다):
+**페이지는 이 계산을 직접 쓰지 않는다.** `@axioth/core/pairing`의 `pairWithLocal`을 쓴다. 브라우저와 Node 양쪽에서 돌고(WebCrypto와 fetch만 쓴다), 테스트도 이 함수로 서버와 짝짓는다.
 
-1. `http://127.0.0.1:<포트>`를 글자 그대로 부르고, 기록의 주소에는 **자기가 부른 주소**를 넣는다. 서버가 알려 주는 값을 쓰지 않는다(서버도 알려 주지 않는다).
-2. `kdf`가 PBKDF2, SHA-256이 아니거나 `iterations`가 600,000보다 작으면 증명을 내지 않고 그만둔다.
-3. 서버의 증명을 확인한 뒤에야 토큰을 쓴다. 틀리면 상대는 코드를 모르는 가짜다.
-4. 토큰은 메모리에만 두고, 짝지은 그 주소로만 보낸다.
+```js
+import { pairWithLocal } from '@axioth/core/pairing';
 
-브라우저의 WebCrypto(PBKDF2, HMAC)만으로 계산할 수 있다. 그대로 구현한 본보기가 `test/helpers/pairing.mjs`에 있고, 테스트가 그것으로 서버와 맞춰 본다.
+const session = await pairWithLocal({
+  port: 17880,                               // 주소는 이 번호에서만 만든다: http://127.0.0.1:17880
+  scopes: ['graph:read'],
+  readCode: ({ attemptsLeft }) => askUser(), // 사람이 터미널에서 읽어 적은 코드. 틀리면 다시 불린다
+});
+const answer = await session.fetch('/v1/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query }) });
+```
+
+방어의 절반은 페이지 쪽에 있다. 페이지가 아래를 어기면 사이에 낀 프로그램이 토큰을 얻는다(어길 때의 결과는 ADR 0028). 그래서 이 함수에는 어길 수 있는 손잡이를 두지 않았다.
+
+| 지켜야 하는 것 | 함수가 지키는 방식 |
+| --- | --- |
+| 증명에 **실제로 부른 주소**를 넣는다 | 포트 번호 하나만 받는다. 요청을 보내는 주소와 증명에 넣는 주소를 그 번호에서 한 번 만들어 같이 쓴다. 이름(`localhost`)이나 다른 주소를 줄 자리가 없고, 서버가 알려 주는 주소를 쓰지 않는다 |
+| 열쇠를 만드는 계산을 약하게 하지 않는다 | 해시와 반복 수가 버전에 묶인 상수다. 응답에서 받지 않는다. 상대가 다른 버전을 말하면 증명을 내지 않고 그만둔다 |
+| 서버의 증명을 확인한 뒤에야 토큰을 쓴다 | 서버의 증명이 맞을 때만 토큰을 돌려준다. 틀리면 던진다(`PairingError`, `reason: "server"`) |
+| 토큰을 짝지은 주소로만 보낸다 | 돌려주는 `session.fetch`는 경로(`/v1/…`)만 받는다 |
+
+증명에 넣는 범위도 응답이 돌려준 것이 아니라 페이지가 청한 것이다. 페이지는 토큰을 메모리에만 두고 Workspace 서버로 보내지 않아야 한다(이것은 함수가 지켜 줄 수 없다).
 
 **이 방식이 막는 것**
 
@@ -293,7 +308,7 @@ DB는 프로젝트 설정(`.axioth/project.json`의 `db`)에 연결 이름을 �
 
 - 엄밀한 암호 열쇠 합의(PAKE)는 아니다. 증명을 엿본 쪽은 위의 확률만큼은 코드를 맞혀 볼 수 있다. PAKE는 그 여지를 없애지만 브라우저와 Node의 기본 암호 기능에 없는 타원곡선 연산이 필요해 양쪽에 암호 라이브러리를 들여야 한다. 지금은 들이지 않았다(ADR 0028).
 - **같은 사용자로 도는 프로그램**은 터미널의 화면도, 적재본 파일도 읽을 수 있다. 이 문이 지키는 것은 웹 페이지, 다른 사용자의 프로그램, 파일을 읽지 못하게 가둔 프로그램이다.
-- 방어의 절반은 페이지에 있다. 위의 네 가지를 지키지 않는 페이지는 중계와 가짜 서버를 걸러내지 못한다.
+- 방어의 절반은 페이지에 있다. `pairWithLocal`을 쓰지 않고 계산을 따로 구현한 페이지가 위 표를 어기면 중계와 가짜 서버를 걸러내지 못한다(ADR 0028에 어길 때의 결과).
 - 방해는 막지 못한다. 이 컴퓨터의 프로그램은 기본 포트를 먼저 잡거나(아래 "포트"), Origin을 꾸며 한 출처의 자리를 채워 짝짓기를 못 하게 할 수 있다. 읽지는 못한다.
 - 짝지은 뒤의 요청과 응답은 이 컴퓨터 안의 평문 HTTP다. 루프백을 엿보려면 관리자 권한이 필요하다.
 - Windows에서 같은 포트를 겹쳐 여는 방식의 가로채기는 확인하지 못했다.
@@ -339,7 +354,7 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 - 필요한 권한은 `loopback-network`다. `local-network-access`만 허락해서는 통하지 않았다. 페이지는 `navigator.permissions.query({ name: 'loopback-network' })`로 상태를 볼 수 있다.
 - 이 브라우저들은 사전 요청에 `Access-Control-Request-Private-Network`를 보내지 않았다(권한 창으로 바뀌었다). 그 머리를 보내는 브라우저에는 `Access-Control-Allow-Private-Network: true`로 답한다.
 - 허용 목록에 없는 출처(`https://example.org`)의 페이지는 권한을 허락해도 CORS에서 막힌다.
-- 이 실측은 짝짓기의 방향을 바꾸기 전의 것이다(브라우저의 권한과 CORS는 그대로다). 실측 때는 `http://localhost:<포트>`로도 불렸지만, 지금은 `127.0.0.1`만 받는다. 새 짝짓기의 계산을 브라우저에서 돌려 보지는 않았다: Node의 WebCrypto로 같은 계산을 하는 본보기(`test/helpers/pairing.mjs`)로 확인했다.
+- 이 실측은 짝짓기의 방향을 바꾸기 전의 것이다(브라우저의 권한과 CORS는 그대로다). 실측 때는 `http://localhost:<포트>`로도 불렸지만, 지금은 `127.0.0.1`만 받는다. 새 짝짓기는 공개 함수(`@axioth/core/pairing`)를 Chromium 160(Linux, 화면 없는 방식)의 루프백 페이지에서 돌려 확인했다: 짝짓기, 서버 증명 확인, 질의까지 통하고, 코드를 넣은 뒤 토큰까지 0.07초였다. 공개 https 페이지에서의 새 짝짓기, Firefox, Safari는 확인하지 못했다.
 ## axioth cq run: 질문을 적재본에 실행해 판정하기
 
 ```bash

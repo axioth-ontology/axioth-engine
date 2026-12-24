@@ -39,10 +39,10 @@ function call(method, path, { token, body, origin = APP } = {}) {
 const events = [];
 /** 페이지가 하는 짝짓기 그대로(helpers/pairing.mjs). 사람은 터미널에 뜬 코드를 읽어 적는다. */
 async function pair(scopes) {
-  const r = await pagePair({ call: (method, path, body) => call(method, path, { body }), origin: APP, authority: `127.0.0.1:${server.port}`, scopes, minIterations: 1000, readCode: () => events.findLast((e) => e.type === 'code').code });
+  const r = await pagePair({ call: (port, method, path, options) => call(method, path, { body: options.body && JSON.parse(options.body) }), origin: APP, port: server.port, scopes, codes: () => events.findLast((e) => e.type === 'code').code });
   return r.token;
 }
-const start = () => startServer({ root: project, port: 0, iterations: 1000, notify: (e) => events.push(e), log: (line) => logs.push(line) });
+const start = () => startServer({ root: project, port: 0, notify: (e) => events.push(e), log: (line) => logs.push(line) });
 
 before(async () => {
   if (skip) return;
@@ -156,11 +156,15 @@ test('when the database cannot be reached or none is set, the answer says so wit
   try {
     server = await start();
     assert.equal(server.db, null);
-    const unset = await pair(['db:schema', 'db:sample']);
+    // DB를 열지 않는 서버는 db 범위의 연결 요청부터 거절한다: 터미널에 "DB의 표본 행"을 허락해 달라고 띄우지 않는다.
+    const shown = events.length;
+    const refused = await call('POST', '/v1/pair', { body: { scopes: ['db:schema', 'db:sample'], client: randomBytes(32).toString('base64url') } });
+    assert.deepEqual([refused.status, refused.json, events.length], [400, { error: 'scopes', allowed: ['graph:read'] }, shown]);
+    const unset = await pair(['graph:read']);
     assert.equal((await call('GET', '/v1/status', { token: unset })).json.db, null);
     for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {
       const r = await call(method, path, { token: unset, body });
-      assert.deepEqual([r.status, r.json.error, r.text.includes('Author 1')], [409, 'no_db', false], path);
+      assert.deepEqual([r.status, r.json.error, r.text.includes('Author 1')], [403, 'scope', false], path);
     }
     await server.close();
     // 설정에 이름을 적으면 그 연결을 열고, status도 그 이름을 말한다.
