@@ -11,7 +11,7 @@ import { DataFactory, Parser } from 'n3';
 import oxigraph from 'oxigraph';
 import { isomorphic } from 'rdf-isomorphic';
 import { defaultMaxDerived, explainTriple } from '@axioth/core/inference';
-import { infer as browserInfer } from '../../../src/lib/rdfrun.ts';
+import { infer as browserInfer } from './helpers/browser-infer.mjs';
 import { graphsOf, listLoads, readCurrent } from '../src/loads.mjs';
 import { openStore } from '../src/store/graph-store.mjs';
 import { PREFIXES, makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
@@ -93,7 +93,7 @@ test('profiles, switches and exclusions change what is derived', async (t) => {
   assert.deepEqual(await derive(t, model, data, { inference: { exclude: [E + 'partOf', E + 'Book'] } }), [':k a :Author', ':n :writtenBy :k', ':x :gp :z']);
 });
 
-// 기존 브라우저 추론: 모델과 자료를 한 그래프에 넣고 src/lib/rdfrun.ts의 infer()를 돌린다.
+// 브라우저 추론: 모델과 자료를 한 그래프에 넣고 사이트의 infer()(helpers/browser-infer.mjs의 고정본)를 돌린다.
 function oldInference(modelTurtle, dataTurtle) {
   const store = new oxigraph.Store();
   store.load(modelTurtle, { format: 'text/turtle', base_iri: 'file:///m.ttl' });

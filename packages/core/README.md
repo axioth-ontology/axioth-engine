@@ -1,6 +1,6 @@
 # @axioth/core
 
-`axioth` 명령줄 도구와 Axioth 사이트가 함께 쓰는 순수 로직이다. 파일을 읽거나 네트워크를 쓰지 않고(아래 `public-terms` 하나만 예외), 브라우저와 Node 양쪽에서 돈다.
+`axioth` 명령줄 도구와 [Axioth Hub](https://github.com/KIMROTTI/axioth-ontology-hub) 사이트, Axioth Workspace가 함께 쓰는 순수 로직이다. 파일을 읽거나 네트워크를 쓰지 않고(아래 `public-terms` 하나만 예외), 브라우저와 Node 양쪽에서 돈다.
 
 | 가져오는 경로 | 내용 |
 | --- | --- |
@@ -21,7 +21,7 @@
 | `@axioth/core/snapshot` | 데이터 스냅샷(`axioth.snapshot/1`)의 경로와 한도, manifest 검사(`checkManifest`), 프로젝트의 파일이 manifest와 맞는지(`checkParts`), 스냅샷의 경로인지(`isSnapshotPath`). `axioth publish`가 만들고 Workspace와 Studio가 읽는다 |
 | `@axioth/core/file-kinds` | 프로젝트 파일의 종류(`kindOf`)와 올리기가 받는 파일(`isModelFile`, `readable`) |
 
-아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`).
+아직 npm에 올리지 않았다. 이 저장소 안에서는 pnpm 워크스페이스로 잇는다(`"@axioth/core": "workspace:*"`). 밖에서는 이 저장소의 커밋 하나에 고정해 가져다 쓴다.
 
 ## 원본 그대로 쓴다
 
@@ -35,7 +35,7 @@ npm에 올릴 때는 TypeScript 파일을 JavaScript로 내보내는 빌드를 �
 ## 테스트
 
 ```bash
-pnpm run test:cli
+pnpm test
 ```
 
 질문 보드 계산의 테스트는 도서관 예제와 함께 `packages/axioth/test/cq.test.mjs`에 있다.

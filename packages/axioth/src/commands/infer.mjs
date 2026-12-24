@@ -1,6 +1,6 @@
 // axioth infer: 데이터베이스를 다시 읽지 않고, 있는 적재본의 원본 사실에 지금의 모델과 추론 설정으로 추론을 다시 돌려 새 적재본을 만든다.
 // 모델이나 규칙 설정만 바뀌었을 때 쓴다. 원래 적재본은 그대로 남는다.
-import { copyFile, link, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, link, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { inferenceSettings } from '@axioth/core/inference';

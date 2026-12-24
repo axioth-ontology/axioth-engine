@@ -1,10 +1,10 @@
-# 공개 패키지(@axioth/core, axioth)와 사이트 코드의 검사. 사이트 빌드는 수집 데이터가 필요해 여기서 돌리지 않는다(배포 때 Vercel이 한다).
+# @axioth/core와 axioth의 검사, 그리고 배포물을 만들어 네 환경에서 돌려 보는 일.
 name: CI
 
 on:
   pull_request:
   push:
-    branches: [dev, prod, main]
+    branches: [dev]
 
 permissions:
   contents: read
@@ -61,9 +61,11 @@ jobs:
       - name: 의존성 라이선스
         run: pnpm run licenses
       - name: 타입 검사
-        run: pnpm exec tsc --noEmit
+        run: pnpm run typecheck
+      - name: 린트
+        run: pnpm run lint
       - name: 테스트 (core, CLI, PostgreSQL, W3C R2RML)
-        run: pnpm run test:cli
+        run: pnpm test
       - name: 테스트 (스크립트)
         run: pnpm run test:scripts
 

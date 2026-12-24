@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "description": "Command line for Axioth: a question board for ontologies (which competency questions can be answered, what is missing) and the connection between a repository and an Axioth Workspace project.",
+  "homepage": "https://github.com/axioth-ontology/axioth-engine#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/axioth-ontology/axioth-engine.git", "directory": "packages/axioth" },
   "type": "module",
   "bin": {
     "axioth": "bin/axioth.mjs"
@@ -24,6 +26,7 @@
   },
   "dependencies": {
     "@axioth/core": "workspace:*",
+    "n3": "^2.13.12",
     "oxigraph": "^0.5.13",
     "pg": "^8.23.1"
   },

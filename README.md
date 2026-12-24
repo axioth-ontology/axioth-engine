@@ -1,0 +1,84 @@
+# axioth
+
+English | [한국어](README.ko.md)
+
+`axioth` is a command-line program for people who build an ontology and want to know whether it works. It reads your competency questions, queries and ontology files and shows which questions can be answered and which concepts are still missing. It can also read your PostgreSQL database (read-only), run W3C R2RML mappings on it, keep the result as a graph on your own computer, and answer SPARQL queries over that graph with inferred facts. Your data stays on your computer unless you run the one command that sends it (`axioth publish`), which shows what will leave and asks first.
+
+## Install
+
+You need Git, [pnpm](https://pnpm.io/installation) and Node.js 22 or later.
+
+```sh
+git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
+```
+
+Check it with `axioth --version`. To update, run `git pull` in that folder and repeat the steps after `cd`.
+
+The program is not on npm yet. An earlier version, without `db`, `load` or `serve`, is what `workspace.axioth.com/install.sh` may still give you; `axioth --version` fails on that one.
+
+## Try it
+
+The repository has a small library example: eight questions, six queries, an ontology and a few rows of data. From the `axioth-engine` folder:
+
+```sh
+cd packages/axioth/test/fixtures/library
+axioth cq --lang en --questions questions.en.json --queries queries --ontology library.ttl --shapes shapes.ttl --data sample-data.ttl --out /tmp/board.html
+```
+
+It prints this, and more:
+
+```
+8 questions: Answerable 4 · In progress 3 · Out of scope 1
+
+Concepts to build
+  Reservation, reservedBy  3 questions  Q4 Q5 Q6
+                           → Answerable once built up to here: Q4 Q5
+```
+
+Four questions already have what they need. Building `Reservation` and `reservedBy` would make two more answerable. Open `/tmp/board.html` in a browser for the same result as a board. No database and no network are used.
+
+With your own PostgreSQL and an R2RML mapping in the project folder, the next steps are `axioth db add main --project`, `axioth load`, then `axioth query <file.rq>`. The [program's guide](packages/axioth/README.md) (Korean) walks through them.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `axioth cq` | Question board: which competency questions can be answered, what is missing |
+| `axioth cq run` | Runs the questions on the current local graph and judges the answers |
+| `axioth db` | Reads tables, columns, keys, comments and sample rows from your PostgreSQL, read-only |
+| `axioth r2rml` | Runs an R2RML mapping on that database and writes N-Quads |
+| `axioth load`, `loads` | Runs the mappings into a new local graph; lists, switches and rolls back |
+| `axioth query` | Read-only SPARQL on the local graph |
+| `axioth infer`, `explain` | Re-runs inference; says whether a fact was stated or inferred, and from what |
+| `axioth serve` | Read-only API on 127.0.0.1 for pages in your browser |
+| `axioth llm`, `serve --llm` | Lets a paired page run a prompt on your own AI. Off by default |
+| `axioth mcp` | MCP server for your agent. Row values are withheld unless you turn them on |
+| `axioth publish` | Sends chosen classes to a Workspace project, after showing them and asking |
+| `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | Keeps a repository's model files in step with a Workspace project |
+
+`axioth --help` lists everything; `axioth <command> --help` has the options. Some help texts and messages are in Korean.
+
+## What is in here
+
+| Path | Contents |
+| --- | --- |
+| [`packages/axioth`](packages/axioth/README.md) | The program |
+| [`packages/core`](packages/core/README.md) | `@axioth/core`: the calculations, as pure functions that run in a browser and in Node |
+| [`docs/cli-distribution.md`](docs/cli-distribution.md) | How the installable file is built, and what an installer has to do with it |
+| [`docs/adr`](docs/adr/README.md) | Design decisions and their reasons (Korean) |
+
+[Axioth Hub](https://www.axioth.com) ([source](https://github.com/KIMROTTI/axioth-ontology-hub)) is the public ontology catalogue and uses `@axioth/core` in its pages; [Axioth Workspace](https://workspace.axioth.com) is the web app for working on a model with others, and hands out this program.
+
+## Develop
+
+```sh
+pnpm install
+pnpm test              # set AXIOTH_TEST_PG_URL to include the PostgreSQL tests
+pnpm run typecheck && pnpm run lint && pnpm run licenses && pnpm run test:scripts
+pnpm run build:cli && pnpm run check:cli
+node packages/axioth/bin/axioth.mjs --help
+```
+
+## License
+
+[MIT](LICENSE). The licences of the packages bundled in the installable file are in its `THIRD-PARTY-NOTICES.txt`.

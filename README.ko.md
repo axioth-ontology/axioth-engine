@@ -1,0 +1,84 @@
+# axioth
+
+[English](README.md) | 한국어
+
+`axioth`는 온톨로지를 만들면서 그것이 제 몫을 하는지 알고 싶은 사람을 위한 명령줄 프로그램이다. 역량 질문, 질의, 온톨로지 파일을 읽어 어떤 질문에 답할 수 있고 어떤 개념이 아직 없는지 보여 준다. 내 PostgreSQL을 읽기 전용으로 읽어 W3C R2RML 매핑을 실행하고, 그 결과를 내 컴퓨터의 그래프로 두고, 추론한 사실까지 SPARQL로 물을 수도 있다. 자료는 내 컴퓨터에 남는다. 밖으로 보내는 명령은 `axioth publish` 하나이고, 무엇이 나가는지 보여 주고 먼저 묻는다.
+
+## 설치
+
+Git, [pnpm](https://pnpm.io/installation), Node.js 22 이상이 필요하다.
+
+```sh
+git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
+```
+
+`axioth --version`으로 확인한다. 새 판은 그 폴더에서 `git pull`을 한 뒤 `cd` 다음의 명령을 다시 실행해 받는다.
+
+아직 npm에는 없다. `workspace.axioth.com/install.sh`는 아직 `db`, `load`, `serve`가 없는 이전 판을 줄 수 있다. 그 판에서는 `axioth --version`이 실패한다.
+
+## 해 보기
+
+저장소에 작은 도서관 예제가 있다. 질문 여덟, 질의 여섯, 온톨로지 하나, 자료 몇 줄이다. `axioth-engine` 폴더에서:
+
+```sh
+cd packages/axioth/test/fixtures/library
+axioth cq --questions questions.json --queries queries --ontology library.ttl --shapes shapes.ttl --data sample-data.ttl --out /tmp/board.html
+```
+
+이렇게 나온다(일부만 옮겼다).
+
+```
+질문 8개: 답할 수 있음 4 · 준비 중 3 · 범위 밖 1
+
+만들 개념
+  Reservation, reservedBy  질문 3개  Q4 Q5 Q6
+                           → 여기까지 만들면 답할 수 있는 질문: Q4 Q5
+```
+
+네 질문은 이미 답할 수 있고, `Reservation`과 `reservedBy`를 만들면 둘을 더 답할 수 있다. `/tmp/board.html`을 브라우저로 열면 같은 결과를 보드로 본다. 데이터베이스도 네트워크도 쓰지 않는다.
+
+내 PostgreSQL과 R2RML 매핑이 있으면 프로젝트 폴더에서 `axioth db add main --project`, `axioth load`, `axioth query <파일.rq>` 순서로 이어 간다. [프로그램 안내](packages/axioth/README.md)에 자세히 있다.
+
+## 명령
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth cq` | 질문 보드: 답할 수 있는 역량 질문과 아직 없는 개념 |
+| `axioth cq run` | 질문을 지금 쓰는 로컬 그래프에 실행해 답을 판정한다 |
+| `axioth db` | 내 PostgreSQL의 테이블, 열, 키, 주석, 표본 행을 읽기 전용으로 읽는다 |
+| `axioth r2rml` | 그 데이터베이스에 R2RML 매핑을 실행해 N-Quads로 낸다 |
+| `axioth load`, `loads` | 매핑을 실행해 새 로컬 그래프를 만들고, 목록을 보고, 바꾸고, 되돌린다 |
+| `axioth query` | 로컬 그래프에 읽기 전용 SPARQL로 묻는다 |
+| `axioth infer`, `explain` | 추론을 다시 돌리고, 사실이 적힌 것인지 추론된 것인지와 근거를 보여 준다 |
+| `axioth serve` | 브라우저의 페이지가 읽도록 127.0.0.1에 읽기 전용 API를 연다 |
+| `axioth llm`, `serve --llm` | 짝지은 페이지가 보낸 글을 내 AI로 실행한다. 기본은 꺼져 있다 |
+| `axioth mcp` | 내 에이전트를 위한 MCP 서버. 행의 값은 켜기 전에는 내주지 않는다 |
+| `axioth publish` | 고른 클래스를 보여 주고 확인을 받은 뒤 Workspace 프로젝트로 보낸다 |
+| `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Workspace 프로젝트에 맞춰 둔다 |
+
+전체 명령은 `axioth --help`, 옵션은 `axioth <명령> --help`에 있다.
+
+## 들어 있는 것
+
+| 경로 | 내용 |
+| --- | --- |
+| [`packages/axioth`](packages/axioth/README.md) | 프로그램 |
+| [`packages/core`](packages/core/README.md) | `@axioth/core`: 브라우저와 Node에서 도는 계산 코드 |
+| [`docs/cli-distribution.md`](docs/cli-distribution.md) | 설치할 파일을 만드는 법과, 설치하는 쪽이 지킬 약속 |
+| [`docs/adr`](docs/adr/README.md) | 설계 결정과 그 이유 |
+
+[Axioth Hub](https://www.axioth.com)([소스](https://github.com/KIMROTTI/axioth-ontology-hub))는 공개 온톨로지 카탈로그이고 화면에서 `@axioth/core`를 쓴다. [Axioth Workspace](https://workspace.axioth.com)는 여럿이 모델을 다듬는 웹 앱이고 이 프로그램을 내려 준다.
+
+## 개발
+
+```sh
+pnpm install
+pnpm test              # PostgreSQL 시험까지 돌리려면 AXIOTH_TEST_PG_URL을 준다
+pnpm run typecheck && pnpm run lint && pnpm run licenses && pnpm run test:scripts
+pnpm run build:cli && pnpm run check:cli
+node packages/axioth/bin/axioth.mjs --help
+```
+
+## 라이선스
+
+[MIT](LICENSE). 설치할 파일에 묶인 패키지들의 라이선스는 그 안의 `THIRD-PARTY-NOTICES.txt`에 있다.

@@ -3,6 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "description": "Pure logic shared by the axioth CLI, the Axioth Hub site and Workspace: SQL DDL parser, ontology and R2RML draft, competency question analysis, running and judging competency questions, project file kinds. Runs in the browser and in Node.",
+  "homepage": "https://github.com/axioth-ontology/axioth-engine#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/axioth-ontology/axioth-engine.git", "directory": "packages/core" },
   "type": "module",
   "sideEffects": false,
   "exports": {

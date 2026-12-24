@@ -1,6 +1,6 @@
 # axioth CLI의 배포물과 설치 계약
 
-Workspace 사이트의 설치 스크립트(`install.sh`, `install.ps1`)가 이 문서대로 새 `axioth`를 내려 준다. 스크립트는 이 저장소에 없고, 여기에는 배포물과 지킬 약속만 있다. 배경과 고르지 않은 안은 [ADR 0033](adr/0033-cli-distribution.md)에 있다.
+Workspace 사이트의 설치 스크립트(`install.sh`, `install.ps1`)가 이 문서대로 `axioth`를 내려 준다. 배포할 커밋은 이 저장소(`axioth-ontology/axioth-engine`)의 것이고, Workspace 저장소가 커밋과 해시를 고정한다. 스크립트는 이 저장소에 없고, 여기에는 배포물과 지킬 약속만 있다. 배경과 고르지 않은 안은 [ADR 0033](adr/0033-cli-distribution.md)에 있다.
 
 ## 1. 만들기
 

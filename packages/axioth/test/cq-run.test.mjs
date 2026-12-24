@@ -12,7 +12,7 @@ import oxigraph from 'oxigraph';
 import { coreShacl, loadFiles, report, runAll, shapeQueries } from '@axioth/core/cq/run.mjs';
 import { INFERENCE_KEY, changedSince, inputBasis, readVerification } from '@axioth/core/cq/verdict.mjs';
 import { isModelFile, kindOf } from '@axioth/core/file-kinds';
-import { infer as browserInfer } from '../../../src/lib/rdfrun.ts';
+import { infer as browserInfer } from './helpers/browser-infer.mjs';
 import { sha256 } from '../src/inference.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 

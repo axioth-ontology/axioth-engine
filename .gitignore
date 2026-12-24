@@ -1,0 +1,8 @@
+node_modules
+*.tsbuildinfo
+.env*
+.DS_Store
+# axioth의 배포물 (pnpm run build:cli)
+dist/
+# W3C R2RML 테스트 케이스 (packages/axioth/test/w3c/suite.mjs가 받는다)
+.cache/

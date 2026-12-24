@@ -15,7 +15,7 @@ import { documentReport, markdownReport, textReport } from '@axioth/core/cq/repo
 import { loadData, loadOntology, loadShapes } from '@axioth/core/cq/ontology.mjs';
 import { relationsInSparql, termsInSparql } from '@axioth/core/cq/sparql-terms.mjs';
 import { asTurtle, questionsFromQueries, questionsFromText } from '@axioth/core/cq/formats.mjs';
-import { glossary, judge, lint, suggest } from '@axioth/core/cq/scope.mjs';
+import { judge, lint } from '@axioth/core/cq/scope.mjs';
 
 const root = fileURLToPath(new URL('./fixtures/library/', import.meta.url));
 const config = { root, questions: 'questions.json', queries: 'queries', ontology: ['library.ttl'], shapes: ['sh*.ttl'], data: ['sample-data.ttl'] };

@@ -1,0 +1,3 @@
+# @axioth/core(순수 로직)와 axioth(명령줄 프로그램). axioth는 @axioth/core를 워크스페이스로 가져다 쓴다.
+packages:
+  - 'packages/*'

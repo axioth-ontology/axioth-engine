@@ -31,7 +31,7 @@ node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖�
 
 `axioth --version`은 `axioth 0.1.0+<커밋 12자리>`를 말한다. 소스를 고친 채로 돌리면 `-dirty`가 붙는다. `/v1/status`와 적재본의 manifest도 같은 값을 쓴다.
 
-계산과 판정(질문 보드의 분석, 역량 질문의 실행과 판정, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. 사이트의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
+계산과 판정(질문 보드의 분석, 역량 질문의 실행과 판정, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. [Axioth Hub](https://www.axioth.com)의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
 
 ## Workspace 명령
 
@@ -102,7 +102,7 @@ Workspace의 표 구조 화면은 DDL 10만 자, 열과 외래 키 합계 1,500�
 
 ```bash
 docker run -d --rm --name axioth-test-pg -e POSTGRES_PASSWORD=<임의의 값> -p 127.0.0.1:54329:5432 postgres:16-alpine
-AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm run test:cli
+AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm test
 ```
 
 ## axioth r2rml: 매핑 실행
@@ -226,7 +226,7 @@ axioth infer                                                    # 모델만 바�
 `rules`는 프로필이 켠 규칙을 하나씩 끄거나 켠다. `exclude`에 적은 속성이나 클래스가 든 규칙은 빠진다(사실이 폭발하는 속성을 뺄 때 쓴다).
 
 - **실측**(개발 장비, 한 번, 2026-12-23): 원본 100만 사실에 규칙 9개(타입 상속 둘, 역관계, 치역, 연쇄, 이행 등)로 파생 80만 2천 사실. 추론 13.9초, `load` 전체 21.3초(추론 없이 5.2초), 최대 메모리 1.21GB(추론 없이 0.6GB), 파생 파일 126MB. 다시 읽어 질의하기는 6.4초·722MB. 원본 1,000만 사실은 추론 없이는 들어가지만(65초, 3.4GB) 같은 규칙으로 추론하면 내장 저장소의 메모리 한계(4GB)를 넘어 실패한다(지금 쓰는 적재본은 그대로다).
-- **브라우저 추론과의 관계**: 연쇄를 끄면 사이트의 `infer()`(`src/lib/rdfrun.ts`)와 같은 사실 집합이 나온다(테스트로 확인). 역관계는 양쪽 모두 한 번의 선언으로 두 방향을 다 따른다.
+- **브라우저 추론과의 관계**: 연쇄를 끄면 Hub 사이트의 `infer()`와 같은 사실 집합이 나온다(고정본 `test/helpers/browser-infer.mjs`와 견주는 테스트로 확인). 역관계는 양쪽 모두 한 번의 선언으로 두 방향을 다 따른다.
 
 ### 어디에 두나
 
@@ -743,7 +743,7 @@ axioth serve --mcp-allow-rows           # /mcp에, 이 실행에만
 
 프로젝트 폴더의 파일을 고칠 수 있는 에이전트에는 **사용자 범위**로 등록한다(Claude Code의 `claude mcp add`는 기본이 그렇다). 프로젝트 폴더의 등록 파일(`.mcp.json`, `.cursor/mcp.json`)은 팀이 같이 쓰기 좋지만, 에이전트가 그 파일에 `--allow-rows`를 적어 넣을 수 있다.
 
-프로젝트 폴더에서 띄워야 한다. 띄우는 폴더를 정할 수 없는 에이전트에는 `--project <폴더>`로 준다. 설치하지 않고 저장소에서 쓰면 아래의 `axioth`를 `node /경로/axioth-ontology-hub/packages/axioth/bin/axioth.mjs`로 바꿔 적는다.
+프로젝트 폴더에서 띄워야 한다. 띄우는 폴더를 정할 수 없는 에이전트에는 `--project <폴더>`로 준다. 설치하지 않고 저장소에서 쓰면 아래의 `axioth`를 `node /경로/axioth-engine/packages/axioth/bin/axioth.mjs`로 바꿔 적는다.
 
 **Claude Code**: 프로젝트 폴더에서
 
@@ -985,7 +985,7 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-base
 ## 테스트
 
 ```bash
-pnpm run test:cli
+pnpm test
 ```
 
 `@axioth/core`와 이 패키지의 테스트를 함께 돌린다. Workspace 명령의 테스트는 `fetch`를 가짜로 바꿔 돌리므로 네트워크를 쓰지 않는다.

@@ -2,7 +2,7 @@
 // 계층을 닫고, 공리마다 술어와 클래스가 정해진 규칙으로 바꾼다. 규칙을 실행하는 일은 저장소가 한다(GraphStore의 derive).
 // 순수 로직이라 브라우저에서도 돈다.
 //
-// 규칙 집합(OWL 2 RL의 이름으로): 기존 브라우저 추론(src/lib/rdfrun.ts의 infer)과 같은 결과에 속성 연쇄 하나를 더한 것이다.
+// 규칙 집합(OWL 2 RL의 이름으로): Hub 사이트의 브라우저 추론(infer)과 같은 결과에 속성 연쇄 하나를 더한 것이다.
 //   scm-sco, cax-sco   하위 클래스 전이, 타입 상속             subclass
 //   scm-spo, prp-spo1  하위 속성 전이, 상위 속성으로 전파       subproperty
 //   prp-dom, prp-rng   정의역, 치역(목적어가 리터럴이면 제외)   domainRange
