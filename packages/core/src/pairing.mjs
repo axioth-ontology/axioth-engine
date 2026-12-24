@@ -21,7 +21,7 @@ export const PAIR_KDF = Object.freeze({ name: 'PBKDF2', hash: 'SHA-256', iterati
 /** 코드 하나에 틀릴 수 있는 횟수. */
 export const PAIR_ATTEMPTS = 3;
 /** 청할 수 있는 범위. 기록에는 이 차례로 적는다. */
-export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample']);
+export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample', 'llm:run']);
 export const DEFAULT_PORT = 17880;
 
 /** 사람이 적은 코드를 정해진 꼴로: 대문자로 바꾸고 코드의 글자(2-9, I와 O를 뺀 A-Z)가 아닌 것(줄표, 빈칸)을 뺀다. */
