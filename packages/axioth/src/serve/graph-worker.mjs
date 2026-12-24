@@ -4,24 +4,46 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { explainTriple } from '@axioth/core/inference';
+import { LIMITS, defaultMaxDerived, explainTriple, hierarchyRules } from '@axioth/core/inference';
+import { ruleSecondsFor } from '../inference.mjs';
 import { filesOf, graphsOf, loadDir, readManifest } from '../loads.mjs';
-import { kindOf, openStore } from '../store/graph-store.mjs';
+import { kindOf, openStore, shaclGraph } from '../store/graph-store.mjs';
 
-const { dir, id } = workerData;
+const { dir, id, scratch } = workerData;
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#', OWL = 'http://www.w3.org/2002/07/owl#', RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const manifest = await readManifest(dir, id);
 const graphs = graphsOf(manifest);
-const store = await openStore(kindOf(manifest));
+const store = await openStore(kindOf(manifest), { scratch });
 await store.put(id, filesOf(dir, id, manifest));
-const rules = manifest.inference?.derived ? JSON.parse(await readFile(join(loadDir(dir, id), 'rules.json'), 'utf8')).rules : [];
-const scoped = (scope) => (scope === 'asserted' ? { graphs: graphs.asserted } : {});
+const rules = manifest.inference?.derived || manifest.inference?.capped ? JSON.parse(await readFile(join(loadDir(dir, id), 'rules.json'), 'utf8')).rules : [];
+// 볼 그래프를 늘 적어 준다: 계층만 담은 그래프를 만들어 두어도 다른 범위에는 보이지 않는다.
+const everything = [...graphs.asserted, graphs.derived].filter(Boolean);
+const hierarchyGraph = shaclGraph(id);
+/** 계층 규칙만으로 다시 만든 사실. 처음 물을 때 한 번 만든다. */
+let hierarchy = null;
+const graphsFor = async (scope) => {
+  if (scope !== 'hierarchy') return scope === 'asserted' ? graphs.asserted : everything;
+  if (!(await ops.hierarchy()).complete) throw new Error('계층으로 얻은 사실을 끝까지 만들지 못했습니다.');
+  return hierarchy ? [...graphs.asserted, hierarchyGraph] : graphs.asserted;
+};
 const models = new Map();
 
 const ops = {
+  /**
+   * 범위 hierarchy가 볼 그래프를 만든다. 적재본의 파생 그래프에는 어느 규칙에서 나온 사실인지가 없으므로 거기서 고르지 않고,
+   * 이 적재본의 규칙 가운데 계층 규칙(hierarchyRules)만으로 원본에서 다시 추론한다: SHACL 검증이 보는 것(axioth cq run)과 같은 사실이다.
+   * 끝까지 만들지 못하면(상한) complete가 false다. 일부만으로 답하지 않는다.
+   */
+  async hierarchy() {
+    const { rules: kept, loop } = hierarchyRules(rules);
+    if (!kept.length) return { complete: true };
+    hierarchy ??= store.derive(id, { rules: kept, loop, graphs: { data: manifest.graph, model: manifest.model?.graph ?? null, derived: hierarchyGraph },
+      limits: { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, manifest.triples.distinct), maxDerived: manifest.inference.maxDerived ?? defaultMaxDerived(manifest.triples.distinct) } }).catch((e) => { hierarchy = null; throw e; });
+    return { complete: !(await hierarchy).capped };
+  },
   async query({ sparql, scope, limit }) {
     // 행 상한은 저장소가 결과를 만드는 동안에 건다(SELECT). 다 만든 뒤에 자르면 그동안 메모리가 든다.
-    const r = await store.query(id, sparql, { ...scoped(scope), maxRows: limit });
+    const r = await store.query(id, sparql, { graphs: await graphsFor(scope), maxRows: limit });
     if (r.form === 'SELECT') return { form: r.form, variables: r.variables, rows: r.rows.slice(0, limit), truncated: r.truncated ?? r.rows.length > limit };
     if (r.form === 'ASK') return r;
     const lines = r.ntriples.split('\n').filter(Boolean);
@@ -30,14 +52,14 @@ const ops = {
   explain({ triple }) {
     return explainTriple(rules, triple, {
       ask: async (pattern, scope) => (scope === 'derived' && !graphs.derived ? false : (await store.query(id, `ASK { ${pattern} }`, { graphs: scope === 'derived' ? [graphs.derived] : graphs.asserted })).value),
-      select: async (sparql) => (await store.query(id, sparql)).rows,
+      select: async (sparql) => (await store.query(id, sparql, { graphs: everything })).rows,
     });
   },
   /** 모델의 요약: 클래스(라벨, 객체 수)와 속성(종류, 라벨, 정의역, 치역). 한 번 만들어 둔다.
    *  labels: 'model'이면 라벨을 모델 그래프에서만 읽는다(자료의 행이 만든 라벨은 행의 값이다). */
   async model({ labels: from = 'all' } = {}) {
     if (models.has(from)) return models.get(from);
-    const select = async (sparql, only) => (await store.query(id, sparql, only ? { graphs: only } : {})).rows;
+    const select = async (sparql, only) => (await store.query(id, sparql, { graphs: only ?? everything })).rows;
     const counts = new Map((await select(`SELECT ?c (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x <${RDF}type> ?c FILTER(isIRI(?c)) } GROUP BY ?c`)).map((r) => [r.c.value, Number(r.n.value)]));
     const labels = new Map();
     const labelGraphs = from === 'all' ? undefined : [manifest.model?.graph].filter(Boolean);

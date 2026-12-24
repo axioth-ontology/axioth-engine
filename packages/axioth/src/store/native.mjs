@@ -55,7 +55,8 @@ function byLines(onLines) {
   };
 }
 
-export async function nativeStore() {
+/** @param {{ tag?: string }} [options] tag: 작업 폴더의 이름에 넣을 말(graph-store.mjs의 dropScratch) */
+export async function nativeStore({ tag } = {}) {
   const file = await requireEngine();
   /** @type {Map<string, { home: string, own: boolean, keep: boolean, graphs: string[], blanks: boolean, names: Map<string, string> | null, made?: string[] | null, derived?: string, bytes?: number }>} home: db/가 든 폴더. own: 이 저장소가 만들어 고칠 수 있는 것. keep: 닫을 때 남길 것 */
   const loads = new Map();
@@ -102,7 +103,7 @@ export async function nativeStore() {
   };
   async function scratch(near) {
     await sweepScratch(near);
-    const home = join(near, `.scratch-${process.pid}-${randomBytes(4).toString('hex')}`);
+    const home = join(near, `.scratch-${process.pid}-${tag ? tag + '-' : ''}${randomBytes(4).toString('hex')}`);
     await mkdir(home, { mode: 0o700 });
     return home;
   }

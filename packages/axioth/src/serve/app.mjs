@@ -26,7 +26,7 @@ import { resolveConnection, scrub } from '../db/connections.mjs';
 import { readSample, readSchema } from '../db/schema.mjs';
 import { openReadOnly } from '../db/session.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
-import { NoLoad, Timeout, describe } from './graph-host.mjs';
+import { NoHierarchy, NoLoad, Timeout, describe } from './graph-host.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
 import { hostAllowed } from './security.mjs';
@@ -89,7 +89,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
     } },
     'POST /v1/query': { scope: 'graph:read', async run(input) {
       const scope = input.scope ?? 'all';
-      if (!['all', 'asserted'].includes(scope)) throw { status: 400, error: 'scope' };
+      if (!['all', 'asserted', 'hierarchy'].includes(scope)) throw { status: 400, error: 'scope' };
       const limit = input.limit ?? ROWS.default;
       if (!Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
       if (typeof input.query !== 'string') throw { status: 400, error: 'query', reason: 'empty' };
@@ -216,6 +216,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
         return route.raw ? reply(result.status, result.body) : reply(200, result);
       } catch (e) {
         if (e instanceof Timeout) return reply(504, { error: 'timeout', detail: e.message });
+        if (e instanceof NoHierarchy) return reply(409, { error: 'hierarchy', detail: e.message });
         if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: e.message });
         if (e && typeof e === 'object' && e.status) { const { status: s, ...rest } = e; return reply(s, rest); }
         // 질의가 틀렸거나 일꾼이 다시 뜨는 중이다. 오류 글은 첫 줄만, 값은 싣지 않는다.
