@@ -105,4 +105,24 @@ Windows의 `axioth.cmd` (ASCII, 한 줄, CRLF). 사용자 이름이 ASCII가 아
 
 - 설치 뒤 `axioth --version`이 json의 `version`을 말하고, `axioth --help`에 `axioth connect`가 있다(화면이 복사해 주는 확인 명령이 이것을 찾는다).
 - 새 CLI는 모르는 명령이나 옵션을 만나면 `curl -fsSL https://workspace.axioth.com/install.sh | sh`(Windows는 `irm https://workspace.axioth.com/install.ps1 | iex`)를 안내한다. 두 주소를 유지한다.
-- `package.json`이 들어 있어 `npm install -g <받은 tar.gz>`로도 놓을 수 있다. 이 길은 확인만 해 두었고 안내하지 않는다.
+- `package.json`이 들어 있어 `npm install -g <받은 tar.gz>`로도 놓인다(Linux에서 설치와 `--version`만 확인했다). 안내하는 길은 아니다.
+
+## 9. 옛 CLI에서 바뀌는 것
+
+옛 단일 파일의 명령은 모두 새 CLI에 있다. 두 CLI를 같은 가짜 Workspace에 대고 돌려 종료 코드, 출력, 보낸 요청, 남긴 파일을 견주었다(2026-12-24, 명령 71번, git 저장소 안과 밖 각각).
+
+| 옛 명령 | 옵션 | 새 CLI |
+| --- | --- | --- |
+| `connect <URL>` | `--dir`, `--as` | 같다 |
+| `login` | `--token`, 표준 입력 | 같다. 브라우저로 승인하는 길은 이 비교에 없다 |
+| `logout`, `projects`, `review`, `files`, `version` | 프로젝트 인자, `--env`, `--url` | 같다 |
+| `link` | `--dir`, `--as` | 같다. 기본이 아닌 주소에 이으면 CI에 `AXIOTH_URL`도 넣으라고 말한다 |
+| `push` | `--dry-run`, `--prune`, `--no-version`, `<id> <dir>` | 같다. 데이터 스냅샷의 경로만 건드리지 않는다(ADR 0032) |
+| `status`, `push` + `AXIOTH_TOKEN` | | **다르다.** `.axioth/project.json`에만 적힌, 기본이 아닌 주소로는 이 토큰을 보내지 않는다. `AXIOTH_URL`이나 `--url`을 함께 주면 같다(ADR 0032). `AXIOTH_DSN`을 쓰는 CI는 그대로다 |
+| `unlink` | | 연결만 지운다. 옛것은 `project.json`을 통째로 지우는데, 새것은 `db` 같은 로컬 설정이 있으면 남긴다(코드를 읽어 확인) |
+| `open` | | 같다. 브라우저가 열리는 성공 경로는 돌리지 않았다 |
+| `help`, `--help`, 명령 없음 | | 새 명령까지 보여 준다 |
+| 모르는 명령, 옵션 | | 종료 코드는 같고(2), 새 판을 받는 방법 한 줄이 붙는다 |
+| `--version` | | 옛것은 오류(2), 새것은 판을 말한다(0) |
+
+저장한 로그인과 연결은 두 CLI가 서로의 것을 읽는다. 옛 `link`를 홈 폴더에서 했다면 `~/.axioth`가 남아 있고, 그 아래 폴더는 모두 그 프로젝트로 읽힌다. 새 CLI는 그럴 때마다 어느 폴더를 쓰는지 말하고, `axioth db add <이름> --project`가 지금 폴더를 따로 떼어 낸다.

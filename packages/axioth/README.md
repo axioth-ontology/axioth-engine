@@ -17,12 +17,19 @@ Axioth의 명령줄 도구다. 열 가지 일을 한다.
 
 `axioth --help`가 전체 명령을, `axioth cq --help`, `axioth db --help`, `axioth r2rml --help`가 각 명령의 옵션을 보여 준다. Node.js 22 이상이 필요하다.
 
-아직 npm에 올리지 않았다. 이 저장소에서 실행한다.
+아직 npm에 올리지 않았다. 이 저장소에서 바로 실행하거나, 설치할 수 있는 파일 하나로 묶는다.
 
 ```bash
 pnpm install
-node packages/axioth/bin/axioth.mjs --help
+node packages/axioth/bin/axioth.mjs --help   # 소스에서
+
+pnpm run build:cli                           # dist/cli/axioth-cli.tar.gz, .sha256, .json
+node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖의 빈 HOME에 놓고 돌려 본다
 ```
+
+묶은 파일에는 의존성이 모두 들어 있어 Node.js 22만 있으면 Linux, macOS, Windows에서 같은 파일이 돈다. 놓는 자리, 업데이트, 되돌리기, 옛 단일 파일 CLI와 다른 점은 [배포물과 설치 계약](../../docs/cli-distribution.md)에 있다.
+
+`axioth --version`은 `axioth 0.1.0+<커밋 12자리>`를 말한다. 소스를 고친 채로 돌리면 `-dirty`가 붙는다. `/v1/status`와 적재본의 manifest도 같은 값을 쓴다.
 
 계산과 판정(질문 보드의 분석, 역량 질문의 실행과 판정, 파일 종류 판별)은 [`@axioth/core`](../core/README.md)에 있고, 이 패키지는 파일을 읽고 명령을 받는 일만 한다. 사이트의 질문 보드 화면도 같은 `@axioth/core`를 쓴다.
 
@@ -34,7 +41,7 @@ axioth push                                   # 새 파일과 바뀐 파일을 �
 axioth status                                 # 로그인, 연결된 프로젝트, 올릴 것
 ```
 
-쓰는 법은 [Workspace CLI 문서](https://www.axioth.com/ko/docs/workspace-cli)에 있다. 이 명령들은 Workspace 앱이 `workspace.axioth.com/sdk/axioth-workspace.mjs`로 내려 주던 CLI를 옮겨 온 것이고, 명령, 옵션, 저장 파일이 같다.
+쓰는 법은 [Workspace CLI 문서](https://www.axioth.com/ko/docs/workspace-cli)에 있다. 이 명령들은 Workspace 앱이 `workspace.axioth.com/sdk/axioth-workspace.mjs`로 내려 주던 CLI를 옮겨 온 것이고, 명령, 옵션, 저장 파일이 같다([다른 점](../../docs/cli-distribution.md#9-옛-cli에서-바뀌는-것)).
 
 - 로그인: `axioth login`은 이 컴퓨터에서 토큰을 만들고 그 SHA-256 다이제스트만 승인 화면으로 보낸다. 토큰은 브라우저 주소에 실리지 않는다.
 - 저장 위치: 토큰은 `$AXIOTH_CONFIG_DIR`, 없으면 `$XDG_CONFIG_HOME/axioth`, 없으면 `~/.config/axioth`의 `credentials.json`(권한 0600)에 둔다. 폴더와 프로젝트의 연결은 저장소의 `.axioth/project*.json`에 두며 비밀값이 없다.
@@ -66,7 +73,10 @@ axioth db sample book -n 20 --mask email
 
 - 연결은 이 컴퓨터의 설정 폴더에 `connections.json`(권한 0600)으로 저장한다. 위치는 로그인 토큰과 같다. Workspace와 프로젝트 파일에는 들어가지 않는다.
 - **프로젝트의 기본 DB**: 프로젝트 폴더(`.axioth`가 있는 폴더와 그 아래)에서 `db add`를 돌리면, 프로젝트 설정(`.axioth/project.json`)에 `db`가 없을 때 이 연결의 이름을 적는다. 이미 있으면 바꾸지 않고 알린다. 다른 설정은 그대로 두고, 주소와 비밀번호는 적지 않는다. 떠 있는 `axioth serve`는 다시 띄워야 새 설정을 읽는다.
+- 윗폴더의 `.axioth`에 적었으면 그 폴더가 어디인지 말한다.
 - 프로젝트 폴더가 아니면 연결만 저장하고, 폴더에는 아무것도 만들지 않고, 그렇다고 알린다. 새 폴더에서 시작할 때는 `axioth db add main --project`가 지금 폴더를 프로젝트 폴더로 만들고 이름까지 적는다. 셸 구문이 없어 Windows에서도 같은 명령이다. 저절로 만들지 않는 까닭: 홈 폴더 같은 곳에 `.axioth`가 생기면 그 아래의 모든 폴더가 한 프로젝트로 읽힌다.
+- `--project`는 윗폴더가 이미 프로젝트여도 **지금 폴더**에 만들고, 이제 쓰이지 않게 되는 윗폴더의 연결과 설정을 한 줄로 알린다(그 폴더의 파일은 그대로다). 홈 폴더 자체에서는 터미널에서 확인을 받고, 터미널이 아니면 아무것도 저장하지 않고 멈춘다.
+- `load`, `serve`, `query`, `publish` 등 프로젝트를 읽는 명령은 윗폴더의 `.axioth`를 쓰게 되면 어느 폴더인지 표준 오류로 말한다.
 - 비밀번호를 저장하지 않으려면 `--no-save-password`로 더하고 쓸 때 `PGPASSWORD`를 준다. `db add`가 `PGPASSWORD`에서 읽은 비밀번호는 저장하지 않는다. 드라이버(`pg`)는 `~/.pgpass`도 읽는다.
 - 저장 없이 쓰려면 `AXIOTH_PG_URL=postgres://사용자:비밀번호@호스트:포트/DB`를 준다(CI용). `--db <이름>`을 주지 않았을 때 이 값이 저장한 연결보다 먼저다.
 - 비밀번호를 명령줄 옵션으로 받지 않는다. 터미널에서 묻거나(`--password-stdin`이면 표준 입력에서) 환경 변수로 받는다. 화면과 오류 글에는 비밀번호를 내지 않는다.
@@ -700,7 +710,7 @@ axioth serve --mcp-allow-rows           # /mcp에, 이 실행에만
 
 프로젝트 폴더의 파일을 고칠 수 있는 에이전트에는 **사용자 범위**로 등록한다(Claude Code의 `claude mcp add`는 기본이 그렇다). 프로젝트 폴더의 등록 파일(`.mcp.json`, `.cursor/mcp.json`)은 팀이 같이 쓰기 좋지만, 에이전트가 그 파일에 `--allow-rows`를 적어 넣을 수 있다.
 
-프로젝트 폴더에서 띄워야 한다. 띄우는 폴더를 정할 수 없는 에이전트에는 `--project <폴더>`로 준다. 아직 npm에 올리지 않았으므로 아래의 `axioth`는 `node /경로/axioth-ontology-hub/packages/axioth/bin/axioth.mjs`로 바꿔 적는다.
+프로젝트 폴더에서 띄워야 한다. 띄우는 폴더를 정할 수 없는 에이전트에는 `--project <폴더>`로 준다. 설치하지 않고 저장소에서 쓰면 아래의 `axioth`를 `node /경로/axioth-ontology-hub/packages/axioth/bin/axioth.mjs`로 바꿔 적는다.
 
 **Claude Code**: 프로젝트 폴더에서
 
@@ -946,3 +956,5 @@ pnpm run test:cli
 ```
 
 `@axioth/core`와 이 패키지의 테스트를 함께 돌린다. Workspace 명령의 테스트는 `fetch`를 가짜로 바꿔 돌리므로 네트워크를 쓰지 않는다.
+
+테스트는 실제 홈 폴더를 읽거나 쓰지 않는다. 이 패키지의 모든 테스트 파일은 `./helpers/guard.mjs`를 맨 먼저 불러온다: HOME과 지금 폴더를 임시 폴더로 바꾸고, 토큰과 접속 정보의 환경 변수를 지우고, 자식 프로세스가 실제 홈의 `.axioth`에 닿을 자리에서 뜨면 막는다. 빠뜨린 파일이 있으면 `guard.test.mjs`가 실패한다.
