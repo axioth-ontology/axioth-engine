@@ -5,6 +5,9 @@
 //   POST /v1/pair            짝짓기를 청한다 { scopes, client, version? } → 202 { request, server, salt, version, … }. 코드는 터미널에만 뜬다
 //   POST /v1/pair/token      사람이 입력한 코드로 만든 증명을 낸다 { request, proof } → 200 { token, scopes, expiresAt, proof } | 403 코드가 틀림
 //   POST /v1/pair/revoke     토큰을 버린다
+//   POST /v1/remember        기억된 브라우저가 다시 연결을 청한다 { memory, client, version } → 200 { request, server, version, proof }
+//   POST /v1/remember/token  페이지의 서명을 낸다 { request, proof } → 200 { token, scopes, expiresAt, proof }
+//   POST /v1/remember/forget 이 토큰이 기댄 기억을 지운다
 //   GET  /v1/status          무엇이 떠 있는가. 토큰이 없으면 이름과 버전만
 //   GET  /v1/loads           적재본 목록                                  graph:read
 //   POST /v1/query           읽기 전용 SPARQL { query, scope?, limit? }   graph:read
@@ -25,6 +28,7 @@ import { openReadOnly } from '../db/session.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
 import { NoLoad, Timeout, describe } from './graph-host.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
+import { REMEMBER_VERSION } from '@axioth/core/pairing';
 import { hostAllowed } from './security.mjs';
 
 /** 질의 결과의 행 수: 기본값과 상한. 요청 본문의 크기 상한(바이트). */
@@ -177,22 +181,32 @@ export function createApp({ port, version, gate, graph, dir, project, db, llm, m
       const reply = (s, b) => done(json(s, b, cors));
       try {
         const key = `${request.method} ${url.pathname}`;
-        const session = origin === null ? null : gate.session(origin, request.headers.get('authorization'));
+        const session = origin === null ? null : await gate.live(origin, request.headers.get('authorization'));
         if (key === 'GET /v1/status') {
-          const base = { name: 'axioth', version, api: 1 };
+          // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
+          const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session) return reply(200, base);
+          // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
+          if (session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
           const load = await graph.current().catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
           if (!known) return reply(403, { error: 'origin' });
           const input = await body(request);
-          const r = key === 'POST /v1/pair' ? await gate.request(origin, input) : gate.redeem(origin, input);
+          const r = key === 'POST /v1/pair' ? await gate.request(origin, input, { userAgent: request.headers.get('user-agent') }) : await gate.redeem(origin, input);
           return reply(r.status, r.body);
         }
         if (key === 'POST /v1/pair/revoke') return reply(gate.revoke(origin, request.headers.get('authorization')) ? 200 : 401, {});
+        if (key === 'POST /v1/remember' || key === 'POST /v1/remember/token') {
+          if (!known) return reply(403, { error: 'origin' });
+          const input = await body(request);
+          const r = key === 'POST /v1/remember' ? await gate.startReconnect(origin, input) : await gate.finishReconnect(origin, input);
+          return reply(r.status, r.body);
+        }
+        if (key === 'POST /v1/remember/forget') { const r = await gate.forget(origin, request.headers.get('authorization')); return reply(r.status, r.body); }
         const route = routes[key];
-        if (!route) return reply(Object.keys(routes).some((k) => k.endsWith(' ' + url.pathname)) || ['/v1/status', '/v1/pair', '/v1/pair/token', '/v1/pair/revoke'].includes(url.pathname) ? 405 : 404, { error: 'not_found' });
+        if (!route) return reply(Object.keys(routes).some((k) => k.endsWith(' ' + url.pathname)) || ['/v1/status', '/v1/pair', '/v1/pair/token', '/v1/pair/revoke', '/v1/remember', '/v1/remember/token', '/v1/remember/forget'].includes(url.pathname) ? 405 : 404, { error: 'not_found' });
         // 3. 토큰: 이 출처에 내준, 아직 살아 있는 토큰. 4. 범위: 승인받은 것만.
         if (!session) return reply(401, { error: 'token' });
         if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });

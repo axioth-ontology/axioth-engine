@@ -1,7 +1,7 @@
 // 이 컴퓨터에만 두는 설정: 로그인 토큰(credentials.json)과 DB 연결(connections.json). Workspace 명령과 db 명령이 함께 쓴다.
 // 위치는 $AXIOTH_CONFIG_DIR, 없으면 $XDG_CONFIG_HOME/axioth, 없으면 ~/.config/axioth다.
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -52,4 +52,41 @@ export async function replaceSecret(name, data) {
     await rename(tmp, file);
   } catch (e) { await rm(tmp, { force: true }); throw e; }
   return file;
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+/**
+ * 이 컴퓨터의 모든 axioth 가운데 하나만 work를 돌린다. 설정 폴더의 잠금 파일(name)로 가린다.
+ * 잡은 프로세스가 죽었거나 staleMs보다 오래된 잠금은 버려진 것으로 본다.
+ * @template T
+ * @param {string} name @param {() => Promise<T>} work
+ * @param {{ waitMs: number, staleMs: number, busy?: () => Error }} options busy: waitMs 안에 잡지 못했을 때 던질 것
+ * @returns {Promise<T>}
+ */
+export async function withLock(name, work, { waitMs, staleMs, busy = () => new Error(`다른 axioth가 ${name}을 쓰고 있습니다. 잠시 뒤 다시 실행하세요.`) }) {
+  await mkdir(configDir(), { recursive: true, mode: 0o700 });
+  const file = join(configDir(), name), mine = `${process.pid} ${randomBytes(9).toString('base64url')}`;
+  for (const until = Date.now() + waitMs; ;) {
+    try { await writeFile(file, mine, { flag: 'wx', mode: 0o600 }); break; } catch (e) {
+      // Windows는 지워지는 중인 파일에 EPERM이나 EBUSY를 준다.
+      if (e.code !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(e.code))) throw e;
+    }
+    const [held, info] = await Promise.all([readFile(file, 'utf8').catch(() => null), stat(file).catch(() => null)]);
+    if (held !== null && info) {
+      const pid = Number(held.split(' ')[0]);
+      if ((pid && !alive(pid)) || Date.now() - info.mtimeMs > staleMs) {
+        // 버려진 잠금을 옆으로 치운다. 그 사이 다른 프로세스가 새로 잡은 것을 치웠으면 돌려놓는다.
+        const aside = `${file}.${randomBytes(6).toString('base64url')}`;
+        if (await rename(file, aside).then(() => true, () => false)) {
+          if ((await readFile(aside, 'utf8').catch(() => held)) !== held) await link(aside, file).catch(() => {});
+          await rm(aside, { force: true });
+        }
+        continue;
+      }
+    }
+    if (Date.now() > until) throw busy();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  try { return await work(); } finally { if ((await readFile(file, 'utf8').catch(() => null)) === mine) await rm(file, { force: true }); }
 }

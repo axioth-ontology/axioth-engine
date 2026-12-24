@@ -237,12 +237,12 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
     } finally { await s.stop(); }
   });
   await step(`${label}: serve (짝짓기, 워커의 질의, /mcp의 질문 실행, LLM 드라이버)`, async () => {
-    const { pairWithLocal } = await import('../../packages/core/src/pairing.mjs');
+    const { pairWithLocal, reconnectLocal } = await import('../../packages/core/src/pairing.mjs');
     const port = await freePort(), origin = 'https://workspace.axioth.com';
     const s = start(cli, project, ['serve', '--port', String(port), '--llm', '--llm-echo']);
     try {
       await s.until(/끝내려면/);
-      const page = (address, init = {}) => fetch(address, { ...init, headers: { ...init.headers, origin } });
+      const page = (address, init = {}) => fetch(address, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers ?? {})), origin } });
       const session = await pairWithLocal({ port, origin, scopes: ['graph:read', 'db:schema', 'llm:run'], fetch: page, readCode: async () => (await s.until(/코드 {3}(\S+)/))[1] });
       const ask = async (method, at, body, headers = { authorization: 'Bearer ' + session.token, origin }) => {
         const r = await fetch(`http://127.0.0.1:${port}${at}`, { method, headers: { ...headers, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -257,6 +257,17 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
       seen.drivers = llm.drivers.map((d) => d.id);
       const answer = await ask('POST', '/v1/llm/run', { driver: 'echo', system: 's', user: 'u', schema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } });
       assert.deepEqual(answer.data, { title: 'echo' });
+      // 기억된 브라우저: 코드 없이 다시 연결하고, 명령으로 끊으면 떠 있는 serve에서도 끝난다.
+      const kept = new Map(), browser = { port, origin, fetch: page, store: { get: async (k) => kept.get(k), put: async (k, v) => { kept.set(k, v); }, remove: async (k) => { kept.delete(k); } } };
+      const codes = () => [...s.out.text.matchAll(/코드 {3}(\S+)/g)].map((m) => m[1]);
+      const remembered = await pairWithLocal({ ...browser, scopes: ['llm:run'], remember: true, readCode: async () => { await s.until(/코드 {3}\S+[\s\S]*코드 {3}\S+[\s\S]*기억 {3}/); return codes().at(-1); } });
+      assert.equal(remembered.rememberProblem, null);
+      const back = await reconnectLocal(browser);
+      assert.equal((await back.fetch('/v1/llm')).status, 200);
+      assert.match(cli.run(project, ['llm', 'browsers']).stdout, /https:\/\/workspace\.axioth\.com/);
+      assert.match(cli.run(project, ['llm', 'browsers', 'forget', '--all']).stdout, /1개를 모두 끊었습니다/);
+      assert.equal((await back.fetch('/v1/llm')).status, 401);
+      await assert.rejects(reconnectLocal(browser), (e) => e.reason === 'forgotten');
       const token = cli.run(project, ['mcp', 'token']).stdout.trim();
       const cqs = await ask('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'axioth_run_cqs', arguments: {} } }, { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream' });
       assert.ok(cqs.result && !cqs.result.isError, JSON.stringify(cqs));

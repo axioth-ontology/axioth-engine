@@ -5,6 +5,7 @@ import { openBrowser } from '../browser.mjs';
 import { ask, tty } from '../prompt.mjs';
 import { safe } from '../screen.mjs';
 import { chatgptAuth, chatgptFile, isRenewing, needsLogin, readChatgpt, renewed, USAGE_URL } from '../serve/llm/chatgpt-auth.mjs';
+import { createMemories, nameOf, rememberedFile } from '../serve/remember.mjs';
 import { PROVIDERS } from '../serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
 import { createLlm } from '../serve/llm/runner.mjs';
@@ -33,6 +34,9 @@ export const HELP = `axioth llm <명령> [옵션]
       --driver <드라이버>             부를 AI. 없으면 준비된 것 가운데 맨 위
       --model <모델>
       --echo                          가짜 드라이버 echo를 목록에 넣는다
+  axioth llm browsers                 코드 없이 다시 연결할 수 있게 기억된 브라우저
+  axioth llm browsers forget <이름>   하나를 끊는다. 떠 있는 axioth serve에도 바로 통하고, 돌던 실행도 멈춘다
+      --all                           모두 끊는다
 
 키와 설정은 이 컴퓨터의 설정 폴더(llm.json, ChatGPT 로그인은 chatgpt.json. 나만 읽는 파일)에 둔다. 브라우저에도 Axioth의 서버에도 가지 않는다.
 페이지가 이 AI를 쓰게 하려면 axioth serve --llm으로 띄운다. 켜지 않으면 페이지는 AI에 닿지 못한다.`;
@@ -97,13 +101,43 @@ async function chatgptLogin(command, values, { auth = chatgptAuth({ onLoose }), 
   return 0;
 }
 
+/** axioth llm browsers [forget <이름>|--all] */
+async function browsers([action, ...names], all) {
+  const memories = createMemories({ onNotice: (line) => console.error(line) });
+  const day = (t) => new Date(t).toLocaleString('sv-SE').slice(0, 16);
+  if (action === undefined && !all) {
+    const list = await memories.list();
+    if (!list.length) { console.log('기억된 브라우저가 없습니다.'); return 0; }
+    for (const m of list) {
+      console.log(`${nameOf(m.id)}  ${safe(m.origin)}  ${safe(m.label)}`);
+      console.log(`          기억한 때 ${day(m.createdAt)}, 마지막 연결 ${day(m.usedAt)}, ${day(m.expiresAt)}까지`);
+    }
+    console.log('\n끊으려면 axioth llm browsers forget <이름>, 모두 끊으려면 --all');
+    return 0;
+  }
+  if (action !== 'forget' || (all ? names.length : names.length !== 1)) throw new Error('axioth llm browsers, axioth llm browsers forget <이름>, axioth llm browsers forget --all');
+  const failed = () => { throw new Error(`기억을 지우지 못했습니다. 다시 실행하거나, 파일을 직접 지우세요: ${rememberedFile()}`); };
+  if (all) {
+    const gone = await memories.forget().catch(failed);
+    console.log(gone.length ? `기억된 브라우저 ${gone.length}개를 모두 끊었습니다.` : '기억된 브라우저가 없습니다.');
+    return 0;
+  }
+  const found = (await memories.list()).filter((m) => names[0].length >= 4 && m.id.startsWith(names[0]));
+  if (found.length !== 1) throw new Error(`${found.length ? '그 이름으로 시작하는 브라우저가 여럿입니다' : '그런 이름의 브라우저가 없습니다'}: ${names[0]}. axioth llm browsers로 이름을 보세요.`);
+  await memories.forget([found[0].id]).catch(failed);
+  console.log(`끊었습니다: ${nameOf(found[0].id)}  ${safe(found[0].origin)}  ${safe(found[0].label)}. 다시 연결하려면 코드가 필요합니다.`);
+  return 0;
+}
+
 /** @param {string[]} argv @param {{ auth?: ReturnType<typeof chatgptAuth>, open?: (url: string) => Promise<boolean> }} [chatgpt] 시험용 */
 export default async function llm(argv, chatgpt) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    model: { type: 'string', multiple: true }, driver: { type: 'string' }, echo: { type: 'boolean' }, new: { type: 'boolean' }, account: { type: 'string' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    model: { type: 'string', multiple: true }, driver: { type: 'string' }, echo: { type: 'boolean' }, all: { type: 'boolean' }, new: { type: 'boolean' }, account: { type: 'string' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
   const [command = 'status', ...rest] = positionals;
+  // AI를 찾기 전에 한다: 끊는 명령은 바로 끝나야 한다.
+  if (command === 'browsers') return browsers(rest, Boolean(values.all));
   const drivers = builtinDrivers({ echo: Boolean(values.echo) || values.driver === 'echo', root: await findRoot(), chatgpt: { onLoose } });
   // 도중에 끊으면(Ctrl+C, 터미널을 닫음) process의 'exit'를 지나게 한다: 거기서 띄운 도구를 끝낸다(serve/llm/process.mjs).
   // ChatGPT의 로그인을 갱신하는 중이면 그것만 마치고 나간다: 새 토큰을 저장하기 전에 끝나면 로그인을 잃는다.

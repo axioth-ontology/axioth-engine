@@ -7,7 +7,10 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pairWithLocal, reconnectLocal } from '@axioth/core/pairing';
+import { startServer } from '../src/commands/serve.mjs';
 import { graphsOf, loadDir, rollback } from '../src/loads.mjs';
+import { localToken } from '../src/mcp/token.mjs';
 import { derivedFacts } from '../src/publish/select.mjs';
 import { graphHost } from '../src/serve/graph-host.mjs';
 import { enginePath } from '../src/store/engine.mjs';
@@ -16,6 +19,7 @@ import { INDEX } from '../src/store/native.mjs';
 import { MEMORY, runEngine } from '../src/store/native-process.mjs';
 import { makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
 import { install, skip } from './helpers/native.mjs';
+import { NO_CLI, browser, send } from './helpers/remember.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const LINUX = process.platform === 'linux' ? false : '/proc가 있는 Linux에서만 본다';
@@ -246,4 +250,44 @@ native('two processes read one load at the same time, and a copy made for one is
   assert.deepEqual(others.map((r) => JSON.parse(r.stdout || '{}').results?.bindings[0].n.value), [n, n, n, n]);
   await store.close();
   assert.deepEqual(readdirSync(join(load.dir, 'loads')), [load.id]);
+});
+
+native('on a disk load the gates of serve hold: a remembered browser gets the AI and nothing of the graph, scopes are kept, and row values stay in until switched on', {}, async (t) => {
+  const { project } = sandbox(t);
+  const load = await makeLoad(project, { model: MODEL, data: DATA, store: 'native' });
+  assert.match(load.manifest.store, /\(native\)$/);
+  const events = [];
+  const s = await startServer({ root: project, port: 0, notify: (e) => events.push(e), llm: { echo: true, commands: NO_CLI } });
+  t.after(() => s.close());
+  const b = browser('https://workspace.axioth.com'), at = { ...b.options, port: s.port };
+  const readCode = async () => events.findLast((e) => e.type === 'code').code;
+  const post = (session, path, body) => session.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const ask = { query: 'SELECT ?n WHERE { <http://e/kim> <http://e/name> ?n }' };
+
+  // 그래프를 허락받은 연결은 디스크의 적재본을 읽고, 원본만 보는 범위도 지켜진다.
+  const reader = await pairWithLocal({ ...at, scopes: ['graph:read'], readCode });
+  const read = await post(reader, '/v1/query', ask);
+  assert.deepEqual([read.status, (await read.json()).rows.map((r) => r.n.value)], [200, ['김']]);
+  const author = 'SELECT ?x WHERE { <http://e/kim> a ?x }';
+  const seen = async (scope) => (await (await post(reader, '/v1/query', { query: author, scope })).json()).rows.length;
+  assert.deepEqual([await seen('all'), await seen('asserted')], [1, 0]);
+
+  // 기억된 브라우저: 짝지을 때도 다시 연결할 때도 AI만 열린다. 적재본과 프로젝트의 이름도 나가지 않는다.
+  const first = await pairWithLocal({ ...at, scopes: ['llm:run'], remember: true, readCode });
+  assert.equal(first.rememberProblem, null);
+  const back = await reconnectLocal(at);
+  for (const session of [first, back]) {
+    assert.equal((await session.fetch('/v1/llm')).status, 200);
+    for (const denied of [post(session, '/v1/query', ask), session.fetch('/v1/loads'), session.fetch('/v1/model')]) assert.equal((await denied).status, 403);
+  }
+  const status = await (await back.fetch('/v1/status')).json();
+  assert.deepEqual([status.load, status.project, JSON.stringify(status).includes(load.id)], [undefined, undefined, false]);
+
+  // 에이전트의 길: 행 값이 꺼져 있으면 질의 도구가 값을 내주지 않고, 켠 서버에서만 나온다.
+  const { token } = await localToken();
+  const agent = async (port) => (await send(port, 'POST', '/mcp', { headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'axioth_query', arguments: { query: ask.query } } }) })).text;
+  assert.ok(!(await agent(s.port)).includes('김'));
+  const open = await startServer({ root: project, port: 0, mcpAllowRows: true });
+  t.after(() => open.close());
+  assert.ok((await agent(open.port)).includes('김'));
 });
