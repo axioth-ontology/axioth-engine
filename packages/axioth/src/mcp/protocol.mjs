@@ -4,6 +4,8 @@
 
 /** 말할 수 있는 규격 버전. 클라이언트가 청한 것이 여기 있으면 그것으로, 없으면 가장 새것으로 답한다. */
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+/** 한 묶음에 받는 메시지의 수. */
+export const MAX_BATCH = 20;
 
 const error = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } });
 
@@ -49,7 +51,10 @@ export function createMcp({ name, title, version, instructions, tools, call }) {
   return async function handle(message) {
     if (Array.isArray(message)) {
       if (!message.length) return error(null, -32600, 'Invalid Request');
-      const answers = (await Promise.all(message.map(one))).filter(Boolean);
+      if (message.length > MAX_BATCH) return error(null, -32600, `Too many messages in one batch (at most ${MAX_BATCH})`);
+      // 묶음도 차례로 한다: 한 요청이 도구 여러 개를 한꺼번에 돌리지 못한다.
+      const answers = [];
+      for (const m of message) { const a = await one(m); if (a) answers.push(a); }
       return answers.length ? answers : null;
     }
     return one(message);

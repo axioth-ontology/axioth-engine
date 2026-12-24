@@ -40,7 +40,7 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
  *   dir: string, project: string, db: string | undefined, log?: (line: string) => void }} context
  *   dir: 적재본 보관 폴더. project: 프로젝트 폴더의 이름. db: 프로젝트 설정의 연결 이름. 없으면 DB를 열지 않는다.
- *   mcp: { token, handle } 로컬 토큰과 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
+ *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
 export function createApp({ port, version, gate, graph, dir, project, db, mcp = null, log = () => {} }) {
@@ -143,7 +143,7 @@ export function createApp({ port, version, gate, graph, dir, project, db, mcp = 
         const site = request.headers.get('sec-fetch-site');
         if (origin !== null || request.method === 'OPTIONS' || (site !== null && site !== 'none')) return done(json(403, { error: 'origin' }));
         if (!mcp) return done(json(404, { error: 'not_found' }));
-        if (!bearerMatches(request.headers.get('authorization'), mcp.token)) return done(json(401, { error: 'token' }, { 'www-authenticate': 'Bearer' }));
+        if (!bearerMatches(request.headers.get('authorization'), await mcp.token())) return done(json(401, { error: 'token' }, { 'www-authenticate': 'Bearer' }));
         if (request.method !== 'POST') return done(json(405, { error: 'method' }, { allow: 'POST' }));
         let message;
         try { message = await body(request, true); } catch (e) { return done(json(e.status ?? 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); }

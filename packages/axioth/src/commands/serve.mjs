@@ -9,8 +9,9 @@ import { findRoot, readSettings } from '../project.mjs';
 import { MAX_BODY, createApp } from '../serve/app.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
 import { createMcp } from '../mcp/protocol.mjs';
-import { localToken } from '../mcp/token.mjs';
-import { INSTRUCTIONS, ROWS_WARNING, createTools, mcpSettings } from '../mcp/tools.mjs';
+import { rowsSwitch } from '../cq-record.mjs';
+import { localToken, tokenWatcher } from '../mcp/token.mjs';
+import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
 const SCOPE_TEXT = { 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)' };
@@ -26,7 +27,8 @@ export const HELP = `axioth serve [옵션]
                          개발 중인 페이지는 그 주소를 그대로 적는다(예: http://127.0.0.1:3178). *는 쓸 수 없다
                          이 컴퓨터의 주소를 허용하면 그 포트를 잡는 아무 프로그램이나 연결을 청할 수 있다. 그 포트에서 내 개발 서버가 돌 때만 켠다
   --query-timeout <초>   질의 하나의 시간 제한. 기본 10. 넘기면 그래프 일꾼을 끝내고 다시 띄운다
-  --mcp-allow-rows       /mcp(에이전트용)에서 행 값을 돌려주는 도구를 켠다. 기본은 꺼져 있다(axioth mcp --help)
+  --mcp-allow-rows       /mcp(에이전트용)에서 행 값을 돌려주는 도구를 이 실행 동안 켠다. 기본은 꺼져 있다(axioth mcp --help).
+                         계속 켜 두려면 axioth mcp rows on
   --quiet                요청 기록을 내지 않는다
 
 범위: graph:read(질의, 적재본 목록, 모델 요약, 사실의 근거), db:schema(테이블과 열), db:sample(표본 행).
@@ -89,10 +91,12 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   // DB를 열지 않는 프로젝트에서는 db 범위를 내주지 않는다: 청해도 거절한다(열리지 않을 것을 터미널에 허락해 달라고 띄우지 않는다).
   const gate = gatekeeper({ origins: allowed, port: bound, notify, scopes: db ? SCOPES : SCOPES.filter((s) => !s.startsWith('db:')) });
   // /mcp: 에이전트의 길. 같은 그래프 일꾼을 쓴다. 로컬 토큰은 설정 폴더에 있고, 없으면 만든다.
-  const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows });
+  const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows === true || await rowsSwitch(dir) });
   const token = await localToken();
+  if (token.tightened) log(`주의: 토큰 파일 ${token.file}이 다른 사용자도 읽을 수 있게 열려 있어 권한을 되돌렸습니다(0600). 그동안 읽혔을 수 있으면 axioth mcp token --rotate로 바꾸세요.`);
   const tools = createTools({ root, dir, graph, version: await version(), transport: 'http', allowRows: mcpAllowRows });
-  const mcp = { token: token.token, handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
+  // 토큰은 요청마다 파일에서 확인한다: axioth mcp token --rotate로 바꾸면 떠 있는 서버에서도 옛 토큰이 바로 죽는다.
+  const mcp = { token: tokenWatcher({ onTightened: (file) => log(`주의: 토큰 파일 ${file}의 권한이 넓혀져 있어 되돌렸습니다(0600).`) }), handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
   handle = createApp({ port: bound, version: await version(), gate, graph, dir, project: basename(root), db: db ?? undefined, mcp, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).
@@ -100,7 +104,7 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   timer.unref();
   graph.refresh();
   return {
-    mcp: { tokenFile: token.file, allowRows: mcpNow.allowRows, maxRows: mcpNow.maxRows },
+    mcp: { tokenFile: token.file, allowRows: mcpNow.allowRows, maxRows: mcpNow.maxRows, mask: mcpNow.mask, ignoredProjectSwitch: mcpNow.ignoredProjectSwitch },
     port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, pending: () => gate.counts().pending,
     async close() { clearInterval(timer); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
   };
@@ -150,7 +154,14 @@ export default async function serve(argv) {
   console.log(`허용 출처  ${server.origins.join(', ')}`);
   console.log(`DB         ${server.db ? `연결 "${server.db}" (프로젝트 설정)` : '열지 않음 (프로젝트 설정에 db가 없습니다)'}`);
   console.log(`MCP        http://127.0.0.1:${server.port}/mcp (에이전트용. 토큰 파일 ${server.mcp.tokenFile}, 보려면 axioth mcp token)`);
-  if (server.mcp.allowRows) console.log(`주의: ${ROWS_WARNING} 한 번에 ${server.mcp.maxRows}행까지.`);
+  console.log(`           ${STRUCTURE_NOTE}`);
+  if (server.mcp.ignoredProjectSwitch) console.log(`주의: ${PROJECT_SWITCH_NOTE}`);
+  if (server.mcp.allowRows) {
+    console.log(`주의: ${ROWS_WARNING} 한 번에 ${server.mcp.maxRows}행까지.`);
+    const masks = await unknownMasks({ db: server.db ?? undefined, mask: server.mcp.mask });
+    if (masks.unknown.length) console.log(`주의: 가리라고 한 열 가운데 DB에 없는 이름이 있습니다. 이 이름으로는 아무것도 가려지지 않습니다: ${masks.unknown.join(', ')}`);
+    else if (!masks.checked && server.mcp.mask.length) console.log('주의: 가릴 열의 이름이 DB에 있는지 확인하지 못했습니다(DB에 붙지 못했거나 연결이 정해지지 않았습니다).');
+  }
   console.log('끝내려면 Ctrl+C. 페이지가 연결을 청하면 여기에 코드가 뜹니다.');
   await new Promise((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
   await server.close();
