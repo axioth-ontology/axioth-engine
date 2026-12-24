@@ -106,7 +106,7 @@ export async function runCommand({ file, args, input = '', signal, env = {}, max
       child.once('spawn', () => { spawned = true; onSpawn?.(child, dir); if (failure) terminate(); else child.stdin.end(input); });
       child.once('error', (e) => {
         if (spawned) return;
-        done(() => reject(failure ?? (e.code === 'ENOENT' || e.code === 'EACCES' ? new LlmError('not_installed') : new LlmError('upstream_error', { detail: 'spawn' }))));
+        done(() => reject(failure ?? (e.code === 'ENOENT' || e.code === 'EACCES' ? new LlmError('not_installed', { reason: 'not_found' }) : new LlmError('upstream_error', { detail: 'spawn' }))));
       });
       // 머리가 끝났다: 정상이든 아니든 그것이 띄운 것을 남기지 않는다. 그래도 출력을 쥔 것이 있으면(찾지 못한 자손) 정한 시간 뒤에 우리 쪽을 닫는다.
       child.once('exit', () => {

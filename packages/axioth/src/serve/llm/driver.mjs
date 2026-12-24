@@ -17,6 +17,7 @@
  * @property {boolean} signedIn   자격이 있는가(로그인했다, 키를 넣었다). 자격이 필요 없으면 true
  * @property {string[]} models    고를 수 있는 모델. 페이지가 보낸 모델 이름은 이 목록에 있어야 한다
  * @property {string | null} [defaultModel]  모델을 적지 않았을 때 쓸 것. null이면 드라이버(그 도구)의 기본값에 맡긴다
+ * @property {typeof REASONS[number]} [reason]  준비되지 않은 이유의 이름. 맞는 것이 없으면(모델이 없다, 감지가 답하지 않는다) 적지 않는다. 로그인하지 않은 것은 runner가 채운다
  * @property {string} [detail]    사람에게 보일 한 줄(무엇을 하면 준비되는지). 비밀값을 넣지 않는다
  *
  * @typedef {object} DriverRun
@@ -36,14 +37,28 @@
  * @typedef {object} Driver
  * @property {string} id      이름. 영문 소문자, 숫자, 줄표
  * @property {string} label   사람에게 보일 이름
- * @property {'cli' | 'local' | 'api-key' | 'test'} kind
+ * @property {'cli' | 'local' | 'api-key' | 'test'} kind  cli: 내가 로그인한 구독으로 돈다(이 컴퓨터의 도구, ChatGPT 로그인)
  * @property {boolean} [experimental]  약관 확인 전인 길(화면이 따로 동의를 받는다)
  * @property {string} [notice]         연결 화면에 보일 한 줄: 누구의 자격으로 어디서 실행되는지, 이 길로만 지원하는 이유 같은 것
  * @property {boolean} [needsModel]    모델 목록이 비면 쓸 수 없는가
+ * @property {{ allowed: (origin: string) => boolean, detail: string }} [origins]  약관이 쓰는 곳을 정한 드라이버: 이 출처의 글을 실행해도 되는가, 안 되면 보일 한 줄. 목록과 실행 모두 runner가 이것으로 막는다
  * @property {string | null} [file]    실행할 파일의 절대 경로(시작할 때 정한다. 없으면 null). 터미널에만 보이고 페이지에는 가지 않는다
  * @property {(context?: { signal?: AbortSignal }) => Promise<DriverStatus>} detect  signal: 시간이 넘거나 서버를 닫으면 꺼진다. 띄운 프로세스를 끝내야 한다
  * @property {(run: DriverRun) => Promise<DriverResult>} run
  */
+
+/** 준비되지 않은 이유의 이름. 목록과, 409 not_installed·signed_out의 응답에 실린다. */
+export const REASONS = /** @type {const} */ ([
+  'not_found',            // 프로그램을 찾지 못했다
+  'unsupported_version',  // 깔려 있지만 안전한지 확인하지 않은 판이거나 꼴이다
+  'unsupported_os',       // 이 운영체제에서는 쓸 수 없다
+  'no_isolation',         // 프로그램을 가둘 수 없다(bubblewrap이 없거나 막혀 있다)
+  'not_running',          // 로컬 서버가 떠 있지 않다
+  'signed_out',           // 로그인하지 않았다, 키가 없다, 요금제를 쓰는 것을 허락하지 않았다
+  'origin_not_allowed',   // 이 페이지의 출처에서는 쓸 수 없는 드라이버다
+]);
+/** axioth llm 명령이 스스로 부를 때의 출처. */
+export const TERMINAL = 'axioth-llm-test';
 
 /** 실패의 이름. 페이지는 HTTP 상태가 아니라 이 이름으로 갈라 본다. */
 export const LLM_ERRORS = {
@@ -62,7 +77,7 @@ export const LLM_ERRORS = {
 export class LlmError extends Error {
   /**
    * @param {keyof typeof LLM_ERRORS} code
-   * @param {{ detail?: string, upstreamStatus?: number, retryAfter?: number, resetsAt?: string, path?: string }} [extra]
+   * @param {{ detail?: string, reason?: typeof REASONS[number], upstreamStatus?: number, retryAfter?: number, resetsAt?: string, path?: string }} [extra]
    *   detail: 정해 둔 짧은 낱말(truncated, refusal, not_json, schema, too_large …). 제공자가 보낸 글을 그대로 싣지 않는다(키나 프롬프트가 되비칠 수 있다).
    */
   constructor(code, extra = {}) {

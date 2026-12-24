@@ -1,6 +1,7 @@
 // 이 컴퓨터에만 두는 설정: 로그인 토큰(credentials.json)과 DB 연결(connections.json). Workspace 명령과 db 명령이 함께 쓴다.
 // 위치는 $AXIOTH_CONFIG_DIR, 없으면 $XDG_CONFIG_HOME/axioth, 없으면 ~/.config/axioth다.
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,5 +26,17 @@ export async function writeSecret(name, data) {
   const file = join(dir, name);
   await writeFile(file, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   await chmod(file, 0o600);
+  return file;
+}
+
+/** writeSecret과 같되, 옆에 다 쓴 뒤 이름을 바꿔 넣는다: 쓰다가 끊겨도 옛 파일이 온전하고, 읽는 쪽은 반쯤 쓴 파일을 보지 않는다. */
+export async function replaceSecret(name, data) {
+  const dir = configDir();
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, name), tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    await rename(tmp, file);
+  } catch (e) { await rm(tmp, { force: true }); throw e; }
   return file;
 }

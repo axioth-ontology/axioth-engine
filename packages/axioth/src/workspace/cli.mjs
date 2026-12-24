@@ -4,6 +4,7 @@
 // ($AXIOTH_CONFIG_DIR, else $XDG_CONFIG_HOME/axioth, else ~/.config/axioth) and sent to the Workspace alone.
 import { SKIP, isModelFile } from '@axioth/core/file-kinds';
 import { join } from 'node:path';
+import { openBrowser } from '../browser.mjs';
 import { configDir, readJson, writeSecret } from '../config.mjs';
 import { INSTALL, version } from '../build-info.mjs';
 import { ask, tty } from '../prompt.mjs';
@@ -171,33 +172,6 @@ export async function guessModelDir(root) {
   if (atTop >= total / 2) return { dir: '.', files: total };
   const [best, n] = [...counts].filter(([k]) => k !== '.').sort((a, b) => b[1] - a[1])[0];
   return { dir: n >= total * 0.6 ? best : '.', files: total };
-}
-
-/** Open a page in the user's browser; false when no opener worked (the address is printed anyway). */
-async function openBrowser(url) {
-  const { spawn } = await import('node:child_process');
-  const { release } = await import('node:os');
-  const wsl = process.platform === 'linux' && /microsoft/i.test(release());
-  const tries =
-    process.platform === 'darwin'
-      ? [['open', [url]]]
-      : process.platform === 'win32'
-        ? [['rundll32', ['url.dll,FileProtocolHandler', url]]]
-        : wsl
-          ? [['wslview', [url]], ['rundll32.exe', ['url.dll,FileProtocolHandler', url]]]
-          : [['xdg-open', [url]]];
-  for (const [cmd, args] of tries) {
-    const ok = await new Promise((resolve) => {
-      const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
-      child.on('error', () => resolve(false));
-      child.on('spawn', () => {
-        child.unref();
-        resolve(true);
-      });
-    });
-    if (ok) return true;
-  }
-  return false;
 }
 
 /**

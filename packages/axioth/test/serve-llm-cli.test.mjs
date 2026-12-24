@@ -141,7 +141,7 @@ async function server(t, llm) {
 }
 
 test('the registry lists the local tools first, each with a line about whose login runs where', () => {
-  assert.deepEqual(REGISTRY.map((e) => e.id), ['codex', 'claude-code', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
+  assert.deepEqual(REGISTRY.map((e) => e.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama', 'echo']);
   for (const notice of [CLAUDE_NOTICE, CODEX_NOTICE]) assert.match(notice, /내 컴퓨터에 깔린 .+를 내가 직접 로그인한 계정으로 실행합니다\. Axioth는 로그인 정보를 읽거나 보내지 않고/);
 });
 
@@ -244,7 +244,7 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   const texts = [];
   for (const [mode, expected] of [['badmodel', { codex: [502, 'upstream_error', { detail: 'cli' }], 'claude-code': [502, 'upstream_error', { upstreamStatus: 404 }] }],
     ['limit', { codex: [429, 'upstream_limit', {}], 'claude-code': [429, 'upstream_limit', { upstreamStatus: 429, resetsAt: '2026-12-24T05:00:00.000Z' }] }],
-    ['logout', { codex: [409, 'signed_out', { detail: 'run_codex_once' }], 'claude-code': [409, 'signed_out', { upstreamStatus: 401 }] }],
+    ['logout', { codex: [409, 'signed_out', { reason: 'signed_out', detail: 'run_codex_once' }], 'claude-code': [409, 'signed_out', { reason: 'signed_out', upstreamStatus: 401 }] }],
     ['garbage', { codex: [502, 'bad_output', { detail: 'empty' }], 'claude-code': [502, 'upstream_error', { detail: 'cli' }] }]]) {
     fake.set(mode);
     for (const driver of TOOLS) {
@@ -290,10 +290,10 @@ test('a tool that is missing or signed out is listed as such and does not run', 
   const none = await server(t, { commands: { codex: '/nonexistent/axioth-test/codex', 'claude-code': '/nonexistent/axioth-test/claude' } });
   const n = await none.list();
   assert.deepEqual(n.drivers.slice(0, 2).map((d) => [d.id, d.installed, d.signedIn, d.ready, d.detail]), [
-    ['codex', false, false, false, NO_BOX ? n.drivers[0].detail : '깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.'],
+    ['codex', false, false, false, 'Codex를 찾지 못했습니다. 설치하고 터미널에서 codex login을 실행한 뒤 다시 띄우세요.'],
     ['claude-code', false, false, false, 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.']]);
   assert.equal(n.default, null);
-  for (const driver of TOOLS) { const r = await none.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'not_installed'], driver); }
+  for (const driver of TOOLS) { const r = await none.run({ driver }); assert.deepEqual([r.status, r.json.error, r.json.reason], [409, 'not_installed', 'not_found'], driver); }
   // 로그아웃.
   const fake = fakes(t);
   fake.set('signed-out');
