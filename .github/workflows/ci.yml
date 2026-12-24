@@ -135,7 +135,7 @@ jobs:
           esac
           printf 'ci-only-not-a-secret' > "$RUNNER_TEMP/pw"
           "$bin/initdb" -D "$RUNNER_TEMP/pg" -U postgres -A scram-sha-256 --pwfile="$RUNNER_TEMP/pw" -E UTF8 --locale=C > /dev/null
-          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 54329 -c unix_socket_directories=''" -l "$RUNNER_TEMP/pg.log" -w start > /dev/null 2>&1 || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -o "-p 54329 -c unix_socket_directories=" -l "$RUNNER_TEMP/pg.log" -w start > /dev/null 2>&1 || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
       - name: 배포물로 끝까지 돌리기
         env:
           AXIOTH_TEST_PG_URL: postgres://postgres:ci-only-not-a-secret@127.0.0.1:54329/postgres

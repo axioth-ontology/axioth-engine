@@ -42,7 +42,7 @@ function install() {
   assert.equal(readFileSync(tarball + '.sha256', 'utf8'), `${sha}  axioth-cli.tar.gz\n`);
   assert.equal(bytes.length, about.bytes);
   const home = path.join(work, 'home');
-  const data = WIN ? path.join(home, 'AppData', 'Local', 'axioth') : path.join(home, '.local', 'share', 'axioth');
+  const data = WIN ? path.join(home, 'AppData', 'Local', 'axioth') : path.join(home, '.local', 'lib', 'axioth');
   const bin = WIN ? data : path.join(home, '.local', 'bin');
   const place = path.join(data, 'versions', about.version);
   mkdirSync(place, { recursive: true }); mkdirSync(bin, { recursive: true });
@@ -52,7 +52,7 @@ function install() {
   const entry = path.join(place, 'bin', 'axioth.mjs');
   const launcher = path.join(bin, WIN ? 'axioth.cmd' : 'axioth');
   if (WIN) writeFileSync(launcher, `@node "%~dp0versions\\${about.version}\\bin\\axioth.mjs" %*\r\n`);
-  else { writeFileSync(launcher, `#!/bin/sh\nexec node '${entry.replaceAll("'", "'\\''")}' "$@"\n`); chmodSync(launcher, 0o755); }
+  else { writeFileSync(launcher, `#!/bin/sh\n# axioth launcher ${about.version}\nexec node '${entry.replaceAll("'", "'\\''")}' "$@"\n`); chmodSync(launcher, 0o755); }
   return { launcher, entry, about, home };
 }
 
