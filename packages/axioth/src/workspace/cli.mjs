@@ -6,6 +6,7 @@ import { SKIP, isModelFile } from '@axioth/core/file-kinds';
 import { join } from 'node:path';
 import { configDir, readJson, writeSecret } from '../config.mjs';
 import { ask, tty } from '../prompt.mjs';
+import { safe, screen as console } from '../screen.mjs';
 import { DEFAULT_URL, Workspace, gitCommit, parseDsn } from './sdk.mjs';
 
 const TOKEN = /^ax[wp]_[0-9a-f]{64}$/;
@@ -77,25 +78,45 @@ async function chooseLink(flags) {
   const options = choices.filter(({link}) => !flags.url || norm(flags.url) === norm(link.url));
   if (options.length === 1) return options[0];
   if (!options.length) throw new Error('No link for this Workspace. Run axioth connect with the project URL.');
-  const list = options.map(({link},i) => `  ${i+1}) ${link.name}  ${link.url}/projects/${link.project}`).join('\n');
+  const list = options.map(({link},i) => `  ${i+1}) ${safe(link.name)}  ${safe(link.url)}/projects/${safe(link.project)}`).join('\n');
   if (!tty()) throw new Error('Multiple links. Specify --env dev or --env prod, or --url for a single match.\n' + list);
   const n = Number(await ask('Choose a project:\n' + list + '\nNumber: '));
   if (!options[n-1]) throw new Error('No such number.');
   return options[n-1];
 }
 
+/**
+ * An address read from a file in the folder. Anyone who can edit the project can write it, so it may not
+ * carry sign-in parts, control characters or anything else that shows one address and calls another.
+ */
+function linkedUrl(link) {
+  if (!link?.url) return null;
+  let u;
+  try { u = new URL(link.url); } catch {}
+  if (typeof link.url !== 'string' || !u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash || !/^[\x21-\x7e]+$/.test(link.url) || link.url.includes('\\'))
+    throw new Error(`The Workspace address in ${link.file} is not a plain https address. Check the file before continuing.`);
+  return norm(link.url);
+}
+
+/**
+ * Which Workspace, which token, which project. A token given by hand or by the environment goes only to the
+ * default address or to one a person named (--url, AXIOTH_URL, AXIOTH_DSN); `trusted` says so. An address
+ * that comes from .axioth/project.json gets only the sign-in saved for that very address (`withheld`: the
+ * address AXIOTH_TOKEN was not sent to).
+ */
 export async function resolveContext(flags = {}, env = process.env) {
   const { scoped, link: savedLink } = await folderLinks(process.cwd(), flags.env);
   if (scoped && !flags.env && !flags.connect) {
     const {profile, link} = await chooseLink(flags);
     if (profile) return { ...await resolveContext({ ...flags, env: profile }, env), profile };
-    return {url:link.url, link, token:(await loadCredentials())[link.url]?.token || '', source:'saved login'};
+    const url = linkedUrl(link);
+    return {url, link, token:(await loadCredentials())[url]?.token || '', source:'saved login', trusted: flags.url !== undefined || url === DEFAULT_URL};
   }
   if (!flags.env && (flags.connect || savedLink?.connected)) {
-    const url = flags.url || savedLink.url;
-    if (savedLink && norm(savedLink.url) !== url)
+    const url = flags.url || linkedUrl(savedLink);
+    if (savedLink && linkedUrl(savedLink) !== url)
       throw new Error('A different custom Workspace is linked here. Use a separate folder.');
-    return {url, link:savedLink, token:(await loadCredentials())[url]?.token || '', source:'saved login'};
+    return {url, link:savedLink, token:(await loadCredentials())[url]?.token || '', source:'saved login', trusted: flags.url !== undefined || url === DEFAULT_URL};
   }
   if (flags.env) {
     const url = targets[flags.env];
@@ -104,19 +125,21 @@ export async function resolveContext(flags = {}, env = process.env) {
     // Generic CI variables may belong to a completely different Workspace.
     const key = 'AXIOTH_' + flags.env.toUpperCase() + '_TOKEN';
     const token = env[key] || (await loadCredentials())[url]?.token || '';
-    return { url, token, source: env[key] ? key : 'saved login', link: savedLink };
+    return { url, token, source: env[key] ? key : 'saved login', link: savedLink, trusted: true };
   }
   const dsn = parseDsn(env.AXIOTH_DSN);
   // AXIOTH_DSN (Settings → Connect) names the Workspace, the key and the project at once: CI needs nothing else.
   const link = savedLink ?? (dsn ? { url: dsn.url, project: dsn.project, name: dsn.project, dir: null, root: process.cwd() } : null);
-  const url = norm(flags.url || env.AXIOTH_URL || dsn?.url || link?.url || DEFAULT_URL);
-  let token = env.AXIOTH_TOKEN || dsn?.token || '';
-  let source = env.AXIOTH_TOKEN ? 'AXIOTH_TOKEN' : dsn ? 'AXIOTH_DSN' : '';
+  const named = flags.url || env.AXIOTH_URL || dsn?.url;
+  const url = norm(named || linkedUrl(link) || DEFAULT_URL);
+  const trusted = Boolean(named) || url === DEFAULT_URL;
+  let token = (trusted && env.AXIOTH_TOKEN) || dsn?.token || '';
+  let source = trusted && env.AXIOTH_TOKEN ? 'AXIOTH_TOKEN' : dsn ? 'AXIOTH_DSN' : '';
   if (!token) {
     const saved = (await loadCredentials())[url];
     if (saved?.token) [token, source] = [saved.token, 'saved login'];
   }
-  return { url, token, source, link };
+  return { url, token, source, link, trusted, ...(env.AXIOTH_TOKEN && !trusted ? { withheld: url } : {}) };
 }
 
 /** The folder that holds the model files: '.' when they sit at the top, else the one folder holding most of them. */
@@ -184,6 +207,8 @@ async function login(ctx, flags, out = console.log) {
   let token = flags.token?.trim();
   if (!token && !flags.connect && !process.stdin.isTTY) token = await ask('');
   if (token) {
+    // The browser sign-in makes a new token for that address; a token brought from elsewhere must not follow the project file.
+    if (ctx.trusted === false) throw new Error(`${ctx.url} comes from .axioth/project.json. To send this token there, name the address yourself: axioth login --url ${ctx.url}`);
     if (!TOKEN.test(token)) throw new Error('That is not a Workspace API token or project key (axw_ or axp_ followed by 64 hex characters).');
     await new Workspace({ token, url: ctx.url }).projects();
   } else {
@@ -229,15 +254,15 @@ async function link(ctx, flags, want, out = console.log) {
     if (!project)
       throw new Error(
         (named.length > 1 ? `${named.length} projects are named "${want}"; use the id.` : `No project "${want}".`) +
-          '\n' + projects.map((p) => `  ${p.id}  ${p.name}`).join('\n'),
+          '\n' + projects.map((p) => `  ${safe(p.id)}  ${safe(p.name)}`).join('\n'),
       );
   } else if (projects.length === 1) project = projects[0];
   else {
     if (flags.connect && !tty()) throw new Error('Choose a project and run its command:\n' +
-      projects.map(p => `  ${p.name}  axioth connect ${ctx.url}/projects/${p.id}`).join('\n'));
-    if (!tty()) throw new Error('Name the project: `axioth link <id or name>`.\n' + projects.map((p) => `  ${p.id}  ${p.name}`).join('\n'));
+      projects.map(p => `  ${safe(p.name)}  axioth connect ${ctx.url}/projects/${safe(p.id)}`).join('\n'));
+    if (!tty()) throw new Error('Name the project: `axioth link <id or name>`.\n' + projects.map((p) => `  ${safe(p.id)}  ${safe(p.name)}`).join('\n'));
     out('Which project should this folder go to?');
-    projects.forEach((p, i) => out(`  ${String(i + 1).padStart(2)}) ${p.name}`));
+    projects.forEach((p, i) => out(`  ${String(i + 1).padStart(2)}) ${safe(p.name)}`));
     const n = Number(await ask(`Number (1-${projects.length}): `));
     project = projects[n - 1];
     if (!project) throw new Error('No such number.');
@@ -256,7 +281,7 @@ async function link(ctx, flags, want, out = console.log) {
   if (flags.connect && !flags.env) saved.connected = true;
   ctx.link = { ...saved, root, file: join(root, '.axioth', linkName(flags.env)) };
   if (!flags.connect) await saveLink(ctx.link);
-  out(`${flags.connect ? 'Preview for' : 'Linked to'} "${project.name}". Folder: ${dir}${found ? ` (${found.files} model files found; change with --dir)` : ''}.`);
+  out(`${flags.connect ? 'Preview for' : 'Linked to'} "${safe(project.name)}". Folder: ${safe(dir)}${found ? ` (${found.files} model files found; change with --dir)` : ''}.`);
   return ctx.link;
 }
 
@@ -294,6 +319,8 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
   axioth query <file.rq>       read-only SPARQL on the current load
   axioth infer                 re-run inference on a load's facts with the model as it is now
   axioth explain <s> <p> <o>   is this fact asserted or inferred, and from what
+  axioth publish --class <C>   send chosen classes of the current load to the linked project as a data snapshot
+                               (shows what leaves and asks first; --dry-run writes the files only)
   axioth serve                 open a read-only API on 127.0.0.1 for the Workspace pages in your browser
   axioth llm                   set up your own AI for axioth serve --llm (keys stay on this computer; off by default)
 
@@ -317,7 +344,8 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
                  uses saved login or AXIOTH_DEV_TOKEN / AXIOTH_PROD_TOKEN
   legacy mode:   --url <workspace>. In CI set AXIOTH_DSN, the connection string from
                  Settings → Connect: it names the Workspace, a project key and the project.
-                 AXIOTH_TOKEN overrides the saved sign-in.
+                 AXIOTH_TOKEN overrides the saved sign-in; it goes only to the default address or one
+                 named by --url or AXIOTH_URL, never to one that only .axioth/project.json names.
 
   axioth --version             print the version
 
@@ -370,6 +398,8 @@ export async function main(argv) {
   if (ctx.profile) flags.env = ctx.profile;
   const suffix = flags.env ? ' --env ' + flags.env : '';
   if (flags.env && !destination) console.error(`[${flags.env}] ${ctx.url}`);
+  if (ctx.withheld)
+    console.error(`AXIOTH_TOKEN was not used: ${ctx.withheld} comes from .axioth/project.json, not from you. If that address is right, pass --url ${ctx.withheld} or set AXIOTH_URL.`);
   // Commands that need a sign-in or a link start the missing step themselves in a terminal.
   const signedIn = async () => {
     if (!ctx.token) {
@@ -402,7 +432,7 @@ export async function main(argv) {
     await login(ctx, flags);
     if (flags.env && process.env['AXIOTH_' + flags.env.toUpperCase() + '_TOKEN'])
       console.log('The environment-specific token takes precedence over this sign-in.');
-    if (!flags.env && process.env.AXIOTH_TOKEN) console.log('Note: AXIOTH_TOKEN is set and takes precedence over this sign-in.');
+    if (!flags.env && process.env.AXIOTH_TOKEN && !ctx.withheld) console.log('Note: AXIOTH_TOKEN is set and takes precedence over this sign-in.');
     return 0;
   }
   if (command === 'logout') {
@@ -424,7 +454,7 @@ export async function main(argv) {
     await signedIn();
     await link(ctx, { ...flags, here: true }, args[0]);
     if (flags.env) console.log('Saved ' + ctx.link.file);
-    else console.log('.axioth/project.json holds no secret. Commit it if CI should push here (with AXIOTH_TOKEN).');
+    else console.log('.axioth/project.json holds no secret. Commit it if CI should push here (with AXIOTH_TOKEN' + (ctx.url === DEFAULT_URL ? '' : ' and AXIOTH_URL=' + ctx.url) + ').');
     return 0;
   }
   if (command === 'unlink') {
@@ -449,8 +479,8 @@ export async function main(argv) {
     }
     if (!ctx.link) console.log('Project    not linked (run axioth link' + suffix + ')');
     else {
-      console.log(`Project    ${ctx.link.name}  ${ctx.url}/projects/${ctx.link.project}`);
-      console.log(`Folder     ${ctx.link.dir ?? '(found at push)'}${ctx.link.as ? ' as ' + ctx.link.as : ''}`);
+      console.log(`Project    ${safe(ctx.link.name)}  ${ctx.url}/projects/${safe(ctx.link.project)}`);
+      console.log(`Folder     ${safe(ctx.link.dir ?? '(found at push)')}${ctx.link.as ? ' as ' + safe(ctx.link.as) : ''}`);
       if (ok) {
         const { resolve } = await import('node:path');
         const r = await new Workspace({ token: ctx.token, url: ctx.url }).push(ctx.link.project, resolve(ctx.link.root, ctx.link.dir ?? (await guessModelDir(ctx.link.root)).dir), { as: ctx.link.as, dryRun: true });
@@ -466,7 +496,7 @@ export async function main(argv) {
     return 0;
   }
   if (command === 'projects') {
-    for (const p of await (await signedIn()).projects()) console.log(`${p.id}  ${p.name}`);
+    for (const p of await (await signedIn()).projects()) console.log(`${safe(p.id)}  ${safe(p.name)}`);
     return 0;
   }
   if (command === 'push' || destination) {
@@ -480,7 +510,7 @@ export async function main(argv) {
       dir = (destination ? undefined : args[0]) ?? resolve(l.root, l.dir ?? (await guessModelDir(l.root)).dir);
       as ??= l.as;
     }
-    if (flags.env && !destination) console.error(`Project ${id} · ${resolve(dir)}`);
+    if (flags.env && !destination) console.error(`Project ${safe(id)} · ${safe(resolve(dir))}`);
     const ws = await signedIn();
     const commit = flags.dryRun ? null : await gitCommit(dir);
     // The push is reported as a sync; it keeps a version for the commit unless --no-version.
@@ -494,7 +524,7 @@ export async function main(argv) {
     });
     if (destination) await saveLink(ctx.link);
     const shown = flags.dryRun ? lines : lines.slice(0, 8);
-    for (const l of shown) console.log(l);
+    for (const l of shown) console.log(safe(l));
     if (lines.length > shown.length) console.log(`  … and ${lines.length - shown.length} more`);
     if (r.version)
       console.log(`Version v${r.version}: ${commit.sha.slice(0, 7)}${commit.branch ? ' on ' + commit.branch : ''}${commit.dirty ? ' (with uncommitted changes)' : ''}`);
@@ -505,7 +535,7 @@ export async function main(argv) {
   if (command === 'review') {
     const id = args[0] ?? (await linked()).project;
     const r = await (await signedIn()).review(id);
-    console.log(JSON.stringify(r, null, 2));
+    globalThis.console.log(JSON.stringify(r, null, 2)); // for programs: the bytes stay as they are
     if (r.empty) console.error('Nothing to review: this project has no files and no model yet. Run `axioth push` first.');
     return r.ok && !r.empty ? 0 : 1;
   }

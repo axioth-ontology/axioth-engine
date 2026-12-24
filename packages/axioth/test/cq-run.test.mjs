@@ -227,7 +227,7 @@ test('what the run stood on is said: sample loads, a model edited after the load
   // 폴더에 쓴 보고서는 axioth push가 올리는 파일에 든다(서버는 가짜다: 올릴 목록만 본다). 경로는 basis에 적은 것과 같은 말이 붙는다.
   const mock = join(box.dir, 'mock.mjs');
   writeFileSync(mock, 'globalThis.fetch = async () => Response.json({ files: [] });');
-  const pushed = spawnSync(process.execPath, ['--import', mock, bin, 'push', '--dry-run'], { cwd: box.project, encoding: 'utf8', input: '', env: { ...box.env, AXIOTH_TOKEN: 'axw_' + 'a'.repeat(64) } });
+  const pushed = spawnSync(process.execPath, ['--import', mock, bin, 'push', '--dry-run'], { cwd: box.project, encoding: 'utf8', input: '', env: { ...box.env, AXIOTH_URL: 'https://workspace.example', AXIOTH_TOKEN: 'axw_' + 'a'.repeat(64) } });
   assert.equal(pushed.status, 0, pushed.stderr + pushed.stdout);
   assert.match(pushed.stdout, /^\+ lib\/reports\/cq-verification\.local\.json$/m);
   assert.match(pushed.stdout, /^\+ lib\/queries\/manifest\.json$/m);
