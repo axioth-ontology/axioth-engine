@@ -122,6 +122,10 @@ test('the installed codex is one of the verified versions and is ready with a lo
   const { codexHome } = user(t);
   const driver = codexDriver({ file: CODEX });
   assert.deepEqual(await driver.detect(), { installed: true, signedIn: true, models: [], defaultModel: null });
+  // codex의 샌드박스가 만들 안쪽 격리가 막힌 컴퓨터: 준비됐다고 하지 않는다(실행마다 실패할 것이다). 안쪽 bwrap의 자리에 실패하는 실행 파일을 둔다.
+  const blocked = await codexDriver({ file: CODEX, runtime: (f) => { const rt = codexRuntime(f); return { ...rt, read: [rt.read[0], [rt.read[0][0], rt.inner]] }; } }).detect();
+  assert.equal(blocked.installed, false);
+  assert.match(blocked.detail, /가둔 채로 실행하지 못해/);
   rmSync(join(codexHome, 'auth.json'));
   const out = await driver.detect();
   assert.deepEqual([out.installed, out.signedIn], [true, false]);

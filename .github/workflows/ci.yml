@@ -49,11 +49,12 @@ jobs:
           path: .cache/axioth-w3c
           key: w3c-rdb2rdf-ts-128270b48304
       # axioth serve --llm의 Codex 드라이버가 codex를 가두는지 진짜 codex로 본다(가짜 모델 서버, 가짜 로그인. 실제 모델은 부르지 않는다).
-      # 판은 드라이버의 VERIFIED(packages/axioth/src/serve/llm/drivers/codex.mjs)에 있는 것이어야 한다. Ubuntu 24.04는 이름 공간을 기본으로 막아 풀어 준다.
+      # 판은 드라이버의 VERIFIED(packages/axioth/src/serve/llm/drivers/codex.mjs)에 있는 것이어야 한다. Ubuntu는 이름 공간을 기본으로 막고, bwrap에 붙는 AppArmor 규칙은 격리 안의 격리를 막는다. 이 러너에서만 둘을 푼다.
       - name: Codex 격리 시험 준비 (bubblewrap, codex)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
           npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.178.0
           echo "AXIOTH_TEST_CODEX=$RUNNER_TEMP/codex/node_modules/@openai/codex/bin/codex.js" >> "$GITHUB_ENV"
           echo "AXIOTH_TEST_CODEX_REQUIRED=1" >> "$GITHUB_ENV"

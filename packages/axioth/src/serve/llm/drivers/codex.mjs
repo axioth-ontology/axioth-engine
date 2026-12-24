@@ -50,14 +50,14 @@ const isElf = (file) => {
 /**
  * 깔린 codex에서 진짜 실행 파일과, 그 곁에 함께 온 bubblewrap을 찾는다(codex가 제 샌드박스를 만드는 데 쓴다).
  * npm으로 깐 것은 PATH의 것이 node 스크립트이고, 진짜 실행 파일은 플랫폼 꾸러미 안에 있다(그 스크립트가 찾는 방식 그대로다).
- * @returns {{ exe: string, read: [string, string][], write?: [string, string][], versions: string[] } | null} 아는 꼴이 아니면 null
+ * @returns {{ exe: string, inner?: string, read: [string, string][], write?: [string, string][], versions: string[] } | null} 아는 꼴이 아니면 null
  */
 export function codexRuntime(file) {
   try {
     let exe = realpathSync(file);
     if (basename(exe) === 'codex.js') exe = join(dirname(createRequire(exe).resolve(`@openai/codex-linux-${process.arch}/package.json`)), 'vendor', TARGETS[process.arch], 'bin', 'codex');
     const inner = join(dirname(exe), '..', 'codex-resources', 'bwrap');
-    return isElf(exe) && existsSync(inner) ? { exe: BIN, read: [[exe, BIN], [inner, INNER_BWRAP]], versions: VERIFIED } : null;
+    return isElf(exe) && existsSync(inner) ? { exe: BIN, inner: INNER_BWRAP, read: [[exe, BIN], [inner, INNER_BWRAP]], versions: VERIFIED } : null;
   } catch { return null; }
 }
 export const CODEX_NOTICE = '내 컴퓨터에 깔린 Codex를 내가 직접 로그인한 계정으로 실행합니다. Axioth는 로그인 정보를 읽거나 보내지 않고, 사용량은 내 ChatGPT 요금제(또는 내 OpenAI 계정)에서 나갑니다.';
@@ -101,6 +101,9 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
       env: { HOME, CODEX_HOME, PATH: '/nonexistent', LANG: 'C.UTF-8', SSL_CERT_FILE: CERTS, CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'http://127.0.0.1:9/' }, command: [rt.exe, ...argv],
     });
   };
+  // codex의 샌드박스(권한 프로필)는 격리 안에서 격리를 한 번 더 만든다. 바깥 것은 되고 안쪽 것은 막는 컴퓨터가 있어(Ubuntu의 AppArmor 규칙), 판을 물을 때 안쪽까지 만들어 본다.
+  const nested = (rt) => rt.inner ? { ...rt, exe: rt.inner } : rt;
+  const NESTED_ARGS = ['--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--'];
   return {
     id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, file,
     // 감지 규칙: 격리 안에서 codex --version이 확인한 판을 내면 쓸 수 있고, codex login status가 0으로 끝나며 "Logged in"(ChatGPT)이나 "API key configured"(사용자가 codex에 넣은 API 키)를 내면 로그인한 것이다.
@@ -111,10 +114,10 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
       if (!bwrap) return unusable('Codex를 가둘 bubblewrap이 없어 쓸 수 없습니다. 배포판의 bubblewrap 꾸러미를 설치하세요(/usr/bin/bwrap).');
       const rt = runtime(file);
       if (!rt) return unusable('깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.');
-      const ask = (argv) => probe(bwrap, (dir) => boxed(rt, dir, argv), { signal });
-      const [version, login] = await Promise.all([ask(['--version']), ask(['login', 'status'])]);
+      const ask = (it, argv) => probe(bwrap, (dir) => boxed(it, dir, argv), { signal });
+      const [version, login] = await Promise.all([ask(nested(rt), [...(rt.inner ? [...NESTED_ARGS, rt.exe] : []), '--version']), ask(rt, ['login', 'status'])]);
       const v = version?.code === 0 ? /^codex-cli (\S+)\s*$/m.exec(version.stdout)?.[1] : undefined;
-      if (!v) return unusable('Codex를 가둔 채로 실행하지 못해 쓸 수 없습니다. 이 컴퓨터가 bubblewrap의 격리(사용자 이름 공간)를 막고 있을 수 있습니다.');
+      if (!v) return unusable('Codex를 가둔 채로 실행하지 못해 쓸 수 없습니다. 이 컴퓨터가 bubblewrap의 격리(사용자 이름 공간)를 막고 있을 수 있습니다(Ubuntu의 AppArmor 등).');
       if (!rt.versions.includes(v)) return unusable(`Codex ${v.slice(0, 40)}은 내 파일이 읽히지 않는지 확인하지 않은 판이라 쓰지 않습니다. 확인한 판: ${rt.versions.join(', ')}. OpenAI API 키는 쓸 수 있습니다.`);
       const signedIn = login?.code === 0 && /^\s*(Logged in|API key configured)/m.test(login.stdout + login.stderr);
       return { installed: true, signedIn, models: [], defaultModel: null, ...(signedIn ? {} : { detail: 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).' }) };
