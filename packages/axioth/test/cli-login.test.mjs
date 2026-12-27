@@ -89,5 +89,5 @@ test('connection strings and connection addresses carry no surprises', () => {
   for (const bad of ['', 'not a url', `https://workspace.axioth.com/${id}`, `https://${key}:pw@workspace.axioth.com/${id}`, `https://${key}@workspace.axioth.com/nope`, `ftp://${key}@workspace.axioth.com/${id}`]) assert.equal(parseDsn(bad), null, bad);
   assert.deepEqual(connectionTarget('https://workspace.axioth.com/projects/abc'), { url: 'https://workspace.axioth.com', project: 'abc', env: 'prod' });
   assert.equal(connectionTarget('http://localhost:3178').url, dev);
-  for (const bad of ['http://remote.example', 'https://me@workspace.axioth.com', 'https://workspace.axioth.com/?token=x', 'https://workspace.axioth.com/settings']) assert.throws(() => connectionTarget(bad), /Workspace address/, bad);
+  for (const bad of ['http://remote.example', 'https://me@workspace.axioth.com', 'https://workspace.axioth.com/?token=x', 'https://workspace.axioth.com/settings']) assert.throws(() => connectionTarget(bad), /Workspace 주소나 프로젝트 주소/, bad);
 });

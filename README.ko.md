@@ -46,9 +46,11 @@ PostgreSQL에서 답까지 가는 길은 [따라 하기](docs/tutorial.md)에 �
 그래프는 기본으로 메모리에 있고 `axioth query`마다 다시 읽는다. 사실 100만 개쯤까지는 이것으로 충분하다. 그보다 크면 `axioth load`가 무엇을 실행하면 되는지 한 줄로 알려 준다.
 
 ```sh
-axioth store install       # 이 컴퓨터용 공식 Oxigraph 프로그램을 받아 SHA-256을 확인한다
-axioth store use native    # 이 프로젝트의 새 적재본을 디스크 저장소로 만든다
+axioth store install
+axioth store use native
 ```
+
+첫 줄은 이 컴퓨터용 공식 Oxigraph 프로그램을 받아 SHA-256을 확인한다. 둘째 줄은 이 프로젝트의 새 적재본을 디스크 저장소로 만들게 한다.
 
 어느 쪽이든 답은 같다. 이 명령을 실행하지 않으면 아무것도 받거나 바꾸지 않고, 디스크 저장소는 네트워크 포트를 열지 않는다. 1,000만 사실까지 잰 값은 [프로그램 안내](packages/axioth/README.md#디스크-저장소-큰-자료)에 있다. Linux에서 쓰는 실험용 [Dockerfile](docker/Dockerfile)도 있다.
 
@@ -87,11 +89,13 @@ axioth store use native    # 이 프로젝트의 새 적재본을 디스크 저�
 
 ```sh
 pnpm install
-pnpm test              # PostgreSQL 시험까지 돌리려면 AXIOTH_TEST_PG_URL을 준다
+pnpm test
 pnpm run typecheck && pnpm run lint && pnpm run licenses && pnpm run test:scripts
 pnpm run build:cli && pnpm run check:cli
 node packages/axioth/bin/axioth.mjs --help
 ```
+
+`pnpm test`에서 PostgreSQL 시험까지 돌리려면 `AXIOTH_TEST_PG_URL`을 준다.
 
 ## 라이선스
 
