@@ -46,9 +46,11 @@ To go from a PostgreSQL database to answers, follow the [tutorial](docs/tutorial
 By default the graph lives in memory and is read again for every `axioth query`. That is fine up to about a million facts. Beyond that, `axioth load` prints one line telling you what to run:
 
 ```sh
-axioth store install       # downloads the official Oxigraph program for your computer and checks its SHA-256
-axioth store use native    # new loads in this project use it
+axioth store install
+axioth store use native
 ```
+
+The first downloads the official Oxigraph program for your computer and checks its SHA-256. The second makes new loads in this project use it.
 
 Answers are the same with either store. Nothing is downloaded or switched unless you run these, and the on-disk store opens no network port. Measurements up to 10 million facts are in the [program's guide](packages/axioth/README.md#디스크-저장소-큰-자료). There is also an experimental [Dockerfile](docker/Dockerfile) for Linux.
 
@@ -87,11 +89,13 @@ Answers are the same with either store. Nothing is downloaded or switched unless
 
 ```sh
 pnpm install
-pnpm test              # set AXIOTH_TEST_PG_URL to include the PostgreSQL tests
+pnpm test
 pnpm run typecheck && pnpm run lint && pnpm run licenses && pnpm run test:scripts
 pnpm run build:cli && pnpm run check:cli
 node packages/axioth/bin/axioth.mjs --help
 ```
+
+Set `AXIOTH_TEST_PG_URL` to include the PostgreSQL tests in `pnpm test`.
 
 ## License
 

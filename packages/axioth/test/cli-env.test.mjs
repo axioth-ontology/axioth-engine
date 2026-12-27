@@ -70,10 +70,10 @@ test('dev and prod route independently without touching the legacy project or ma
   assert.equal(readFileSync(join(config,'project.json'),'utf8'),legacy);
   run('unlink --env prod');
   run('login --env dev', {input:'axw_' + 'a'.repeat(64)});
-  assert.match(run('connect ' + dev,{offline:true,fail:true}),/preview unavailable/);
+  assert.match(run('connect ' + dev,{offline:true,fail:true}),/preview unavailable/); // 모르는 오류는 그대로 보인다
   assert.match(run('status --env dev'),/not linked/);
   const preview = run('connect ' + dev + '/projects/local');
-  assert.match(preview, /No files uploaded/);
+  assert.match(preview, /아직 올리지 않았습니다.*`axioth push --env dev`/); // 연결이 둘이라 어느 것인지 적는다
   assert.match(preview, /backend.model.ttl/);
   assert.doesNotMatch(preview, /PUT |POST |DELETE /);
   assert.equal(readFileSync(join(config,'project.json'),'utf8'),legacy);

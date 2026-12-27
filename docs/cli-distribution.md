@@ -5,11 +5,13 @@ Workspace 사이트의 설치 스크립트(`install.sh`, `install.ps1`)가 이 �
 ## 1. 만들기
 
 ```bash
-git switch --detach <배포할 커밋>      # 작업 폴더가 깨끗해야 한다. 고친 것이 있으면 판에 -dirty가 붙고, 그런 것은 배포하지 않는다
+git switch --detach <배포할 커밋>
 pnpm install --frozen-lockfile
-pnpm run build:cli                     # dist/cli/ 에 세 파일
-node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖의 빈 폴더와 빈 HOME에서 돌려 본다
+pnpm run build:cli
+node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz
 ```
+
+작업 폴더가 깨끗해야 한다. 고친 것이 있으면 판에 `-dirty`가 붙고, 그런 것은 배포하지 않는다. `build:cli`는 `dist/cli/`에 아래 세 파일을 만들고, 마지막 줄은 그것을 저장소 밖의 빈 폴더와 빈 HOME에서 돌려 본다.
 
 | 파일 | 내용 |
 | --- | --- |

@@ -22,12 +22,18 @@ Axioth의 명령줄 도구다. 열한 가지 일을 한다.
 
 npm에는 없다. 이 저장소에서 바로 실행하거나, 설치할 수 있는 파일 하나로 묶는다.
 
+소스에서 바로 실행하기:
+
 ```bash
 pnpm install
-node packages/axioth/bin/axioth.mjs --help   # 소스에서
+node packages/axioth/bin/axioth.mjs --help
+```
 
-pnpm run build:cli                           # dist/cli/axioth-cli.tar.gz, .sha256, .json
-node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖의 빈 HOME에 놓고 돌려 본다
+묶기. `dist/cli/`에 `axioth-cli.tar.gz`, `.sha256`, `.json`을 만들고, 저장소 밖의 빈 HOME에 놓고 돌려 본다:
+
+```bash
+pnpm run build:cli
+node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz
 ```
 
 묶은 파일에는 의존성이 모두 들어 있어 Node.js 22만 있으면 Linux, macOS, Windows에서 같은 파일이 돈다. 놓는 자리, 업데이트, 되돌리기, 옛 단일 파일 CLI와 다른 점은 [배포물과 설치 계약](../../docs/cli-distribution.md)에 있다.
@@ -38,11 +44,11 @@ node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz   # 저장소 밖�
 
 ## Workspace 명령
 
-```bash
-axioth connect https://workspace.axioth.com   # 로그인하고 프로젝트를 고른 뒤 올릴 파일 목록만 보여 준다
-axioth push                                   # 새 파일과 바뀐 파일을 올린다
-axioth status                                 # 로그인, 연결된 프로젝트, 올릴 것
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth connect https://workspace.axioth.com` | 로그인하고 프로젝트를 고른 뒤 올릴 파일 목록만 보여 준다. 모델 파일이 없는 폴더면 다음이 `axioth load`라고 알려 준다 |
+| `axioth push` | 새 파일과 바뀐 파일을 올린다 |
+| `axioth status` | 로그인, 연결된 프로젝트, 올릴 것 |
 
 쓰는 법은 [Workspace CLI 문서](https://www.axioth.com/ko/docs/workspace-cli)에 있다. 이 명령들은 Workspace 앱이 `workspace.axioth.com/sdk/axioth-workspace.mjs`로 내려 주던 CLI를 옮겨 온 것이고, 명령, 옵션, 저장 파일이 같다([다른 점](../../docs/cli-distribution.md#9-옛-cli에서-바뀌는-것)).
 
@@ -62,13 +68,13 @@ sync('./ontology'); // AXIOTH_DSN이 있을 때만 올린다. 실패해도 서�
 
 ## axioth db: 내 PostgreSQL 읽기
 
-```bash
-axioth db add main                    # 호스트, DB, 사용자, 비밀번호를 묻고 접속해 본 뒤 저장한다
-axioth db test                        # 읽기 전용인지, 이 역할이 무엇을 할 수 있는지
-axioth db schema --out schema.sql     # 테이블, 열, 키, 주석을 DDL로
-axioth db schema --json               # 같은 내용을 JSON으로(타입 원래 이름, 추정 행 수 포함)
-axioth db sample book -n 20 --mask email
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth db add main` | 호스트, DB, 사용자, 비밀번호를 묻고 접속해 본 뒤 저장한다 |
+| `axioth db test` | 읽기 전용인지, 이 역할이 무엇을 할 수 있는지 |
+| `axioth db schema --out schema.sql` | 테이블, 열, 키, 주석을 DDL로 |
+| `axioth db schema --json` | 같은 내용을 JSON으로(타입 원래 이름, 추정 행 수 포함) |
+| `axioth db sample book -n 20 --mask email` | 표본 20행. `email` 열은 가린다 |
 
 `schema`가 내는 DDL은 `CREATE TABLE`과 `COMMENT ON`이고, `@axioth/core/ddl`의 파서와 Workspace의 표 구조 화면이 그대로 읽는다. 빈 PostgreSQL에서 실행할 수도 있다(기본값, 색인, 값 목록이 아닌 CHECK, enum이 아닌 사용자 정의 타입은 내지 않는다). `sample --insert`는 표본 행을 같은 파서가 읽는 `INSERT` 문으로 낸다.
 
@@ -110,11 +116,11 @@ AXIOTH_TEST_PG_URL=postgres://postgres:<그 값>@127.0.0.1:54329/postgres pnpm t
 
 ## axioth r2rml: 매핑 실행
 
-```bash
-axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --out shop.nq
-axioth r2rml mappings/*.ttl --base https://example.org/data/ --only Order    # TriplesMap 하나만
-axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan  # 접속하지 않고 실행할 SQL만 본다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --out shop.nq` | 매핑을 실행해 N-Quads 파일로 쓴다 |
+| `axioth r2rml mappings/*.ttl --base https://example.org/data/ --only Order` | TriplesMap 하나만 |
+| `axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan` | 접속하지 않고 실행할 SQL만 본다 |
 
 [R2RML](https://www.w3.org/TR/r2rml/) 매핑을 `axioth db`의 연결에 실행해 N-Quads를 낸다. 위의 읽기 전용 세션(읽기 전용 트랜잭션, 시간 제한, 한 문장씩)에서 실행한다. 실행기를 직접 써 보는 명령이고, 결과를 로컬 그래프에 넣는 일은 하지 않는다.
 
@@ -156,22 +162,23 @@ axioth r2rml mappings/shop.r2rml.ttl --base https://example.org/data/ --plan  # 
 
 ```bash
 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs
-AXIOTH_W3C_WRITE=1 AXIOTH_TEST_PG_URL=postgres://… node --test packages/axioth/test/r2rml.w3c.test.mjs   # 결과 목록 다시 쓰기
 ```
+
+결과 목록을 다시 쓰려면 `AXIOTH_W3C_WRITE=1`을 함께 준다.
 
 ## axioth load, loads, infer, query, explain: 로컬 그래프
 
-```bash
-axioth load --base https://example.org/data/ --db main --save   # 처음: 기준 IRI와 연결 이름을 프로젝트 설정에 적어 둔다
-axioth load                                                     # 다음부터: 매핑을 실행해 새 적재본을 만들고 그것으로 바꾼다
-axioth loads                                                    # 적재본 목록. *가 지금 쓰는 것
-axioth loads rollback                                           # 바로 전 적재본으로 되돌린다
-axioth query queries/q1.rq                                      # 지금 쓰는 적재본에 읽기 전용 SPARQL
-axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'
-axioth query queries/q1.rq --scope asserted                     # 추론으로 얻은 사실을 빼고 본다
-axioth explain '<https://example.org/data/book/10>' '<https://example.org/ns#writtenBy>' '<https://example.org/data/author/1>'
-axioth infer                                                    # 모델만 바뀌었을 때: DB를 다시 읽지 않고 추론만 다시
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth load --base https://example.org/data/ --db main --save` | 처음: 기준 IRI와 연결 이름을 프로젝트 설정에 적어 둔다 |
+| `axioth load` | 다음부터: 매핑을 실행해 새 적재본을 만들고 그것으로 바꾼다 |
+| `axioth loads` | 적재본 목록. `*`가 지금 쓰는 것 |
+| `axioth loads rollback` | 바로 전 적재본으로 되돌린다 |
+| `axioth query queries/q1.rq` | 지금 쓰는 적재본에 읽기 전용 SPARQL |
+| `axioth query -e 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'` | 질의를 파일 대신 명령에 적는다 |
+| `axioth query queries/q1.rq --scope asserted` | 추론으로 얻은 사실을 빼고 본다 |
+| `axioth explain '<https://example.org/data/book/10>' '<https://example.org/ns#writtenBy>' '<https://example.org/data/author/1>'` | 이 사실이 적힌 것인지 추론한 것인지, 무엇에서 나왔는지 |
+| `axioth infer` | 모델만 바뀌었을 때: DB를 다시 읽지 않고 추론만 다시 |
 
 `load`는 위의 R2RML 실행기로 내 PostgreSQL을 읽어 **적재본**을 만든다. 적재본은 한 번 만들면 바뀌지 않는 자료 한 벌이고, "지금 쓰는 적재본"은 그 가운데 하나를 가리키는 포인터다.
 
@@ -258,13 +265,13 @@ axioth infer                                                    # 모델만 바�
 
 내장 저장소에 사실(원본과 추론)이 100만 개를 넘게 담기면 `load`와 `infer`가 끝에 한 줄을 보인다. 저절로 바꾸거나 받지 않는다.
 
-```bash
-axioth store install          # 공식 Oxigraph 0.5.13(약 20MB)을 받아 SHA-256을 확인하고 설정 폴더에 둔다
-axioth store use native       # 이 프로젝트의 새 적재본을 디스크 저장소로 만든다. 되돌리려면 use wasm
-axioth infer --store native   # 지금 쓰는 적재본을 옮긴다. 데이터베이스를 다시 읽지 않는다
-axioth store                  # 상태
-axioth store rm               # 실행 파일을 지운다. 적재본은 남는다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth store install` | 공식 Oxigraph 0.5.13(약 20MB)을 받아 SHA-256을 확인하고 설정 폴더에 둔다 |
+| `axioth store use native` | 이 프로젝트의 새 적재본을 디스크 저장소로 만든다. 되돌리려면 use wasm |
+| `axioth infer --store native` | 지금 쓰는 적재본을 옮긴다. 데이터베이스를 다시 읽지 않는다 |
+| `axioth store` | 상태 |
+| `axioth store rm` | 실행 파일을 지운다. 적재본은 남는다 |
 
 - **답은 같다.** 적재, 추론, 되돌리기, 보존, `query`, `explain`, `cq run`, `serve`, `mcp`, `publish`가 어느 저장소에서나 같은 결과를 낸다. CI가 같은 시험을 두 저장소로 돌린다. 읽을 때는 그 적재본을 만든 저장소를 쓴다(manifest의 `store`). 차례를 정하지 않은 행의 차례는 다를 수 있다. 답이 다른 드문 꼴이 둘 있고, 둘 다 디스크 저장소가 표준에 맞는다: `?a !:near +12`의 `+`를 내장 저장소는 경로의 반복으로 읽고(디스크 저장소는 숫자 `+12`), `COUNT(IF(?p > 1, ?p, -5))`처럼 음수를 직접 적은 식이 어떤 행에서 오류이면 내장 저장소는 빈칸을 낸다(디스크 저장소는 그 행을 뺀 건수).
 - **받는 것**: 판과 플랫폼(Linux, macOS, Windows의 x64와 arm64)마다의 SHA-256이 코드에 적혀 있다. 다르거나 끊기면 버리고 아무것도 바꾸지 않는다. 적재본을 열 때마다 다시 확인한다(명령마다 한 번, `serve`는 적재본을 넣을 때 한 번). 밖으로 나가지 못하는 컴퓨터에서는 다른 곳에서 받은 파일을 `--file`로 준다. Alpine처럼 musl을 쓰는 Linux에서는 돌지 않는다.
@@ -293,18 +300,20 @@ axioth store rm               # 실행 파일을 지운다. 적재본은 남는�
 
 그래프는 전문가의 컴퓨터에만 있다. BD와 기획자가 Studio에서 지표를 보려면 자료의 일부가 프로젝트에 있어야 한다. `axioth publish`가 그것을 만든다.
 
-```bash
-axioth publish                                                      # 고를 수 있는 클래스와 건수만 보인다
-axioth publish --class Order --class Customer --exclude email --dry-run   # 파일만 만든다. 네트워크를 쓰지 않는다
-axioth publish --class Order --class Customer --exclude email       # 보여 주고, yes라고 답하면 보낸다
-axioth publish --remove                                             # 올린 스냅샷을 내린다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth publish` | 고를 수 있는 클래스와 건수만 보인다 |
+| `axioth publish --class Order --class Customer --exclude email --dry-run` | 파일만 만든다. 네트워크를 쓰지 않는다 |
+| `axioth publish --class Order --class Customer --exclude email` | 보여 주고, yes라고 답하면 보낸다 |
+| `axioth publish --remove` | 올린 스냅샷을 내린다 |
 
 보낼 프로젝트와 로그인은 `axioth link`, `axioth login`(또는 `AXIOTH_DSN`)의 것을 쓴다. 묻지 않고 보낼 때는 받을 프로젝트도 적는다. 연결 파일이 바뀌어 있으면 보내지 않고 멈춘다.
 
 ```bash
-axioth publish --class Order --property amount --property placed --yes --project <프로젝트 id>   # CI. AXIOTH_PROJECT나 AXIOTH_DSN으로 정해도 된다
+axioth publish --class Order --property amount --property placed --yes --project <프로젝트 id>
 ```
+
+CI에서 쓰는 꼴이다. 프로젝트는 `AXIOTH_PROJECT`나 `AXIOTH_DSN`으로 정해도 된다.
 
 ### 무엇이 나가나
 
@@ -366,10 +375,10 @@ axioth publish --class Order --property amount --property placed --yes --project
 
 ## axioth serve: 브라우저가 붙는 로컬 API
 
-```bash
-axioth serve                                         # http://127.0.0.1:17880 에 연다
-axioth serve --allow-origin http://127.0.0.1:3178    # 개발 중인 페이지의 출처를 더한다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth serve` | http://127.0.0.1:17880 에 연다 |
+| `axioth serve --allow-origin http://127.0.0.1:3178` | 개발 중인 페이지의 출처를 더한다 |
 
 Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth serve`를 직접 부른다. 그래프와 DB는 이 컴퓨터를 떠나지 않고, Axioth의 서버는 이 주소에 닿지 않는다. **읽기만 한다**: 적재를 시작하거나 적재본을 지우는 주소가 없다. 그 일은 터미널의 `axioth load`, `loads`로만 한다.
 
@@ -529,19 +538,19 @@ HTTP 층은 Node의 `node:http` 위에 웹 표준 `Request → Response` 함수 
 
 ### LLM 실행: 페이지가 내 AI를 쓰게 하기 (기본 꺼짐)
 
-```bash
-axioth llm                                              # 쓸 수 있는 AI와 상태
-axioth llm login chatgpt                                # Codex 없이 ChatGPT 계정으로 로그인한다(내 ChatGPT 요금제)
-axioth llm logout chatgpt                               # 해지하고 토큰을 지운다
-axioth llm key set anthropic --model claude-haiku-5-5   # API 키를 이 컴퓨터에 넣는다(키는 묻는 말에 답하거나 표준 입력으로)
-axioth llm use anthropic                                # 준비된 것이 여럿일 때 먼저 쓸 것
-axioth llm test                                         # 짧은 질문 하나를 보내 본다(사용량을 한 번 쓴다)
-axioth llm browsers                                     # 코드 없이 다시 연결할 수 있게 기억된 브라우저
-axioth llm browsers forget <이름>                       # 하나를 끊는다. 모두 끊으려면 --all
-axioth serve --llm                                      # 켠다. 주지 않으면 /v1/llm 주소가 없다(404)
-axioth serve --llm --llm-hourly 20                      # 한 시간에 20번까지
-axioth serve --llm --llm-chatgpt-origin http://localhost:3000   # 이 컴퓨터에서 개발하는 Workspace도 ChatGPT 로그인을 쓰게 한다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth llm` | 쓸 수 있는 AI와 상태 |
+| `axioth llm login chatgpt` | Codex 없이 ChatGPT 계정으로 로그인한다(내 ChatGPT 요금제) |
+| `axioth llm logout chatgpt` | 해지하고 토큰을 지운다 |
+| `axioth llm key set anthropic --model claude-haiku-5-5` | API 키를 이 컴퓨터에 넣는다(키는 묻는 말에 답하거나 표준 입력으로) |
+| `axioth llm use anthropic` | 준비된 것이 여럿일 때 먼저 쓸 것 |
+| `axioth llm test` | 짧은 질문 하나를 보내 본다(사용량을 한 번 쓴다) |
+| `axioth llm browsers` | 코드 없이 다시 연결할 수 있게 기억된 브라우저 |
+| `axioth llm browsers forget <이름>` | 하나를 끊는다. 모두 끊으려면 --all |
+| `axioth serve --llm` | 켠다. 주지 않으면 `/v1/llm` 주소가 없다(404) |
+| `axioth serve --llm --llm-hourly 20` | 한 시간에 20번까지 |
+| `axioth serve --llm --llm-chatgpt-origin http://localhost:3000` | 이 컴퓨터에서 개발하는 Workspace도 ChatGPT 로그인을 쓰게 한다 |
 
 Workspace의 AI 기능(질문에서 화면 정의 만들기, 역량 질문 제안 등)이 Axioth의 서버 대신 **사용자 본인의 AI**로 돌 수 있게 하는 길이다. 페이지가 시스템 글, 사용자 글, JSON 스키마를 보내면 이 프로그램이 내 AI에 그대로 물어 스키마에 맞는 JSON 하나를 돌려준다.
 
@@ -754,12 +763,12 @@ POST /v1/llm/cancel  { id? } → 200 { ok: true, cancelled }
 
 Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모델과 로컬 그래프를 읽게 한다. 사용자가 **자기 구독의 LLM**을 자기 컴퓨터에서 이 프로젝트에 이어 쓰는 통로다. MCP 서버는 어떤 LLM도 부르지 않고 API 키를 갖지 않는다: 묻는 것은 에이전트이고, axioth는 읽을 것을 내줄 뿐이다.
 
-```bash
-axioth mcp                 # 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다
-axioth mcp --allow-rows    # 행 값을 돌려주는 도구까지 켠다(아래)
-axioth serve               # 같은 도구를 http://127.0.0.1:17880/mcp 로도 연다(로컬 토큰이 필요하다)
-axioth mcp token           # 그 토큰을 보인다. 없으면 만든다
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth mcp` | 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다 |
+| `axioth mcp --allow-rows` | 행 값을 돌려주는 도구까지 켠다(아래) |
+| `axioth serve` | 같은 도구를 http://127.0.0.1:17880/mcp 로도 연다(로컬 토큰이 필요하다) |
+| `axioth mcp token` | 그 토큰을 보인다. 없으면 만든다 |
 
 ### 도구
 
@@ -788,11 +797,11 @@ axioth mcp token           # 그 토큰을 보인다. 없으면 만든다
 
 켜는 것은 사람이 터미널에서 한다.
 
-```bash
-axioth mcp rows on                      # 이 프로젝트에서 켜 둔다. 끌 때까지(axioth mcp rows off). 떠 있는 서버에도 바로 적용된다
-axioth mcp --allow-rows                 # 이 실행에만
-axioth serve --mcp-allow-rows           # /mcp에, 이 실행에만
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth mcp rows on` | 이 프로젝트에서 켜 둔다. 끌 때까지(axioth mcp rows off). 떠 있는 서버에도 바로 적용된다 |
+| `axioth mcp --allow-rows` | 이 실행에만 |
+| `axioth serve --mcp-allow-rows` | /mcp에, 이 실행에만 |
 
 **프로젝트 설정으로는 켤 수 없다.** 에이전트는 흔히 프로젝트 폴더의 파일을 고칠 수 있으므로, `.axioth/project.json`에 스위치를 두면 에이전트가 스스로 켤 수 있다. `axioth mcp rows on`의 스위치는 프로젝트 폴더 밖(자료 폴더)에 적힌다. 프로젝트 설정에 `"mcp": { "allowRows": true }`가 있어도 읽지 않고, 그렇다고 띄울 때 알린다.
 
@@ -910,12 +919,12 @@ MCP의 메시지 처리(`initialize`, `ping`, `tools/list`, `tools/call`)를 직
 
 ## axioth cq run: 질문을 적재본에 실행해 판정하기
 
-```bash
-axioth cq run                        # 지금 쓰는 적재본에 실행하고 reports/cq-verification.local.json을 쓴다
-axioth cq run --compare-inference    # 추론 없이도 한 번 더 실행해, 추론에 기대는 질문을 가려낸다
-axioth cq run --json --no-save       # 보고서를 쓰지 않고 표준 출력으로 낸다
-axioth cq run --include-values       # 보고서에 답의 값까지 넣는다(기본은 넣지 않는다)
-```
+| 명령 | 하는 일 |
+| --- | --- |
+| `axioth cq run` | 지금 쓰는 적재본에 실행하고 reports/cq-verification.local.json을 쓴다 |
+| `axioth cq run --compare-inference` | 추론 없이도 한 번 더 실행해, 추론에 기대는 질문을 가려낸다 |
+| `axioth cq run --json --no-save` | 보고서를 쓰지 않고 표준 출력으로 낸다 |
+| `axioth cq run --include-values` | 보고서에 답의 값까지 넣는다(기본은 넣지 않는다) |
 
 프로젝트 폴더의 `queries/manifest.json`이 질문을 나열한다. 질문마다 질의 파일(`file`)을 기본 입력값(`defaults`)으로 실행해 기대한 답(`expected`)과 견주거나, SHACL 셰이프의 코드(`shape`)로 검사한다. Workspace의 실행 탭이 브라우저에서 하던 일이고, **같은 코드**(`@axioth/core/cq/run.mjs`)가 한다. 다른 것은 자료다: 브라우저는 프로젝트의 데이터 파일을 읽고, 여기서는 `axioth load`가 데이터베이스에서 만든 적재본을 읽는다.
 
@@ -1059,10 +1068,15 @@ node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --public
 
 ### 고친 뒤에 견주기
 
+기준을 저장해 둔다:
+
 ```bash
-# 기준을 저장해 둔다
 node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --json > cq-baseline.json
-# 온톨로지나 질문을 고친 뒤
+```
+
+온톨로지나 질문을 고친 뒤 견준다:
+
+```bash
 node packages/axioth/bin/axioth.mjs cq --config axioth.cq.json --compare cq-baseline.json --md
 ```
 
