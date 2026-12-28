@@ -232,7 +232,7 @@ axioth serve: http://127.0.0.1:17880 (이 컴퓨터에서만 닿습니다)
 허용 출처  https://workspace.axioth.com, https://studio.axioth.com
 DB         연결 "sample" (프로젝트 설정)
 MCP        http://127.0.0.1:17880/mcp (에이전트용. 토큰 파일 /home/me/.config/axioth/mcp-token.json, 보려면 axioth mcp token)
-           행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.
+           행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, 지표 정의와 버전, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.
 LLM 실행   꺼짐 (--llm으로 켭니다)
 끝내려면 Ctrl+C. 페이지가 연결을 청하면 여기에 코드가 뜹니다.
 ```
@@ -252,7 +252,7 @@ curl -s http://127.0.0.1:17880/v1/status
 <!-- check: page -->
 ```text
 연결 요청: https://workspace.axioth.com
-  범위   graph:read  그래프 읽기(질의, 모델, 적재본 목록)
+  범위   graph:read  그래프 읽기(질의, 모델, 적재본 목록, 지표와 검증값)
   범위   db:schema  DB의 구조(테이블과 열)
   코드   STBK5-Q27V9
   내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요. 12시간 동안 이 출처의 페이지가 위 범위를 읽습니다.
