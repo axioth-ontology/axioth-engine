@@ -197,6 +197,9 @@ test('4: a memory forgotten between the two steps gives no token, and reconnecti
   for (let i = 0; i < RECONNECT.sessions + 2; i++) { clock += 20_000; const r = await gate.finishReconnect(PAGE, await start(m)); auth.push('Bearer ' + r.body.token); }
   assert.equal(gate.counts().sessions, RECONNECT.sessions);
   assert.deepEqual([await gate.live(PAGE, auth[0]), (await gate.live(PAGE, auth.at(-1))).scopes], [null, ['llm:run']]);
+  // 한도 때문에 밀려난 세 세션도 실행 중인 로그인과 함께 끝낸다.
+  assert.equal(ended.length, 3);
+  ended.length = 0;
   // 요청이 없어도 끊은 것이 끝나고, 한 번만 알린다.
   await memories.forget();
   await Promise.all([gate.checkMemories(), gate.checkMemories()]);

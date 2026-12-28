@@ -206,7 +206,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
         notify({ type: 'paired', origin, scopes: entry.scopes, expiresAt, ...(memory ? { remembered: nameOf(memory.id) } : {}) });
         return { status: 200, body: { token, scopes: entry.scopes, expiresAt, proof: pairingProof(entry.key, 'server', entry.transcript, token), ...(keep ? { remember: memory && { expiresAt: new Date(memory.expiresAt).toISOString() } } : {}) } };
       };
-      return keep ? memories.add({ id: keep.id, origin, pageKey: keep.pageKey, privateKey: keep.privateKey, label: keep.label }).catch(() => null).then(connect) : connect(null);
+      return keep ? memories.add({ desktop: Boolean(desktop), id: keep.id, origin, pageKey: keep.pageKey, privateKey: keep.privateKey, label: keep.label }).catch(() => null).then(connect) : connect(null);
     },
     /**
      * 기억된 브라우저가 다시 연결을 청한다. 이 프로그램이 먼저 서명해, 페이지가 전에 짝지은 그 프로그램인지 확인하게 한다.
@@ -231,7 +231,8 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
       const transcript = reconnectTranscript({ origin, authority, memory, request: id, client, server });
       let proof = null;
       // 파일의 비밀 키가 깨졌으면 서명할 수 없다: 없는 기억과 같다.
-      if (found) try { proof = signText(found.privateKey, 'program\n' + transcript); } catch {}
+      // 데스크톱에서 승인한 두 CLI의 범위를 일반 서버의 다른 드라이버까지 넓히지 않는다.
+      if (found && (!found.desktop || desktop)) try { proof = signText(found.privateKey, 'program\n' + transcript); } catch {}
       if (!proof) { challenges.delete(id); return { status: 404, body: { error: 'unknown' } }; }
       Object.assign(entry, { pageKey: found.pageKey, privateKey: found.privateKey, transcript });
       return { status: 200, body: { request: id, server, version: REMEMBER_VERSION, proof } };

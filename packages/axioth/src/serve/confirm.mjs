@@ -9,4 +9,3 @@ export async function confirmDesktop(message, signal) {
     return true;
   } catch { return false; }
 }
-

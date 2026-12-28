@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pairWithLocal } from '@axioth/core/pairing';
+import { browser } from './helpers/remember.mjs';
+import { createMemories } from '../src/serve/remember.mjs';
+import { pairWithLocal, reconnectLocal, REMEMBER_VERSION } from '@axioth/core/pairing';
 import { openDesktop } from '../src/commands/desktop.mjs';
 import { gatekeeper } from '../src/serve/security.mjs';
 import { claudeCodeDriver } from '../src/serve/llm/drivers/claude-code.mjs';
@@ -39,9 +41,10 @@ test('desktop pairs on loopback, handles denial and restarts without an installe
   Object.assign(process.env, { HOME: home, AXIOTH_HOME: home, CODEX_HOME: home, CLAUDE_CONFIG_DIR: home, PATH: home });
   t.after(() => { process.env = saved; rmSync(home, { recursive: true, force: true }); });
   for (const allowed of [false, true, true]) {
+    const { options, kept } = browser(origin);
     let opening;
     const paired = pairWithLocal({
-      launch: true, scopes, origin, fetch: send, signal: AbortSignal.timeout(12000),
+      launch: true, scopes, remember: true, ...options, fetch: send, signal: AbortSignal.timeout(12000),
       onLaunch(url, client) {
         opening = openDesktop(url, { origin, approve(message) { assert.ok(message.includes(client.slice(0, 8))); return allowed; } });
       },
@@ -52,6 +55,11 @@ test('desktop pairs on loopback, handles denial and restarts without an installe
       assert.equal(s.port, (await opening).port);
       assert.notEqual(s.port, 17880);
       assert.deepEqual(s.scopes, scopes);
+      assert.ok(s.remembered);
+      assert.equal((await reconnectLocal({ ...options, fetch: send })).port, s.port);
+      const normal = gatekeeper({ origins: [origin], port: 17900, memories: createMemories() });
+      const hello = { client: 'c'.repeat(43), version: REMEMBER_VERSION, memory: [...kept.values()][0].memory };
+      assert.equal((await normal.startReconnect(origin, hello)).status, 404);
       assert.equal((await fetch(s.address + '/v1/status', { headers: { origin: 'https://evil.example' } })).status, 403);
       assert.equal((await send(s.address + '/v1/llm/login', post({ driver: 'codex' }))).status, 401);
       assert.equal((await s.fetch('/v1/llm/login', post({ driver: 'codex', argv: ['logout'] }))).status, 400);

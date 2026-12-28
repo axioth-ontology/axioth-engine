@@ -29,10 +29,7 @@ Only allow if Workspace shows this request: ${client.slice(0, 8)}`);
 export default async function desktop(args) {
   const [action, option, value] = args;
   if (action === 'open' && args.length === 3) {
-    const opening = openDesktop(value, { origin: option });
-    // Do not leave the launch URI in the process listing for the session.
-    process.title = 'axioth desktop';
-    const server = await opening;
+    const server = await openDesktop(value, { origin: option });
     const started = Date.now();
     const timer = setInterval(() => {
       if (Date.now() - started >= 120000 && !server.sessions()) {

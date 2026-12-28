@@ -118,8 +118,8 @@ export function createMemories({ now = Date.now, onNotice = () => {} } = {}) {
       return r && r.origin === origin && usable(r) ? r : null;
     },
     /** 새로 기억한다. 같은 브라우저(출처와 공개 키가 같다)의 옛 기억은 바뀐다. @returns {Promise<Memory>} */
-    add: ({ id, origin, pageKey, privateKey, label }) => change((all) => {
-      const t = now(), made = { id, origin, pageKey, privateKey, label, createdAt: t, usedAt: t, expiresAt: t + REMEMBER_DAYS * DAY };
+    add: ({ id, origin, pageKey, privateKey, label, desktop = false }) => change((all) => {
+      const t = now(), made = { id, origin, pageKey, privateKey, label, ...(desktop ? { desktop: true } : {}), createdAt: t, usedAt: t, expiresAt: t + REMEMBER_DAYS * DAY };
       const rest = all.filter((r) => r.id !== id && !(r.origin === origin && r.pageKey === pageKey)).sort((a, b) => b.usedAt - a.usedAt).slice(0, REMEMBER.max - 1);
       return { next: [made, ...rest], result: made };
     }),
