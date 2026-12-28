@@ -385,3 +385,81 @@ export async function forgetLocal({ account = '', session = null, store = browse
   if (!live(record)) return { program: false };
   try { return { program: await tell(await resume(record, options)) }; } catch (e) { return { program: e?.reason === 'forgotten' }; }
 }
+
+// Call directly from a click. Only the loopback page handles connection details.
+export async function openDatabase({ projectId, scopes = ['db:schema'], signal } = {}) {
+  if (typeof projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(projectId)) throw new PairingError('project', '프로젝트를 확인하세요.');
+  if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
+  const popup = window.open('', '_blank', 'popup,width=500,height=760');
+  if (!popup) throw new PairingError('popup', '팝업을 허용하고 다시 열어 주세요.');
+  const cancelled = () => {
+    if (popup.closed || signal?.aborted) throw new PairingError(signal?.aborted ? 'aborted' : 'cancelled', '연결을 취소했습니다.');
+  };
+  const message = popup.document.createElement('p');
+  message.textContent = '로컬 연결 도우미를 찾는 중입니다…';
+  popup.document.body.style.cssText = 'font:16px system-ui;padding:24px';
+  popup.document.body.append(message);
+  const probe = async port => {
+    try {
+      const address = 'http://' + serveAuthority(port);
+      const timeout = AbortSignal.timeout(1200);
+      const response = await fetch(address + '/v1/status', {
+        redirect: 'error', credentials: 'omit', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const info = response.ok && await readJson(response);
+      if (info?.name === 'axioth' && info.dbHelper === true) return { address, desktop: info.dbDesktop };
+    } catch { /* closed port */ }
+  };
+  try {
+    const until = Date.now() + 45000;
+    let launch;
+    while (Date.now() < until) {
+      cancelled();
+      const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probe(DEFAULT_PORT + i)));
+      cancelled();
+      const helper = results.find(r => r?.desktop) ?? results.find(Boolean);
+      if (helper) {
+        const { address } = helper;
+        return await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 600000;
+          function finish(error, session) {
+            clearInterval(timer);
+            window.removeEventListener('message', receive);
+            if (error) reject(error);
+            else resolve(session);
+          }
+          function receive({ source, origin, data }) {
+            if (source !== popup || origin !== address || signal?.aborted) return;
+            if (data?.type === 'axioth.db.ready') popup.postMessage({ type: 'axioth.db.open', projectId, scopes }, address);
+            if (data?.type !== 'axioth.db.connected' || data.projectId !== projectId ||
+                typeof data.token !== 'string' || !/^[\w-]{43}$/.test(data.token) || !Array.isArray(data.scopes) ||
+                !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample'].includes(s) || !scopes.includes(s))) return;
+            finish(null, sessionFor({
+              address, db: 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
+              send(url, init) {
+                init.headers.set('X-Axioth-Project', projectId);
+                return fetch(url, init);
+              },
+            }));
+          }
+          const timer = setInterval(() => {
+            try { cancelled(); } catch (e) { return finish(e); }
+            if (Date.now() > deadline) finish(new PairingError('timeout', '다시 연결해 주세요.'));
+          }, 300);
+          window.addEventListener('message', receive);
+          try { popup.location.replace(address + '/db-helper'); } catch (e) { finish(e); }
+        });
+      }
+      if (!launch) {
+        message.textContent = '설치한 Axioth 앱을 열고 브라우저에서 허용해 주세요.';
+        launch = popup.document.createElement('a');
+        launch.href = 'axioth://db?' + new URLSearchParams({ origin: location.origin });
+        launch.style.cssText = 'display:inline-block;background:#171717;color:white;padding:12px 20px;border-radius:9px;text-decoration:none';
+        launch.textContent = 'Axioth 앱 열기';
+        popup.document.body.append(launch);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+    throw new PairingError('unavailable', '앱 설치와 로컬 네트워크 권한을 확인하세요.');
+  } finally { popup.close(); }
+}
