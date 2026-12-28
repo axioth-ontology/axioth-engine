@@ -60,9 +60,15 @@ export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }) {
       if (!file) return missing;
       const [version, auth] = await Promise.all([probe(file, ['--version'], { env: env(), signal }), probe(file, ['auth', 'status'], { env: env(), signal })]);
       if (!version || version.code !== 0) return missing;
-      let signedIn = false;
-      try { signedIn = JSON.parse(auth?.stdout ?? '').loggedIn === true; } catch { /* 로그인 상태를 읽지 못했다 */ }
-      return { installed: true, signedIn, models: MODELS, defaultModel: MODELS[0], ...(signedIn ? {} : { detail: 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.' }) };
+      let state;
+      try { state = JSON.parse(auth?.stdout ?? ''); } catch { /* 로그인 상태를 읽지 못했다 */ }
+      const account = Date.parse(state?.loginExpiresAt) <= Date.now() ? 'expired'
+        : state?.loggedIn === false ? 'signed_out'
+          : state?.authMethod === 'claude.ai' && state.loggedIn && auth.code === 0 ? 'ready'
+            : ['api_key', 'api_key_helper', 'third_party', 'oauth_token'].includes(state?.authMethod) ? 'api_key'
+              : /permission denied|EACCES/i.test(auth?.stderr) ? 'permission' : 'failed';
+      const signedIn = account === 'ready';
+      return { installed: true, signedIn, account, models: MODELS, defaultModel: MODELS[0], ...(signedIn ? {} : { detail: 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.' }) };
     },
     async run({ model, system, user, schema, signal }) {
       if (!file) throw new LlmError('not_installed', { reason: 'not_found' });

@@ -188,8 +188,8 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
 
   // 목록: 깔려 있고 로그인했다. 감지는 --version과 로그인 상태 명령뿐이다(모델을 부르지 않는다).
   const l = await s.list();
-  assert.deepEqual(l.drivers[1], { id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, installed: true, signedIn: true, models: ['sonnet', 'haiku', 'opus'], defaultModel: 'sonnet', ready: true });
-  if (!NO_BOX) assert.deepEqual(l.drivers[0], { id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: ['m-first', 'm-second', 'm-third'], defaultModel: 'm-first', ready: true });
+  assert.deepEqual(l.drivers[1], { account: 'ready', login: process.platform === 'linux', id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, installed: true, signedIn: true, models: ['sonnet', 'haiku', 'opus'], defaultModel: 'sonnet', ready: true });
+  if (!NO_BOX) assert.deepEqual(l.drivers[0], { account: 'ready', login: true, id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, installed: true, signedIn: true, models: ['m-first', 'm-second', 'm-third'], defaultModel: 'm-first', ready: true });
   assert.equal(l.default, TOOLS[0]);
   assert.deepEqual(fake.calls(), []);
   assert.equal(l.drivers[1].experimental, undefined);

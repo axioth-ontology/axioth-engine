@@ -199,9 +199,15 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
       if (!catalog.length) return unusable('unsupported_version', 'Codex의 모델 목록을 읽지 못해 쓸 수 없습니다. 이 목록으로 모델의 도구를 끕니다.');
       if (!sameFiles(rt, files)) return unusable('unsupported_version', CHANGED);
       checked = { files, catalog };
-      const signedIn = login?.code === 0 && /^\s*(Logged in|API key configured)/m.test(login.stdout + login.stderr);
+      const text = login ? login.stdout + login.stderr : '';
+      const account = /API key/i.test(text) ? 'api_key'
+        : /expired/i.test(text) ? 'expired'
+          : /permission denied|EACCES/i.test(text) ? 'permission'
+            : login?.code === 0 && /^\s*Logged in (using|with) ChatGPT/im.test(text) ? 'ready'
+              : /not logged in/i.test(text) ? 'signed_out' : 'failed';
+      const signedIn = account === 'ready' || (account === 'api_key' && login.code === 0);
       const models = signedIn ? await selectable(catalog, /^\s*Logged in/m.test(login.stdout + login.stderr)) : [];
-      return { installed: true, signedIn, models, defaultModel: models[0] ?? null, ...(signedIn ? {} : { detail: 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).' }) };
+      return { installed: true, signedIn, account, models, defaultModel: models[0] ?? null, ...(signedIn ? {} : { detail: 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).' }) };
     },
     async run({ model, system, user, schema, signal }) {
       const rt = file && bwrap ? runtime(file) : null, chosen = checked?.catalog.find((m) => m.slug === model);

@@ -1,6 +1,6 @@
 # axioth
 
-Axioth의 명령줄 도구다. 열한 가지 일을 한다.
+Axioth의 명령줄 도구다. 열두 가지 일을 한다.
 
 | 명령 | 하는 일 | 네트워크 |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Axioth의 명령줄 도구다. 열한 가지 일을 한다.
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에 접속한다. Workspace에 연결한 폴더에서는 `load`와 `infer`가 프로젝트의 매핑과 모델을 받는다(보내는 자료는 없다). 질의는 네트워크를 쓰지 않는다 |
 | `axioth store` | 큰 자료용 디스크 저장소(네이티브 Oxigraph)를 설치하고 이 프로젝트에서 쓸지 정한다. 안 써도 된다 | `install`을 실행했을 때만 Oxigraph의 공식 GitHub 릴리스에서 받는다 |
+| `axioth desktop install` | Linux에서 Workspace의 앱 열기와 계정 연결을 등록한다 | 등록은 이 컴퓨터에서만 한다 |
 | `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 API를 연다. 지표 변경은 별도 허가가 필요하다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
 | `axioth mcp` | 에이전트(Claude Code, Claude Desktop, Cursor)가 모델과 로컬 그래프를 읽는 MCP 서버. 행 값은 기본으로 내주지 않는다 | 쓰지 않는다. 어떤 LLM도 부르지 않는다 |
 | `axioth serve --llm`, `axioth llm` | 켰을 때만: 짝지은 페이지가 보낸 글 하나를 **내 AI**(이 컴퓨터에 깔고 로그인해 둔 Codex·Claude Code, ChatGPT 로그인, 내가 넣은 API 키, 로컬 모델)로 실행해 JSON 하나를 돌려준다. 기본은 꺼져 있다 | 내가 고른 AI의 제공자에게만, 내 자격으로 간다. Axioth의 서버로 가는 것은 없다 |
@@ -377,6 +378,7 @@ CI에서 쓰는 꼴이다. 프로젝트는 `AXIOTH_PROJECT`나 `AXIOTH_DSN`으�
 
 | 명령 | 하는 일 |
 | --- | --- |
+| `axioth desktop install` | Linux에서 Workspace의 앱 열기와 계정 연결을 등록한다 | 등록은 이 컴퓨터에서만 한다 |
 | `axioth serve` | http://127.0.0.1:17880 에 연다 |
 | `axioth serve --allow-origin http://127.0.0.1:3178` | 개발 중인 페이지의 출처를 더한다 |
 
@@ -769,6 +771,7 @@ Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모�
 | --- | --- |
 | `axioth mcp` | 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다 |
 | `axioth mcp --allow-rows` | 행 값을 돌려주는 도구까지 켠다(아래) |
+| `axioth desktop install` | Linux에서 Workspace의 앱 열기와 계정 연결을 등록한다 | 등록은 이 컴퓨터에서만 한다 |
 | `axioth serve` | 같은 도구를 http://127.0.0.1:17880/mcp 로도 연다(로컬 토큰이 필요하다) |
 | `axioth mcp token` | 그 토큰을 보인다. 없으면 만든다 |
 
@@ -1123,3 +1126,18 @@ pnpm test
 디스크 저장소의 테스트는 엔진 파일을 스스로 받지 않는다. `axioth store install`이 놓은 파일을 `AXIOTH_TEST_OXIGRAPH`로 주면 돈다. `AXIOTH_TEST_STORE=native`를 함께 주면 적재본을 만들어 쓰는 다른 테스트도 디스크 저장소로 돈다.
 
 테스트는 실제 홈 폴더를 읽거나 쓰지 않는다. 이 패키지의 모든 테스트 파일은 `./helpers/guard.mjs`를 맨 먼저 불러온다: HOME과 지금 폴더를 임시 폴더로 바꾸고, 토큰과 접속 정보의 환경 변수를 지우고, 자식 프로세스가 실제 홈의 `.axioth`에 닿을 자리에서 뜨면 막는다. 빠뜨린 파일이 있으면 `guard.test.mjs`가 실패한다.
+
+## Workspace에서 내 ChatGPT와 Claude 계정 쓰기
+
+Linux의 그래픽 세션에서 한 번 `axioth desktop install`을 실행한다. 기본 출처는 `https://workspace.axioth.com`이다. 개발 환경에서는 예를 들어 `axioth desktop install --origin http://localhost:3317`로 한 출처를 지정한다. 다시 설치하면 이전 등록을 교체한다. 신뢰하는 출처와 컴퓨터에서만 등록한다. 설치된 Node나 CLI 경로가 바뀌면 다시 등록한다.
+
+1. Workspace에서 앱 열기를 누르고 브라우저에서 Axioth와 로컬 네트워크 접근을 허용한다. 시스템 승인창의 출처와 여덟 글자가 화면과 일치할 때만 Allow를 누른다. 다른 사이트도 앱 열기를 요청할 수 있다.
+2. 승인한 브라우저는 12시간 동안 이 컴퓨터의 Codex와 Claude Code를 쓸 수 있다. 기억을 선택하면 30일 동안 재연결할 수 있다. `axioth llm browsers`에서 확인하고 `axioth llm browsers forget 이름`으로 해제한다. 앱은 127.0.0.1의 17881~17900 중 빈 포트를 쓰고 세션이 끝나면 종료한다.
+3. 로그인돼 있으면 그대로 쓴다. 로그인이 필요하면 Workspace의 로그인 버튼을 누르고 시스템 창에서 승인한다. [Codex](https://developers.openai.com/codex/cli/reference/)는 `codex login`, [Claude Code](https://code.claude.com/docs/en/cli-reference)는 `claude auth login --claudeai`를 실행한다. 로그인 주소나 CLI 출력은 Workspace로 보내지 않는다. 중단하려면 Workspace에서 취소한다. 로그인 탭만 닫으면 CLI가 종료를 알리지 않을 수 있어 최대 5분 뒤 중단한다. 로그인 확인은 모델을 호출하지 않는다. 모델 실행은 요금제 사용량을 소모한다.
+
+### 연결 복구
+
+- Linux의 X11 또는 XWayland, xmessage(x11-utils), xdg-mime 또는 gio가 필요하다. 그래픽 세션의 PATH에서 codex와 claude가 보여야 한다. 앱이 안 열리면 브라우저의 외부 앱 열기와 로컬 네트워크 권한을 확인한다. 앱 미설치와 브라우저 차단은 웹에서 확실히 구별할 수 없다.
+- 설치되지 않은 CLI는 공식 설치 안내에 따라 설치하고 앱을 다시 연다. Codex는 위에서 설명한 격리와 버전 조건을 그대로 적용한다. keyring 전용 로그인은 격리 안에서 보이지 않는다. 키 방식이나 판별할 수 없는 인증은 계정 연결로 쓰지 않는다. 만료는 CLI가 알리거나 실행이 인증 오류로 끝나야 알 수 있다.
+- macOS, Windows, 그래픽 세션 없는 Linux 또는 브라우저 차단 환경에서는 공식 CLI로 로그인한 다음 `axioth serve --llm`과 기존 코드 입력을 쓴다. Codex 실행은 격리를 지원하는 Linux에서만 가능하다. 공식 CLI가 브라우저를 열지 못해도 터미널에서 위 로그인 명령을 실행할 수 있다.
+- 앱 실행 주소에는 일회용 페어링 비밀이 있다. 이 주소를 복사하거나 로그에 남기지 않는다. OS의 프로토콜 처리기와 실행 직후의 프로세스 인자를 볼 수 있는 로컬 프로그램을 신뢰해야 한다. 미승인 요청은 거절하고 예상하지 않은 로그인 창은 닫는다.
