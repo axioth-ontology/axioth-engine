@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 assert.equal(process.platform, 'win32');
@@ -35,8 +35,13 @@ async function waitForHelper(expected) {
 }
 
 try {
-  mkdirSync(join(dir, 'versions/qa'), { recursive: true });
-  execFileSync('tar.exe', ['-xzf', resolve(process.argv[2]), '--strip-components', '1', '-C', join(dir, 'versions/qa')]);
+  const cwd = join(dir, 'versions/qa');
+  mkdirSync(cwd, { recursive: true });
+  // Git Bash's tar interprets the drive letter as a remote host. Keep paths
+  // out of tar arguments so the system code page cannot corrupt user names.
+  execFileSync(join(process.env.SystemRoot, 'System32/tar.exe'), ['-xzf', '-', '--strip-components', '1'], {
+    cwd, input: readFileSync(process.argv[2]),
+  });
   writeFileSync(join(dir, 'axioth.cmd'), '@node "%~dp0versions\\qa\\bin\\axioth.mjs" %*\r\n');
   start('on', '--origin', origin);
   let address = await waitForHelper(true);
