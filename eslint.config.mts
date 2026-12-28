@@ -1,5 +1,5 @@
 // 린트: eslint의 권장 규칙 가운데 고장을 찾는 것만 쓴다(없는 이름, 쓰지 않는 변수, 닿지 않는 코드 등).
-// 꾸밈과 정규식의 표기 취향은 보지 않는다. TypeScript 파일은 타입 검사(pnpm run typecheck)가 본다.
+// 꾸밈과 정규식의 표기 취향은 보지 않는다. TypeScript 원본은 tsc로 검사하고, 생성된 모듈에는 아래 규칙을 적용한다.
 import js from '@eslint/js';
 import globals from 'globals';
 

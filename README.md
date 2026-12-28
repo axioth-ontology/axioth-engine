@@ -102,6 +102,8 @@ Answers are the same with either store. Nothing is downloaded or switched unless
 
 ## Develop
 
+Edit `.mts` and `.ts` files. Installation and test scripts build them with strict TypeScript. Run `pnpm run build` after edits before invoking Node directly. The six generated `.mjs` files tracked under `packages/core/src` support Workspace pinning by Git commit. Commit their rebuilt output with the source.
+
 ```sh
 pnpm install
 pnpm test
