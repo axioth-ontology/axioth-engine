@@ -66,12 +66,12 @@ window.addEventListener('message',e=>{
   el('remote').hidden=false;el('remote').style.display='block';
   el('remote').append(' ('+remote.map(f=>f.path).join(', ')+')');
 });
-const errors={no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
+const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
 async function send(action){
   if(el('fields').disabled)return;
   el('fields').disabled=el('check').disabled=el('approve').disabled=true;
   if(action==='check'){ticket=null;el('approve').hidden=true;}
-  show(action==='check'?'저장한 연결과 매핑을 점검하고 있습니다…':'승인 중…');
+  show(action==='restore'?'그래프와 색인을 복원하고 있습니다. 대용량은 몇 분 걸릴 수 있습니다…':action==='check'?'저장한 연결과 매핑을 점검하고 있습니다…':'승인 중…');
   try{
     const body=action==='restore'?{}:action==='approve'?{ticket}:{files,base:el('base').value,sample:el('sample').checked,emptyAsNull:el('empty').checked};
     const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,action,...body})});

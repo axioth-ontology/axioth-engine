@@ -7,6 +7,7 @@ import type { ReadOnlySession } from '../db/session.mjs';
 type Session = Pick<ReadOnlySession, 'query' | 'queryText' | 'reassert'>;
 interface RunOptions {
   batch?: number;
+  checkRow?: (step: number, quads: R2rmlQuad[]) => void;
   signal?: AbortSignal;
   emptyAsNull?: boolean;
   line?: (quad: R2rmlQuad) => string;
@@ -75,7 +76,7 @@ export async function checkPlan(session: Session, steps: readonly PlanStep[]): P
  * @returns {Promise<{ map: string, rows: number, quads: number, skipped?: { column: string, datatype: string, reason?: 'infinity' | 'bc', rows: number }[] }[]>} 단계마다 읽은 행 수와 낸 쿼드 수.
  *   skipped: 데이터타입이 담지 못해 뺀 값이 있으면, 열과 데이터타입과 까닭마다 몇 행인가. reason이 없으면 유한하지 않은 수, infinity와 bc는 무한대와 기원전인 날짜
  */
-export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
+export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { checkRow, batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
   const kinds = await checkPlan(session, steps);
   const counts: PlanCount[] = [];
   for (const [i, step] of steps.entries()) {
@@ -107,6 +108,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
           if (e instanceof Error) e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`;
           throw e;
         }
+        if (step.classStep) checkRow?.(i, quads);
         count.rows++;
         count.quads += quads.length;
         for (const q of quads) text += line(q);

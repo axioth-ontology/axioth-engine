@@ -13,6 +13,8 @@ import { skip, sql, tempDatabase } from './helpers/pg.mjs';
 test('only restricted relational statements can reach load preflight', async () => {
   const check = (sql: string) => checkStatements([{ sql, views: [] }]);
   await check('SELECT id, lower(name) FROM books');
+  await check('SELECT *, ROW_NUMBER() OVER () AS __axioth_row, rtrim(code) AS trimmed FROM "public"."books"');
+  await assert.rejects(check('SELECT ROW_NUMBER() OVER (ORDER BY pg_sleep(1)) FROM books'));
   for (const text of ['SELECT pg_sleep(1)', 'SELECT * FROM pg_catalog.pg_authid', 'SELECT 1; SELECT 2',
     "SELECT set_config('x','y',true)", 'SELECT * INTO other FROM books', 'SELECT public.lower(name) FROM books',
     'WITH x AS (DELETE FROM books RETURNING id) SELECT * FROM x', 'SELECT id::regproc FROM books']) await assert.rejects(check(text));

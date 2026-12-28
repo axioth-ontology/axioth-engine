@@ -52,7 +52,7 @@ export class NoHierarchy extends Error {}
  * @param {string} dir 적재본 보관 폴더
  * @param {{ timeoutSeconds: number, startSeconds?: number, hierarchySeconds?: number }} options hierarchySeconds: 범위 hierarchy의 사실을 처음 만들 때의 시간 제한
  */
-export function graphHost(dir: string, { timeoutSeconds, pinned, startSeconds = 600, hierarchySeconds = 120 }: { timeoutSeconds: number; pinned?: string; startSeconds?: number; hierarchySeconds?: number }) {
+export function graphHost(dir: string, { timeoutSeconds, pinned, modelSeconds = timeoutSeconds, startSeconds = 600, hierarchySeconds = 120 }: { timeoutSeconds: number; modelSeconds?: number; pinned?: string; startSeconds?: number; hierarchySeconds?: number }) {
   /** @type {{ id: string, manifest: object, worker: Worker, busy: boolean, queue: Function[], dead: boolean, pending: Map<number, { resolve: Function, reject: Function }>, seq: number } | null} */
   let active: Slot | null = null;
   let switching: Promise<Slot> | null = null; // 갈아타는 중이면 그 약속
@@ -154,7 +154,7 @@ export function graphHost(dir: string, { timeoutSeconds, pinned, startSeconds = 
         if ((await readCurrent(dir))?.id !== slot.id) throw { status: 409, error: 'load_changed' };
       }
       const load = describe(slot.manifest);
-      if (args?.scope !== 'hierarchy') return { result: await run(slot, op, args), load };
+      if (args?.scope !== 'hierarchy') return { result: await run(slot, op, args, op === 'model' ? modelSeconds : timeoutSeconds), load };
       // 처음이면 계층의 사실을 만든다. 질의의 시간에 넣지 않는다. 둘을 함께 줄 세운다: 그 사이에 적재본이 바뀌어도 같은 일꾼이 답한다.
       const refuse = (why: string): never => { throw new NoHierarchy(`이 적재본에서는 계층으로 얻은 사실만 따로 볼 수 없습니다: ${why}. 범위를 all이나 asserted로 물으세요.`); };
       if (tooSlow.has(slot.id)) refuse(`${hierarchySeconds}초 안에 만들지 못했습니다`);
