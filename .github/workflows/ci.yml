@@ -3,6 +3,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [dev]
 
@@ -67,6 +68,8 @@ jobs:
           echo "AXIOTH_TEST_OXIGRAPH_REQUIRED=1" >> "$GITHUB_ENV"
       - name: 의존성 라이선스
         run: pnpm run licenses
+      - name: Workspace 동기화용 모듈이 소스와 일치하는지 확인
+        run: git diff --exit-code -- packages/core/src
       - name: 타입 검사
         run: pnpm run typecheck
       - name: 린트
@@ -82,7 +85,7 @@ jobs:
         run: pnpm run test:scripts
 
   # 따라 하기 문서(docs/tutorial.md)의 명령을 문서에서 뽑아 빈 HOME에서 그대로 실행하고, 적힌 출력과 견준다. 샘플 DB를 Docker로 띄우므로 Linux에서만 돈다.
-  # 의존성을 먼저 설치하지 않는다: 문서의 설치 줄이 스스로 한다.
+  # 검사기를 컴파일한다. 문서의 설치 줄은 별도의 빈 HOME에서 새로 복제해 검증한다.
   tutorial:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -92,6 +95,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: pnpm install --frozen-lockfile
       - run: node scripts/validate/tutorial.mjs
 
   # axioth CLI의 배포물(docs/cli-distribution.md): 한 번 만들고, 같은 파일을 세 운영체제에서 저장소 밖의 빈 폴더와 빈 HOME으로 돌린다.
@@ -147,7 +151,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       # 검사하는 쪽이 쓰는 것(표를 만드는 pg, 짝짓기). 배포물은 이것을 쓰지 않는다.
-      - run: pnpm install --frozen-lockfile --filter axioth...
+      - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
           name: axioth-cli
