@@ -6,3 +6,9 @@ node_modules
 dist/
 # W3C R2RML 테스트 케이스 (packages/axioth/test/w3c/suite.mjs가 받는다)
 .cache/
+
+# Generated ES modules beside TypeScript sources
+*.mjs
+packages/core/src/ddl.js
+packages/core/src/draft.js
+packages/core/src/cq/board-client.js

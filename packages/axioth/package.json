@@ -22,7 +22,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "pnpm -w run build && node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@axioth/core": "workspace:*",

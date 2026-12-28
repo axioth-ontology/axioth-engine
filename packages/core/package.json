@@ -24,7 +24,7 @@
   },
   "files": ["src", "LICENSE"],
   "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test \"test/*.test.mjs\"" },
+  "scripts": { "test": "pnpm -w run build && node --test \"test/*.test.mjs\"" },
   "dependencies": { "n3": "^2.13.12", "rdf-validate-shacl": "^0.7.0", "rdfxml-streaming-parser": "^3.3.0" },
   "devDependencies": { "oxigraph": "^0.5.13" },
   "license": "MIT"

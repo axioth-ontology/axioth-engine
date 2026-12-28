@@ -102,6 +102,8 @@ axioth store use native
 
 ## 개발
 
+`.mts`와 `.ts` 파일을 수정합니다. 설치와 테스트 때 strict TypeScript로 빌드합니다. 수정 뒤 Node로 직접 실행하려면 먼저 `pnpm run build`를 실행하세요. Workspace가 Git 커밋에서 가져가는 `packages/core/src`의 생성 파일 6개(`.mjs`)는 원본과 함께 커밋합니다.
+
 ```sh
 pnpm install
 pnpm test
