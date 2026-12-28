@@ -1,3 +1,4 @@
+import { defaultGraphs } from './graph-store.mjs';
 import { DataFactory } from 'n3';
 
 interface Lexer {
@@ -183,7 +184,7 @@ export function rewriteQuery(sparql: string, { graphs, maxRows }: { graphs: stri
   const write = () => new sparqljs.Generator({ indent: '' }).stringify(top);
   if (checkQuery(write(), { forms: ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE'], maxLength: Infinity })) throw new Unreadable('읽는 질의로 다시 쓰지 못했습니다');
   const nodes = graphs.map((value) => DataFactory.namedNode(value));
-  top.from = { default: nodes, named: nodes };
+  top.from = { default: defaultGraphs(graphs).map(value => DataFactory.namedNode(value)), named: nodes };
   const written = write();
   // 만든 글을 다시 읽으면 같은 나무여야 한다. 우리가 모르는 잘못이 더 있어도 틀린 답이 아니라 오류가 된다.
   const again = read(written);

@@ -2,7 +2,7 @@ import { IncompleteLoad, rowCoverage } from './coverage.mjs';
 import { storageError } from '../storage-error.mjs';
 import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import { graphMapCount, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
+import { planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { quadLine, type Term } from '@axioth/core/r2rml-values';
 import { version } from '../build-info.mjs';
 import { describe, scrub, type Connection, type ResolvedConnection } from '../db/connections.mjs';
@@ -46,12 +46,9 @@ export function prepareLoad({ found, mappings, base, limitRows, values = {} }: P
   const { files: modelFiles_, hash: modelHash } = modelPartsOf(found);
 
   const mapping = readR2rml(mappings);
-  // 1단계에서는 모든 사실을 적재본의 그래프 하나에 넣는다. 매핑의 그래프 맵은 쓰지 않는다.
-  const steps = planR2rml(mapping, { base, only: values.only ?? [], limitRows, graphs: false });
+  const steps = planR2rml(mapping, { base, only: values.only ?? [], limitRows });
   if (!steps.length) throw new Error('실행할 TriplesMap이 없습니다.');
   const warnings = [];
-  const graphMaps = graphMapCount(mapping);
-  if (graphMaps) warnings.push(`매핑의 그래프 맵 ${graphMaps}개는 쓰지 않았습니다. 모든 사실을 이 적재본의 그래프 하나에 넣습니다.`);
   if (limitRows) warnings.push(`표본 적재입니다: 논리 테이블마다 앞의 ${limitRows.toLocaleString('en')}행만 읽었습니다. 건수와 관계가 전체와 다릅니다.`);
   if (values.only?.length) warnings.push(`TriplesMap ${values.only.join(', ')}만 실행했습니다.`);
   if (!modelFiles_.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 적재했습니다.');
@@ -93,7 +90,9 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e instanceof Error ? e.message : String(e)}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
     }
 
-    // 1. 원본 사실: 실행기가 낸 쿼드를 이 적재본의 그래프로 옮겨 쓴다. 빈 노드 이름에는 적재본 ID를 붙여 다른 적재본과 겹치지 않게 한다.
+    // The load graph is the deduplicated union for inference and unscoped reads.
+    // Preserve mapped memberships separately for GRAPH, including after restore.
+    const namedGraphs = new Set<string>();
     const graph: Term = { type: 'iri', value: dataGraph(id) };
     const scope = id.replace(/[^A-Za-z0-9]/g, '') + '_';
     const scoped = (t: Term): Term => (t.type === 'blank' ? { type: 'blank', value: scope + t.value } : t);
@@ -107,9 +106,16 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       try {
         counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, {
           progress: report.progress, stage: report.progress && (name => { report.stage = name; }),
-          checkRow: coverage?.check, signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
+          checkRow: coverage?.check, signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => {
+            const triple = { s: scoped(q.s), p: q.p, o: scoped(q.o) };
+            const union = quadLine({ ...triple, g: graph });
+            if (!q.g) return union;
+            if (q.g.value.startsWith('urn:axioth:')) throw new Error('urn:axioth:는 내부 그래프에 예약되어 있습니다.');
+            namedGraphs.add(q.g.value);
+            return union + quadLine({ ...triple, g: q.g });
+          } }));
       } finally { await coverage?.close(); }
-      if (coverage && counts.some(c => c.skipped?.length)) throw new IncompleteLoad();
+      if (coverage && counts.some(c => c.skipped?.some(s => s.reason !== 'empty'))) throw new IncompleteLoad();
     } catch (e) {
       if (local && (e instanceof IncompleteLoad || storageError(e) ||
           (e instanceof Error && 'code' in e && e.code === '42501'))) throw e;
@@ -157,7 +163,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       model: { hash: 'sha256:' + modelHash, graph: modelPart.triples ? modelGraph(modelHash.slice(0, 16)) : null, files: await fileHashes(modelFiles_), triples: modelDistinct },
       executor: 'axioth ' + (await version()), store: store.engine,
       ...(values.only?.length ? { only: values.only } : {}), ...(limitRows ? { limitRows } : {}),
-      graph: dataGraph(id), maps,
+      graph: dataGraph(id), ...(namedGraphs.size ? { namedGraphs: [...namedGraphs].sort() } : {}), maps,
       // emitted: 실행기가 낸 줄 수(같은 사실이 여러 번 나올 수 있다). distinct: 저장소에 들어간 서로 다른 사실의 수.
       // derived: 추론으로 얻은 사실의 수(원본에 없는 것만).
       triples: { emitted, distinct, derived: inferred.inference.derived },

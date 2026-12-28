@@ -26,9 +26,9 @@ export interface TriplesMap {
 }
 export interface Mapping { maps: TriplesMap[] }
 export interface MappingFile { path: string; text: string }
-export type SkipReason = 'number' | 'infinity' | 'bc';
+export type SkipReason = 'empty' | 'number' | 'infinity' | 'bc';
 export type Skip = (column: string, datatype: string, reason: SkipReason) => void;
-type Cell = { text: string; kind: string };
+type Cell = { text: string; kind: string; emptyAsNull?: boolean };
 type Get = (column: string) => Cell | null;
 type Read = (index: number) => Cell | null;
 type Bound = (read: Read, skip?: Skip) => Term | null;
@@ -39,7 +39,7 @@ export interface PlanStep {
   sql: string;
   columns: string[];
   views: string[];
-  quads(row: (string | null)[], kinds: string[], skip?: Skip): R2rmlQuad[];
+  quads(row: (string | null)[], kinds: string[], skip?: Skip, emptyAsNull?: boolean): R2rmlQuad[];
 }
 export interface PlanOptions { base?: string; only?: readonly string[]; limitRows?: unknown; graphs?: boolean }
 
@@ -354,12 +354,22 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
       const bind = (map: TermMap, alias: string): Bound => {
         const index = new Map(columnsOf(map).map((c) => [c, ref(alias, c)]));
         const gen = generator(map, base);
-        return (read, skip) => gen((column) => read(index.get(column) ?? -1), skip);
+        // Keep the original substitution in composite resource templates.
+        // A real SQL NULL still suppresses the term, as does an entirely empty key.
+        const composite = map.kind === 'template' && map.termType !== 'Literal' && index.size > 1;
+        return (read, skip) => gen((column) => {
+          const cell = read(index.get(column) ?? -1);
+          if (!cell?.emptyAsNull || cell.text !== '') return cell;
+          if (composite && [...index.values()].some(i => read(i)?.text)) return cell;
+          if (map.kind !== 'constant' && map.termType === 'Literal')
+            skip?.(column, map.datatype ?? 'http://www.w3.org/2001/XMLSchema#string', 'empty');
+          return null;
+        }, skip);
       };
       const sql = () => `SELECT ${refs.length ? refs.map((r, i) => `${r} AS c${i}`).join(', ') : '1 AS c0'}\nFROM ${fromClause}${where ? '\nWHERE ' + where : ''}`;
       return { bind, sql, columns: () => (refs.length ? [...refs] : ['1']) };
     };
-    const reader = (row: (string | null)[], kinds: string[]): Read => (i) => (row[i] === null || row[i] === undefined ? null : { text: row[i], kind: kinds[i] });
+    const reader = (row: (string | null)[], kinds: string[], emptyAsNull?: boolean): Read => (i) => (row[i] === null || row[i] === undefined ? null : { text: row[i], kind: kinds[i], emptyAsNull });
 
     // 1. TriplesMap 자신의 질의: 주어, 클래스, 참조가 아닌 목적어, 조인 조건 없는 참조(같은 행에서 부모의 주어를 만든다).
     const main = query(from(tm.logical, 't', limitRows));
@@ -372,8 +382,8 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
     }));
     steps.push({
       classStep: tm.subject.classes.length > 0, map: tm.name, sql: main.sql(), columns: main.columns(), views: 'sql' in tm.logical ? [tm.logical.sql] : [],
-      quads(row, kinds, skip) {
-        const read = reader(row, kinds);
+      quads(row, kinds, skip, emptyAsNull) {
+        const read = reader(row, kinds, emptyAsNull);
         const quads: R2rmlQuad[] = [];
         const s = subject(read);
         if (!s) return quads;
@@ -404,8 +414,8 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
         const object = join.bind(stripGraphs(parent.subject), 'parent');
         steps.push({
           joinStep: true, map: tm.name, sql: join.sql(), columns: join.columns(), views: [tm.logical, parent.logical].filter((l) => 'sql' in l).map((l) => l.sql),
-          quads(row, kinds) {
-            const read = reader(row, kinds);
+          quads(row, kinds, _skip, emptyAsNull) {
+            const read = reader(row, kinds, emptyAsNull);
             const quads: R2rmlQuad[] = [];
             const s = childSubject(read), obj = object(read);
             if (!s || !obj) return quads;

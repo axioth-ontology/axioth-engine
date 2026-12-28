@@ -127,7 +127,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
         // 한 값을 여러 술어가 쓰더라도 한 번만 센다.
         const left = new Set<string>();
         try {
-          quads = step.quads(emptyAsNull ? row.map(value => value === '' ? null : value) : row, kinds[i], (column, datatype, reason) => {
+          quads = step.quads(row, kinds[i], (column, datatype, reason) => {
             const key = JSON.stringify([column, datatype, reason]);
             if (left.has(key)) return;
             left.add(key);
@@ -135,7 +135,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
             const previous = skipped.get(key);
             if (previous) previous.rows++;
             else skipped.set(key, { column, datatype, ...(reason === 'number' ? {} : { reason }), rows: 1 });
-          });
+          }, emptyAsNull);
         } catch (e) {
           if (e instanceof Error) e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`;
           throw e;
@@ -161,6 +161,8 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
   return counts;
 }
 
-const LEFT_OUT = { number: '유한하지 않은 수(NaN, Infinity, -Infinity)', infinity: '무한대인 날짜(infinity, -infinity)', bc: '기원전 날짜' };
+const LEFT_OUT = { empty: '빈 문자열', number: '유한하지 않은 수(NaN, Infinity, -Infinity)', infinity: '무한대인 날짜(infinity, -infinity)', bc: '기원전 날짜' };
 /** 뺀 값을 알리는 글: 어느 TriplesMap의 어느 열에서 몇 개인가. 값이 있던 행은 적지 않는다. @param {Awaited<ReturnType<typeof runPlan>>} counts */
-export const skippedWarnings = (counts: readonly PlanCount[]) => counts.flatMap((c) => (c.skipped ?? []).map((s) => `${c.map}의 열 ${s.column}: ${LEFT_OUT[s.reason ?? 'number']} ${s.rows.toLocaleString('en')}개를 ${s.datatype.replace('http://www.w3.org/2001/XMLSchema#', 'xsd:')}로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.`));
+export const skippedWarnings = (counts: readonly PlanCount[]) => counts.flatMap((c) => (c.skipped ?? []).map((s) => s.reason === 'empty'
+  ? `${c.map}의 열 ${s.column}에서 설정에 따라 빈 문자열 ${s.rows.toLocaleString('en')}개를 리터럴에서 제외했습니다.`
+  : `${c.map}의 열 ${s.column}: ${LEFT_OUT[s.reason ?? 'number']} ${s.rows.toLocaleString('en')}개를 ${s.datatype.replace('http://www.w3.org/2001/XMLSchema#', 'xsd:')}로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.`));

@@ -21,7 +21,7 @@ import { modelQuads } from '../inference.mjs';
 import { dataDir } from '../loads.mjs';
 import { checkPlan } from '../r2rml/execute.mjs';
 import { graphHost } from './graph-host.mjs';
-import { checkStatements } from './load-policy.mjs';
+import { checkStatements, qualifyTables } from './load-policy.mjs';
 import { loadPage } from './load-page.mjs';
 
 const reply = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -106,7 +106,8 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       const { steps } = prepared;
       if (!steps.length || steps.length > 1000) return fail('mapping');
       error = 'unsafe';
-      const labels = await checkStatements(steps);
+      const references = new Map<string, { name: string; offset: number }[]>();
+      const labels = await checkStatements(steps, references);
       error = 'missing';
       const conn = await vault.load(key) ?? (db && await resolveConnection(db));
       if (!conn) return fail('missing');
@@ -116,6 +117,8 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
         error = 'role';
         await checkRole(session);
         error = 'schema';
+        const resolved = await qualifyTables(session, steps, references);
+        if (resolved.length) prepared.tables = [...new Set([...prepared.tables.filter(t => t.includes('.')), ...resolved])];
         await checkPlan(session, steps);
       } finally { await session.close(); }
       const id = randomBytes(32).toString('base64url');
