@@ -16,10 +16,9 @@ const KEYWORD = /^(?:INSERT|DELETE|LOAD|CLEAR|DROP|CREATE|ADD|MOVE|COPY|WITH|SER
  * 문법대로면 접두어 이름이지만, 그것을 낱말과 이름으로 끊어 읽는 엔진이 있다.
  */
 export function bare(query) {
-    return String(query)
-        .replace(/<[^<>"{}|^`\\\x00-\x20]*>|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|#[^\n]*/g, 
     // 이름 안에서는 역슬래시로 글자를 적는다(ex:a\#). 그 #은 주석의 시작이 아니다: 주석으로 보고 줄 끝까지 지우면 뒤의 낱말이 숨는다.
-    (m) => (m[0] === '#' ? ' ' : m[0] === '<' ? '<>' : m[0] === '\\' ? '_' : '""'))
+    return String(query)
+        .replace(/<[^<>"{}|^`\\\x00-\x20]*>|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|#[^\n]*/g, (m) => (m[0] === '#' ? ' ' : m[0] === '<' ? '<>' : m[0] === '\\' ? '_' : '""'))
         // Variables and prefixed names can spell a keyword (?from, km:add); they are not one.
         .replace(/[?$]\w+|(?<![\w:])([A-Za-z][\w-]*)?:[A-Za-z_][\w.-]*/g, (m, prefix) => (prefix && KEYWORD.test(prefix) ? ` ${prefix} _ ` : ' _ '));
 }
