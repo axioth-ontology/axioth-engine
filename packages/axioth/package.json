@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@axioth/core": "workspace:*",
+    "libpg-query": "18.3.0",
     "n3": "^2.13.12",
     "oxigraph": "^0.5.13",
     "pg": "^8.23.1",

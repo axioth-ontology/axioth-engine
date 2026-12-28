@@ -121,11 +121,11 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
   const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
   /** 토큰 하나를 내준다. 짝지은 것과 다시 연결한 것의 자리는 따로 센다(탭을 여러 번 열어도 짝지은 연결이 밀려나지 않게). */
-  const grant = (origin, scopes, ms, { memory = null, reconnected = false, database = null } = {}) => {
-    const same = sessions.filter((s) => s.reconnected === reconnected && Boolean(s.database) === Boolean(database));
+  const grant = (origin, scopes, ms, { memory = null, reconnected = false, database = null, localLoad = null } = {}) => {
+    const same = sessions.filter((s) => Boolean(s.localLoad) === Boolean(localLoad) && s.reconnected === reconnected && Boolean(s.database) === Boolean(database));
     if (same.length >= (reconnected ? RECONNECT.sessions : PAIRING.sessions)) { sessions = sessions.filter((s) => s !== same[0]); onEnd(same[0]); }
     const token = b64url(random(32)), expires = now() + ms;
-    sessions.push({ hash: sha256(token), origin, scopes, expires, memory, reconnected, database });
+    sessions.push({ hash: sha256(token), origin, scopes, expires, memory, reconnected, database, localLoad });
     return { token, expiresAt: new Date(expires).toISOString() };
   };
   /** 이 기억에 기댄 세션을 모두 끝낸다. */
@@ -138,6 +138,13 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
   };
 
   return {
+    closeLoads: () => Promise.all(sessions.map(s => s.localLoad?.close())),
+    load(origin, localLoad) {
+      sweep();
+      if (!allowed.has(origin)) throw new Error('origin');
+      const scopes = ['graph:read', 'load:run'];
+      return { scopes, ...grant(origin, scopes, TOKEN_HOURS * 3600_000, { localLoad }) };
+    },
     database(origin, projectId, conn, sample) {
       sweep();
       if (!allowed.has(origin)) throw new Error('origin');

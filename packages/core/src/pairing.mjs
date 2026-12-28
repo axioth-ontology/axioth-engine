@@ -560,3 +560,68 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
     throw new PairingError('unavailable', '앱 설치와 로컬 네트워크 권한을 확인하세요.');
   } finally { recovery?.dispose?.(); popup.close(); }
 }
+const address = port => 'http://' + serveAuthority(port);
+const local = { redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' };
+const problem = kind => Object.assign(new Error(kind), { kind });
+
+export async function loadEngines(preferred, signal) {
+  const ports = new Set([...preferred, ...Array.from({ length: 21 }, (_, i) => DEFAULT_PORT + i)]);
+  const found = await Promise.all([...ports].filter(p => Number.isInteger(p) && p >= 1024 && p <= 65535).map(async port => {
+    try {
+      const response = await fetch(address(port) + '/v1/status?localLoad=1', {
+        ...local, signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+      });
+      const status = response.ok && await response.json();
+      if (status.name === 'axioth' && status.localLoad === true && status.api === 1) return { port, platform: status.dbPlatform, background: status.dbBackground };
+    } catch { /* unused port or origin refused */ }
+  }));
+  return found.filter(Boolean).sort((a, b) => Number(!preferred.includes(a.port)) - Number(!preferred.includes(b.port)) ||
+    (preferred.includes(a.port) ? 0 : Number(!a.background) - Number(!b.background)));
+}
+
+export function approval({ projectId, port, base, files, signal }) {
+  const origin = address(port);
+  if (signal.aborted) throw problem('cancelled');
+  const params = new URLSearchParams({ origin: location.origin, projectId, base: base || 'https://example.org/data/' });
+  const popup = window.open(origin + '/load-helper?' + params, '_blank', 'popup,width=620,height=780');
+  if (!popup) throw problem('popup');
+  return new Promise((resolve, reject) => {
+    let ready = false;
+    function finish(error, token) {
+      clearInterval(timer);
+      window.removeEventListener('message', receive);
+      signal.removeEventListener('abort', cancel);
+      popup.close();
+      if (error) reject(problem(error));
+      else resolve({
+        port, scopes: ['graph:read'],
+        fetch(path, init = {}) {
+          const url = new URL(path, origin);
+          if (url.origin !== origin || !url.pathname.startsWith('/v1/')) throw problem('expired');
+          return fetch(url, {
+            ...init, ...local,
+            headers: { ...init.headers, Authorization: 'Bearer ' + token, 'X-Axioth-Project': projectId },
+          });
+        },
+      });
+    }
+    function receive(event) {
+      const data = event.data;
+      if (event.source !== popup || event.origin !== origin || data?.projectId !== projectId) return;
+      if (data.type === 'axioth:load-ready') {
+        ready = true;
+        if (files.length) popup.postMessage({ type: 'axioth:load-files', projectId, files }, origin);
+      }
+      if (ready && data.type === 'axioth:load-approved' && typeof data.token === 'string' && data.token &&
+          Array.isArray(data.scopes) && ['graph:read', 'load:run'].every(s => data.scopes.includes(s))) finish(null, data.token);
+    }
+    const cancel = () => finish('cancelled');
+    const deadline = Date.now() + 20000;
+    const timer = setInterval(() => {
+      if (popup.closed) cancel();
+      else if (!ready && Date.now() > deadline) finish('offline');
+    }, 350);
+    window.addEventListener('message', receive);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}

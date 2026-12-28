@@ -89,11 +89,12 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
     res.on('close', () => { if (!res.writableEnded) gone.abort(); });
     try {
       // 본문은 정한 크기까지만 읽는다.
+      const max = req.url === '/load-helper' && req.headers.origin === 'http://127.0.0.1:' + bound ? 4 * 1024 * 1024 : MAX_BODY;
       const chunks = [];
       let size = 0;
       // 넘치면 더는 담지 않고 흘려보낸 뒤 413으로 답한다(중간에 끊으면 보내는 쪽은 이유를 모른다).
-      for await (const chunk of req) { size += chunk.length; if (size <= MAX_BODY) chunks.push(chunk); }
-      if (size > MAX_BODY) { res.writeHead(413, { 'content-type': 'application/json', connection: 'close' }).end('{"error":"too_large"}'); return; }
+      for await (const chunk of req) { size += chunk.length; if (size <= max) chunks.push(chunk); }
+      if (size > max) { res.writeHead(413, { 'content-type': 'application/json', connection: 'close' }).end('{"error":"too_large"}'); return; }
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
       const request = new Request(`http://${req.headers.host ?? '127.0.0.1'}${req.url}`, { method: req.method, headers, signal: gone.signal, ...(size ? { body: Buffer.concat(chunks) } : {}) });
@@ -131,7 +132,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
   // 기억된 브라우저는 LLM 실행을 켰을 때만 본다. 기억을 끊으면 그 연결이 돌리던 실행도 멈춘다.
   const memories = llm ? createMemories({ now, onNotice: log }) : null;
-  const gate = gatekeeper({ desktop, origins: allowed, port: bound, notify, now, memories, onEnd: (session) => { llm?.cancel(session, {}); llm?.stopLogin(session); }, scopes: desktop ? (llm ? ['llm:run'] : []) : SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
+  const gate = gatekeeper({ desktop, origins: allowed, port: bound, notify, now, memories, onEnd: (session) => { session.localLoad?.close(); llm?.cancel(session, {}); llm?.stopLogin(session); }, scopes: desktop ? (llm ? ['llm:run'] : []) : SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
   if (desktop) {
     handle = createApp({ desktop, port: bound, version: await version(), gate, dir, root, llm });
     const check = setInterval(() => gate.checkMemories().catch(() => {}), 2000);
@@ -140,6 +141,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
       port: bound, sessions: () => gate.counts().sessions,
       async close() {
         clearInterval(check);
+        await gate.closeLoads();
         server.closeAllConnections();
         await Promise.all([llm?.close(), new Promise(resolve => server.close(resolve))]);
       },
@@ -163,7 +165,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
     port: bound, moved: port === undefined && bound !== DEFAULT_PORT, origins: gate.origins, db, llm: Boolean(llm),
     tools: drivers.filter((d) => d.file !== undefined).map((d) => ({ id: d.id, file: d.file ?? null })), remembered: async () => (memories ? (await memories.list()).length : 0), pending: () => gate.counts().pending,
     // 도는 LLM 실행을 먼저 끊는다(자식 프로세스를 남기지 않는다).
-    async close() { clearInterval(timer); await llm?.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
+    async close() { clearInterval(timer); await gate.closeLoads(); await llm?.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); await graph.close(); },
   };
 }
 

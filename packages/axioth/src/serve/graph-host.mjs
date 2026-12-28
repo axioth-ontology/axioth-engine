@@ -17,7 +17,7 @@ export class NoHierarchy extends Error {}
  * @param {string} dir 적재본 보관 폴더
  * @param {{ timeoutSeconds: number, startSeconds?: number, hierarchySeconds?: number }} options hierarchySeconds: 범위 hierarchy의 사실을 처음 만들 때의 시간 제한
  */
-export function graphHost(dir, { timeoutSeconds, startSeconds = 600, hierarchySeconds = 120 }) {
+export function graphHost(dir, { timeoutSeconds, pinned, startSeconds = 600, hierarchySeconds = 120 }) {
   /** @type {{ id: string, manifest: object, worker: Worker, busy: boolean, queue: Function[], dead: boolean, pending: Map<number, { resolve: Function, reject: Function }>, seq: number } | null} */
   let active = null;
   let switching = null; // 갈아타는 중이면 그 약속
@@ -60,7 +60,7 @@ export function graphHost(dir, { timeoutSeconds, startSeconds = 600, hierarchySe
   /** 포인터를 읽어, 넣어 둔 것과 다르면 갈아탄다. 넣어 둔 것이 없으면 기다리고, 있으면 뒤에서 갈아탄다. */
   async function sync() {
     if (closed) throw new Error('닫혔습니다.');
-    const pointer = await readCurrent(dir);
+    const pointer = pinned ? { id: pinned } : await readCurrent(dir);
     // 포인터를 읽는 사이에 닫혔으면 일꾼을 띄우지 않는다: close()는 이미 지나가서 아무도 끝내지 않는다.
     if (closed) throw new Error('닫혔습니다.');
     if (!pointer?.id) { if (active && !active.dead) return active; throw new NoLoad('적재본이 없습니다. axioth load로 만드세요.'); }

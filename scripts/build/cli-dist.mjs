@@ -132,6 +132,7 @@ export async function dist({ out }) {
     const legal = notices([...new Set(inputs)]);
     const lib = path.join(work, 'lib');
     cpSync(path.join(realpathSync(path.join(CLI, 'node_modules/oxigraph')), 'node_bg.wasm'), path.join(lib, 'node_bg.wasm'));
+    cpSync(path.join(CLI, 'node_modules/libpg-query/wasm/libpg-query.wasm'), path.join(lib, 'libpg-query.wasm'));
     for (const f of ['board-tokens.css', 'board.css', 'board-client.js']) cpSync(path.join(CORE, 'src/cq', f), path.join(lib, f));
     // package.json이 있어서 npm install -g <이 파일>로도 놓을 수 있다. 의존성은 이미 들어 있으므로 적지 않는다.
     writeFileSync(path.join(work, 'package.json'), JSON.stringify({ name: pkg.name, version: pkg.version, private: true, description: pkg.description, type: 'module', bin: pkg.bin, exports: { '.': './lib/index.mjs', './package.json': './package.json' }, engines: pkg.engines, license: pkg.license }, null, 2) + '\n');
