@@ -70,10 +70,46 @@ Register a pin with `POST /v1/metrics/reference` and `{"id":"available_stock","v
 
 MCP exposes read operations only. List and definition omit checks, references and load IDs. Calculation and explanation require a person to enable row values. Matching masked fields or exceeding the project row cap refuses the entire result. MCP returns the result inside `structuredContent.data`. Its audit log records counts without arguments or results. In the same directory and environment, run `node "$engine" mcp` for stdio. Only use `--allow-rows` when the receiving AI service may see these values.
 
-## Calculation contract
+## Integer calculation contract
 
 - Use identifiers starting with an ASCII letter or underscore and continuing with letters, digits or underscores, up to 64 characters. Object prototype keys are reserved. Only bracketed field names joined by binary plus or minus are accepted, up to 32 terms and 512 characters. No functions, code, query fragments or constants are evaluated. For another example use `Sales`, dimension `day`, unit `USD` and `[gross] - [refund]`.
 - Class and property names match case-sensitive IRI tails after slash, hash or colon. Ambiguous namespaces, blank subjects, repeated values on a subject and nonliteral or language-tagged fields are rejected. Use one stable subject IRI per source record. RDF collapses identical triples. Distinct subjects at the same dimensions contribute independently, so deduplicate business keys upstream.
 - Supply exactly the declared 1–12 dimensions as strings. The reserved time dimension `asOf` requires an exact calendar date in YYYY-MM-DD. There is no nearest-date fallback. A missing dimension prevents safe filtering. No matches return 404. Every matched row needs the exact `unit` and all measures. Missing values never become zero. All measures share the row unit. Use integer lexical forms and safe integer totals. Express fractions in smaller units upstream.
 - The Engine sums each field across matching subjects before evaluating the linear expression. It rejects sample loads, truncated scans above 100,000 bindings and more than 10,000 matched subjects. Inference does not add stock. Source identity and measures come from the same query.
 - Run `axioth cq run --metrics --json` after refresh to check every confirmed version, including older pins. It emits IDs, load IDs and pass flags without row values and exits 1 on a regression. This separate mode leaves the ordinary CQ manifest and verdict records untouched. The repository tests run via `node --test packages/axioth/test/metrics.test.mjs packages/axioth/test/serve.test.mjs`.
+
+## Period ratios
+
+Use the same preview, confirmation, calculation, explanation and regression routes. For a return rate, send this preview body.
+
+```json
+{
+  "definition": {
+    "id": "return_rate", "version": 1, "title": "Return rate",
+    "type": "Orders", "unit": "%", "dimensions": ["shop"],
+    "formula": {
+      "kind": "ratio", "date": "day", "numerator": "returned",
+      "denominator": "sold", "inputUnit": "EA", "precision": 2
+    }
+  },
+  "dimensions": {"shop": "A"},
+  "period": {"start": "2024-02-28", "end": "2024-03-02"}
+}
+```
+
+The date and both measures are distinct property names outside the exact dimensions. Use `dimensions: []` in the definition and `dimensions: {}` in calls for a whole-class ratio. The required period includes both calendar dates (YYYY-MM-DD), up to 366 days. Integer formulas reject a period. Use the same dimensions and period with `{id, version}` for HTTP or MCP calculation and explanation.
+
+Each matching subject must have the declared input unit and two nonnegative safe integers. The Engine sums each field across the period, divides the totals, multiplies by 100 for `%` or 1 for dimensionless unit `1`, then rounds half up once to 0–6 decimal places. It never averages daily ratios. JSON numbers can omit trailing zeros. Unsafe totals or unrepresentable scaled results fail with `overflow`.
+
+Both operations include `period`, `numerator`, `denominator` and chronological `daily` entries with date, subject count and both totals. For missing dates count is zero and both totals are null. Observed zero counts retain numeric zeros. Only observed rows contribute. Check coverage against your work calendar before interpreting the result. No rows yield `no_match`, a zero period denominator yields `zero_denominator`, and missing measures yield `missing_value`. Explanation also includes the input fields and sorted subject IRIs.
+
+For the test fixture in `metrics.test.mjs`, confirm with the preview load ID, definition and this check. The optional pair of expected totals catches changes even if the rounded value stays the same.
+
+```json
+{
+  "question": "Return rate for shop A?",
+  "dimensions": {"shop": "A"},
+  "period": {"start": "2024-02-28", "end": "2024-03-02"},
+  "expected": 3.13, "expectedNumerator": 1, "expectedDenominator": 32
+}
+```

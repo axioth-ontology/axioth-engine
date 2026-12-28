@@ -74,8 +74,12 @@ const metricTools = Object.entries(metricActions).map(([name, [action, title, te
   const rows = ['calculate', 'explain'].includes(action);
   const properties = action === 'list' ? {} : { id: str('Confirmed metric ID'), version: { type: 'integer', minimum: 1 } };
   if (rows) properties.dimensions = { type: 'object', additionalProperties: { type: 'string' } };
+  if (rows) properties.period = {
+    type: 'object', description: 'Required only for ratio formulas. Inclusive calendar dates, up to 366 days. Use dimensions {} when none are declared.',
+    properties: { start: str('YYYY-MM-DD'), end: str('YYYY-MM-DD') }, required: ['start', 'end'], additionalProperties: false,
+  };
   return { name, title, rows, description: text + (rows ? ANALYSIS_NOTE + ROWS_NOTE : ''),
-    inputSchema: { type: 'object', properties, required: Object.keys(properties).filter(k => k !== 'version'), additionalProperties: false } };
+    inputSchema: { type: 'object', properties, required: Object.keys(properties).filter(k => k !== 'version' && k !== 'period'), additionalProperties: false } };
 });
 
 export const TOOLS = [

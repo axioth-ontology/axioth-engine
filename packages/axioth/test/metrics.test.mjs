@@ -108,3 +108,87 @@ test('MCP distinguishes measured zero from no match and cautions against inferri
   assert.equal(missing.structuredContent.data, null);
   assert.match(missing.structuredContent.guidance.join(' '), /no_match.*Do not report zero/);
 });
+
+const ratio = {
+  id: 'return_rate', version: 1, title: 'Returns', type: 'Orders', dimensions: ['shop'], unit: '%',
+  formula: { kind: 'ratio', date: 'day', numerator: 'returned', denominator: 'sold', inputUnit: 'EA', precision: 2 },
+};
+const period = { start: '2024-02-28', end: '2024-03-02' };
+const request = { id: ratio.id, dimensions: { shop: 'A' }, period };
+const orders = `
+  :a a :Orders ; :shop "A" ; :day "2024-02-28" ; :unit "EA" ; :returned 1 ; :sold 1 .
+  :b a :Orders ; :shop "A" ; :day "2024-02-29" ; :unit "EA" ; :returned 0 ; :sold 0 .
+  :c a :Orders ; :shop "A" ; :day "2024-03-02" ; :unit "EA" ; :returned 0 ; :sold 20 .
+  :d a :Orders ; :shop "A" ; :day "2024-03-02" ; :unit "EA" ; :returned 0 ; :sold 11 .
+  :e a :Orders ; :shop "B" ; :day "2024-03-02" .
+  :f a :Orders ; :shop "A" ; :day "2024-03-03" .
+  :g a :Orders ; :shop "A" ; :day "2024-02-27" .
+`;
+
+test('ratio of sums rounds once, keeps daily coverage and checks pinned totals across loads', async t => {
+  const { project, env } = sandbox(t);
+  const { dir, id: loadId } = await makeLoad(project, { data: orders });
+  const graph = graphHost(dir, { timeoutSeconds: 10 });
+  t.after(() => graph.close());
+  const run = metricService(dir, graph);
+  const preview = await run('preview', { definition: ratio, ...request });
+  assert.deepEqual([preview.numerator, preview.denominator, preview.value], [1, 32, 3.13]);
+  assert.deepEqual(preview.daily, [
+    { date: '2024-02-28', count: 1, numerator: 1, denominator: 1 },
+    { date: '2024-02-29', count: 1, numerator: 0, denominator: 0 },
+    { date: '2024-03-01', count: 0, numerator: null, denominator: null },
+    { date: '2024-03-02', count: 2, numerator: 0, denominator: 31 },
+  ]);
+  const cq = { question: 'Returns?', dimensions: request.dimensions, period, expected: 3.13, expectedNumerator: 1, expectedDenominator: 32 };
+  const confirm = (definition, checks, load = loadId) => run('confirm', { definition, checks, loadId: load });
+  await assert.rejects(confirm(ratio, [{ ...cq, expected: 50 }]), { error: 'check_failed' });
+  await assert.rejects(confirm(ratio, [{ ...cq, expected: 3.125 }]), { error: 'invalid_checks' });
+  await confirm(ratio, [cq]);
+  await assert.rejects(confirm(ratio, [cq]), { error: 'version_conflict' });
+  const v2 = { ...ratio, version: 2, unit: '1', formula: { ...ratio.formula, precision: 5 } };
+  await confirm(v2, [{ question: cq.question, dimensions: cq.dimensions, period, expected: 0.03125 }]);
+  assert.equal((await run('calculate', request)).value, 0.03125);
+  const pinned = { ...request, version: 1 };
+  assert.deepEqual(await run('explain', pinned), preview);
+  for (const field of ['day', 'sold', 'returned']) {
+    await assert.rejects(run('calculate', pinned, { mask: [field] }), { error: 'masked' });
+  }
+  await assert.rejects(run('calculate', pinned, { maxRows: 3 }), { error: 'row_limit' });
+  const cli = () => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url)), 'cq', 'run', '--metrics', '--json'], { cwd: project, env, encoding: 'utf8' });
+  assert.equal(cli().status, 0);
+  const changed = await makeLoad(project, { data: orders.replace('returned 1 ; :sold 1', 'returned 2 ; :sold 33') });
+  await assert.rejects(confirm({ ...v2, version: 3 }, [cq]), { error: 'load_changed' });
+  assert.equal((await run('calculate', pinned)).source.loadId, changed.id);
+  const report = cli();
+  assert.equal(report.status, 1);
+  assert.deepEqual(JSON.parse(report.stdout).results.map(r => r.passed), [false, true]);
+  assert.doesNotMatch(report.stdout, /2024-02|numerator|denominator|actual/i);
+});
+
+test('invalid ratio inputs and unknown dates fail closed', async t => {
+  const { project } = sandbox(t);
+  const { dir } = await makeLoad(project, { data: orders });
+  const graph = graphHost(dir, { timeoutSeconds: 10 });
+  t.after(() => graph.close());
+  const run = metricService(dir, graph);
+  const preview = (patch = {}, formula = {}) => run('preview', { ...request, definition: { ...ratio, formula: { ...ratio.formula, ...formula } }, ...patch });
+  for (const patch of [{ precision: -1 }, { precision: 7 }, { precision: 1.5 }, { date: 'shop' }, { denominator: 'returned' }, { numerator: 'x] }' }, { inputUnit: '' }]) {
+    await assert.rejects(preview({}, patch), { error: 'invalid_formula' });
+  }
+  for (const invalid of [undefined, { ...period, start: '2024-02-30' }, { ...period, end: '2024-01-01' }, { ...period, end: '2026-01-01' }]) {
+    await assert.rejects(preview({ period: invalid }), { error: 'invalid_period' });
+  }
+  const day = date => preview({ period: { start: date, end: date } });
+  await assert.rejects(day('2024-02-29'), { error: 'zero_denominator' });
+  await assert.rejects(day('2024-03-01'), { error: 'no_match' });
+  assert.equal((await day('2024-03-02')).value, 0);
+  await assert.rejects(preview({}, { inputUnit: 'kg' }), { error: 'unit_mismatch' });
+  for (const [field, replacement, error] of [
+    [':sold 1 .', '.', 'missing_value'], [':returned 1 ;', '', 'missing_value'],
+    [':sold 1 .', ':sold -1 .', 'invalid_number'], ['2024-02-28', 'invalid', 'missing_dimension'],
+    [':sold 1 .', ':sold 9007199254740991 .', 'overflow'],
+  ]) {
+    await makeLoad(project, { data: orders.replace(field, replacement) });
+    await assert.rejects(preview(), { error });
+  }
+});
