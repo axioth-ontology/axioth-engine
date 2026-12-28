@@ -20,17 +20,37 @@ On Windows, in PowerShell:
 irm https://workspace.axioth.com/install.ps1 | iex
 ```
 
-Open a new terminal and check it with `axioth --version`. To update, run the same command again. The program is not on npm.
+Open a new terminal and check it with `axioth --version`. To update, run the same command again.
 
-### Build it from source
+### Install with npm
 
-You also need Git and [pnpm](https://pnpm.io/installation).
+Use Node.js 22+ and npm. The package is not published to the registry yet. From the directory containing the supplied package, run the following. Installation starts no services.
 
 ```sh
-git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
+npm install -g --offline --ignore-scripts ./axioth-engine-0.1.0.tgz
+axioth --version
 ```
 
-To update, run `git pull` in that folder and repeat the steps after `cd`.
+Alternatively, build from public GitHub with Git and pnpm 10.33.0.
+
+```sh
+git clone --branch dev https://github.com/axioth-ontology/axioth-engine.git
+cd axioth-engine
+pnpm install --frozen-lockfile
+pnpm run pack:cli
+npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
+```
+
+Repeat the install with the new file to update. For source builds run `git pull --ff-only` first and repeat from pnpm install. Remove the CLI with `npm uninstall -g axioth-engine`. Check the executable path and version if another installer also provides `axioth`.
+
+For a new Workspace DB connection, use Docker Desktop (Linux containers) or Docker Engine with the Compose plugin. Replace the example origin with your exact Workspace origin.
+
+```sh
+axioth init
+axioth init --origin https://workspace.example.org --start
+```
+
+The first command only checks prerequisites. The second creates a new `axioth-db` directory with the [Workspace Compose kit](docker/README.md) and starts it. Omit `--start` to prepare files only. If the port is busy, choose another with `--port 17895`. Keep the original project and directory for existing installations. npm updates and removal leave Docker untouched. Stop it with `docker compose down` in that directory, without `-v` to retain volumes.
 
 ## Try it
 

@@ -6,6 +6,7 @@ import { screen } from './screen.mjs';
 
 /** 이 표의 명령은 publish만 빼고 내 컴퓨터에서 끝난다(publish는 확인을 받고 Workspace로 보낸다). 값은 `export default async (argv) => 종료 코드`를 내는 모듈이다. */
 const LOCAL = {
+  init: () => import('./commands/init.mjs'),
   cq: () => import('./commands/cq.mjs'),
   db: () => import('./commands/db.mjs'),
   r2rml: () => import('./commands/r2rml.mjs'),
