@@ -24,7 +24,15 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }) {
   };
   const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
   return async request => {
-    if (request.method === 'GET') return helperPage();
+    if (request.method === 'GET') {
+      const params = new URL(request.url).searchParams;
+      if (!params.size) return helperPage(gate.origins);
+      const origin = params.get('origin'), projectId = params.get('projectId');
+      if (params.size !== 2 || !gate.originAllowed(origin) || origin === local ||
+          !/^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(origin) ||
+          !projectId || !/^[\w.:-]{1,200}$/.test(projectId)) return reply({}, 403);
+      return helperPage([origin], projectId);
+    }
     if (request.method !== 'POST' || request.headers.get('origin') !== local ||
         request.headers.get('content-type') !== 'application/json') return reply({}, 403);
     const input = await request.json().catch(() => null);

@@ -211,7 +211,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session && known && helper && (autoDiscover || url.searchParams.get('dbPlatform') === dbPlatform)) {
-            Object.assign(base, { dbHelper: true, dbDesktop: Boolean(desktop), dbPlatform });
+            Object.assign(base, { dbHelper: true, dbInline: true, dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop), dbPlatform });
           }
           if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);

@@ -136,3 +136,12 @@ Workspace의 `install.sh`는 설치나 갱신이 성공한 뒤 Linux에서 DISPL
 이 명령은 공식 Workspace와 Studio HTTPS 출처 또는 개발용 HTTP 루프백 출처만 받는다. 기본 연결 프로그램을 바꾸기 전에 출처를 보여 주고 사용자의 명시적인 승인을 받는다. 등록과 브라우저 페어링 및 CLI 로그인 승인은 서로 별개다. 사이트가 보낸 앱 링크는 등록 정보를 변경할 수 없다.
 
 등록에는 6절의 Linux 실행 파일을 검증해 사용한다. 갱신 뒤에도 같은 경로로 새 버전이 열린다. 등록 내용과 기본 처리기가 그대로이면 다시 묻지 않는다. 앱 링크를 지원하지 않는 버전으로 되돌렸으면 다시 갱신하거나 기존 수동 페어링을 이용한다.
+
+### Windows PostgreSQL 도우미
+
+Windows 설치 관리자가 `axioth desktop setup --origin <Workspace 출처>`를 호출하면 앱 링크 등록과 별개로 로그인 시 자동 시작 여부를 묻는다. 예를 선택하면 현재 사용자의 시작프로그램 폴더에 `Axioth Database.lnk`를 만든다. 아니요를 선택하면 기존 자동 시작을 해제하고 이번 로그인 동안만 실행한다. 두 경우 모두 즉시 시작한다. 등록한 바로가기는 실행할 때마다 설치 관리자의 `axioth.cmd`에서 현재 버전을 확인한다.
+
+- `axioth desktop startup on --origin https://workspace.axioth.com`으로 다시 등록할 수 있다.
+- `axioth desktop startup off`는 자동 시작을 해제하고 백그라운드 도우미를 종료한다. 다음 로그인부터만 해제하려면 Win+R에서 `shell:startup`을 열어 `Axioth Database` 바로가기를 삭제한다. 저장한 연결은 도우미에서 별도로 삭제한다.
+
+이 프로세스는 127.0.0.1의 17881~17900 중 빈 포트를 사용하며 AI, MCP, 그래프, 프로젝트 설정을 열지 않는다. Workspace는 허용한 출처에서 상태의 `dbInline`과 `dbBackground`를 확인한다. 폼은 로컬 출처에서만 실행되고 지정한 출처와 프로젝트가 일치해야 한다. Windows 계정으로 암호화한 연결도 다시 테스트하고 승인해야 한다. 표본은 별도 선택이다. 이전 팝업은 계속 프레임 삽입을 거부한다.

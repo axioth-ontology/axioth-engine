@@ -168,6 +168,13 @@ jobs:
           AXIOTH_TEST_PG_URL: postgres://postgres:ci-only-not-a-secret@127.0.0.1:54329/postgres
           AXIOTH_TEST_PG_REQUIRED: '1'
         run: node scripts/validate/cli-dist.mjs dist/cli/axioth-cli.tar.gz --native
+      - name: Windows DB startup and saved session regression
+        if: runner.os == 'Windows'
+        run: |
+          export PGPASSWORD=ci-only-not-a-secret
+          "$(cygpath -u "$PGBIN")/psql" -h 127.0.0.1 -p 54329 -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE reader LOGIN PASSWORD 'eng181-reader'; CREATE TABLE public.example(id integer); GRANT SELECT ON public.example TO reader;"
+          node scripts/validate/windows-db.mjs dist/cli/axioth-cli.tar.gz 54329
+          AXIOTH_HELPER_TEST_URL=postgres://reader:eng181-reader@127.0.0.1:54329/postgres node --test packages/axioth/test/db-helper.test.mjs
       - name: Node 20에서는 무엇이 필요한지 말하고 멈춘다
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
         run: |
