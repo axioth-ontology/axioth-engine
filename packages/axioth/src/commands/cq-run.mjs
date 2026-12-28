@@ -7,6 +7,8 @@ import { LOCAL_ENGINE, RUN_WARNINGS, coreShacl, inferenceDependent, outcomeOf, p
 import { dirOf, findManifest, inputBasis, readManifest as readQuestions, withBasis } from '@axioth/core/cq/verdict.mjs';
 import { MODEL_KINDS, kindOf } from '@axioth/core/file-kinds';
 import { LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
+import { metricService } from '../metrics/service.mjs';
+import { graphHost } from '../serve/graph-host.mjs';
 import { readJson } from '../config.mjs';
 import { inputFingerprint, recordRun } from '../cq-record.mjs';
 import { modelPartsOf, ruleSecondsFor, sha256 } from '../inference.mjs';
@@ -21,6 +23,7 @@ export const HELP = `axioth cq run [옵션]
   질문은 queries/manifest.json에서 읽는다: 질문마다 질의 파일(.rq)을 기본 입력값으로 실행해 기대한 답과 견주거나,
   SHACL 셰이프 코드로 검사한다. 보고서는 Workspace가 읽는 것과 같은 꼴이고, 실행기 이름은 ${LOCAL_ENGINE}이다.
 
+  --metrics              별도 모드. 모든 확정 지표 버전의 질문만 재검증한다. 값 없이 표준 출력으로 내며 --json만 함께 쓴다
   --load <id>            지금 쓰는 것 말고 이 적재본에 실행한다
   --manifest <파일>      질문 목록. 기본: 프로젝트 폴더의 queries/manifest.json
   --compare-inference    추론으로 얻은 사실 없이도 한 번 더 실행해, 두 판정과 추론에 기대는 질문의 목록을 함께 낸다
@@ -49,6 +52,30 @@ const summary = (n) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, �
  * MCP가 띄우는 실행은 이 함수를 지나지 않으므로(mcp/run-questions.mjs), 행 값이 켜져 있든 꺼져 있든 기록을 남길 수 없다.
  */
 export default async function cqRun(argv) {
+  if (argv.includes('--metrics') && !argv.includes('--help') && !argv.includes('-h')) {
+    const { values } = parseArgs({ args: argv, options: { metrics: { type: 'boolean' }, json: { type: 'boolean' } } });
+    const dir = await storeDir(await projectRoot());
+    const graph = graphHost(dir, { timeoutSeconds: 30 });
+    try {
+      const run = metricService(dir, graph);
+      const { metrics } = await run('list');
+      if (!metrics.length) throw new Error('확정된 지표가 없습니다.');
+      const results = [];
+      for (const { id, version } of metrics) {
+        try {
+          const report = await run('check', { id, version });
+          results.push({ id, version, loadId: report.loadId, passed: report.passed, checks: report.results.map(r => r.passed) });
+        } catch {
+          results.push({ id, version, passed: false, error: 'metric_check' });
+        }
+      }
+      if (values.json) console.log(JSON.stringify({ results }));
+      else for (const r of results) console.log(`${r.id}@${r.version} ${r.passed ? MARK.pass : r.error ? MARK.error : MARK.fail}`);
+      return results.every(r => r.passed) ? 0 : 1;
+    } finally {
+      await graph.close();
+    }
+  }
   const { code, ran } = await runQuestions(argv);
   if (ran) await recordRun(ran.dir, ran);
   return code;

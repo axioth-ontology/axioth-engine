@@ -1,5 +1,5 @@
 // axioth serve: 이 컴퓨터의 브라우저가 로컬 그래프와 내 DB의 구조를 읽을 수 있게 127.0.0.1에 문을 연다.
-// 허락받은 출처의 페이지만, 터미널에서 승인한 범위만, 읽기만 한다. Axioth의 서버는 이 문에 닿지 않는다.
+// 허락받은 출처의 페이지만, 터미널에서 승인한 범위만 쓴다. Axioth의 서버는 이 문에 닿지 않는다.
 import { createServer } from 'node:http';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -22,12 +22,12 @@ import { createMemories } from '../serve/remember.mjs';
 import { REMEMBER_DAYS } from '@axioth/core/pairing';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
-const SCOPE_TEXT = { 'metrics:write': '로컬 지표 버전 확정과 소비처 등록', 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
+const SCOPE_TEXT = { 'metrics:write': '로컬 지표 버전 확정과 소비처 등록', 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록, 지표와 검증값)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
   'llm:run': '내 AI에 요청 보내기(이 페이지가 보낸 글이 내 AI로 가고, 내 계정의 사용량을 씁니다)' };
 
 export const HELP = `axioth serve [옵션]
 
-  이 컴퓨터(127.0.0.1)에 읽기 전용 API를 연다. Workspace와 Studio의 페이지가 브라우저에서 직접 불러, 지금 쓰는 적재본에 질의하고 내 DB의 구조를 읽는다.
+  이 컴퓨터(127.0.0.1)에 로컬 API를 연다. Workspace와 Studio의 페이지가 브라우저에서 직접 불러, 지금 쓰는 적재본에 질의하고 내 DB의 구조를 읽는다.
   페이지가 연결을 청하면 여기 터미널에 출처와 범위와 일회용 코드가 뜬다. 그 코드를 페이지에 입력해야 그 출처에 ${TOKEN_HOURS}시간짜리 토큰이 나간다.
   코드는 이 터미널에만 보이고 ${PAIRING.seconds}초 동안, ${PAIRING.attempts}번까지만 통한다. 내가 연 페이지가 아니면 입력하지 않으면 된다.
   페이지에서 "이 브라우저 기억"을 고르면 AI 연결(llm:run)만 ${REMEMBER_DAYS}일 동안 코드 없이 다시 연결된다. 보고 끊는 명령은 axioth llm browsers다.
@@ -49,7 +49,7 @@ export const HELP = `axioth serve [옵션]
   --llm-echo             가짜 드라이버 echo를 더한다(AI를 부르지 않고 스키마에 맞는 고정 답을 준다. 연결을 시험할 때만)
 
 범위: graph:read(질의, 적재본 목록, 모델 요약, 사실의 근거), db:schema(테이블과 열), db:sample(표본 행), metrics:write(지표 버전 확정과 소비처 등록).
-브라우저는 읽기만 한다. 적재하고 지우는 일은 이 터미널의 명령(axioth load, loads)으로만 한다.
+지표 변경은 metrics:write 승인이 필요하다. 적재하고 지우는 일은 이 터미널의 명령(axioth load, loads)으로만 한다.
 --llm을 주면 범위 llm:run이 더해진다. 읽는 범위와 따로 승인하고, 그래프와 DB에는 닿지 않는다. 페이지가 정하는 것은 드라이버와 모델의 이름, 글, 스키마뿐이다.
 DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 db 범위의 연결 요청도 받지 않는다.
 다른 컴퓨터에서 붙을 수 있게 열지 않는다(0.0.0.0은 받지 않는다). 페이지는 http://127.0.0.1:<포트>로만 부른다(localhost는 받지 않는다).`;

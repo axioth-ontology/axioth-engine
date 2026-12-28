@@ -27,6 +27,7 @@ import { listLoads, readCurrent } from '../loads.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { projectFiles, readSettings, uploadPrefix } from '../project.mjs';
 import { lastReceived, withReceived } from '../received.mjs';
+import { metricService } from '../metrics/service.mjs';
 import { NoLoad, Timeout, describe } from '../serve/graph-host.mjs';
 
 /** 행 상한: 기본값과, 설정으로 올릴 수 있는 끝. */
@@ -43,7 +44,8 @@ Recommended order:
 2. axioth_describe_model — classes, properties, domains, ranges, labels and how many instances each class has. Read this before writing any SPARQL; use the IRIs exactly as given.
 3. axioth_list_cqs / axioth_get_cq_verdicts — the competency questions the project must answer and which pass. axioth_run_cqs re-runs them on the current load.
 4. axioth_list_mappings / axioth_db_schema — how tables become triples, when a question is about the source data.
-5. axioth_query (SPARQL), axioth_get_entity, axioth_explain, axioth_db_sample — only when row values are enabled.
+5. axioth_list_metrics and axioth_get_metric show confirmed definitions. Use axioth_calculate_metric or axioth_explain_metric only when row values are enabled.
+6. axioth_query (SPARQL), axioth_get_entity, axioth_explain, axioth_db_sample — only when row values are enabled.
 
 Row values are off by default. If a tool answers that row values are disabled, do not try to work around it (not by editing query files or settings either): tell the user what you wanted to look up and that they can enable it by running "axioth mcp rows on" in a terminal. They decide; the values would be sent to the AI service you run on. While row values are off, axioth_run_cqs only re-runs the questions exactly as the user last ran them with "axioth cq run".
 
@@ -56,6 +58,20 @@ const TERM_SCHEMA = { type: 'object', description: 'An RDF term in SPARQL JSON f
 const ROWS_NOTE = ' Returns values from the data, so it is disabled unless the user enabled row values.';
 
 /** 도구 목록. rows: 행 값을 돌려주는 도구. */
+const metricActions = {
+  axioth_list_metrics: ['list', 'List metrics', 'Lists confirmed metric definitions and their versions, including which version is active.'],
+  axioth_get_metric: ['definition', 'Metric definition', 'Returns the formula, unit, source type and required dimensions for a confirmed metric version.'],
+  axioth_calculate_metric: ['calculate', 'Calculate metric', 'Calculate a metric at exact dimension values. Pin a version or omit it to use the active version.'],
+  axioth_explain_metric: ['explain', 'Explain metric', 'Calculate the same metric with input totals and source subjects from the current asserted graph.'],
+};
+const metricTools = Object.entries(metricActions).map(([name, [action, title, text]]) => {
+  const rows = ['calculate', 'explain'].includes(action);
+  const properties = action === 'list' ? {} : { id: str('Confirmed metric ID'), version: { type: 'integer', minimum: 1 } };
+  if (rows) properties.dimensions = { type: 'object', additionalProperties: { type: 'string' } };
+  return { name, title, rows, description: text + (rows ? ROWS_NOTE : ''),
+    inputSchema: { type: 'object', properties, required: Object.keys(properties).filter(k => k !== 'version'), additionalProperties: false } };
+});
+
 export const TOOLS = [
   { name: 'axioth_status', title: 'Project status', rows: false,
     description: 'What this axioth project is: the project folder name, the current load (id, as-of time, triple counts, inference profile, whether it is a sample or partial load), the store engine, the database connection name if one is set, and whether row-value tools are enabled. Call this first.',
@@ -93,6 +109,7 @@ export const TOOLS = [
   { name: 'axioth_db_sample', title: 'Sample rows of a table', rows: true,
     description: 'The first rows of one database table, read-only. Columns the project masks are returned as null.' + ROWS_NOTE,
     inputSchema: { type: 'object', properties: { table: str('Table name, optionally schema.table.'), rows: { type: 'integer', minimum: 1, description: 'How many rows (default 5).' }, mask: { type: 'array', items: { type: 'string' }, description: 'More column names to hide.' } }, required: ['table'], additionalProperties: false } },
+  ...metricTools,
 ].map((t) => ({ ...t, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }));
 
 /** 도구가 스스로 설명할 수 있는 잘못(틀린 인자, 적재본 없음 …). 글은 우리가 쓴 것만 담는다. */
@@ -116,7 +133,7 @@ export function mcpSettings(config = {}, flags = {}) {
 }
 
 /** MCP를 띄울 때 사람에게 보이는 글: 행 값을 꺼 두어도 나가는 것. */
-export const STRUCTURE_NOTE = '행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.';
+export const STRUCTURE_NOTE = '행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, 지표 정의와 버전, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수.';
 /** 프로젝트 설정의 mcp.allowRows를 쓰지 않는다고 알리는 글. */
 export const PROJECT_SWITCH_NOTE = '프로젝트 설정의 mcp.allowRows는 읽지 않습니다(프로젝트 폴더의 파일은 에이전트가 고칠 수 있습니다). 행 값은 이 터미널에서 `axioth mcp rows on`으로 켭니다.';
 
@@ -249,7 +266,18 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     } };
   }
 
+  const metrics = metricService(dir, graph);
   const handlers = {
+    ...Object.fromEntries(Object.entries(metricActions).map(([name, [action]]) => [name, async (args, s) => {
+      try {
+        const data = await metrics(action, args, { mcp: true, mask: s.mask, maxRows: s.maxRows });
+        return { data, rows: data.source?.count ?? 0 };
+      } catch (e) {
+        if (e instanceof NoLoad) throw noLoad();
+        if (e.status && e.error) throw new ToolProblem('Metric request refused: ' + e.error);
+        throw e;
+      }
+    }])),
     async axioth_status(_args, s) {
       const load = await currentLoad();
       return { data: {

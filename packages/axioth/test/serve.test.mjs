@@ -803,3 +803,25 @@ test('scope "hierarchy" without inference is the facts as they are, and is refus
   for (let i = 0; i < 2; i++) { const r = await ask('hierarchy'); assert.deepEqual([r.status, r.json.error], [409, 'hierarchy'], r.text); }
   assert.equal((await ask('all')).status, 200);
 });
+
+test('paired metric readers preview but only explicit writers can confirm and pin', async t => {
+  const { project } = sandbox(t);
+  const { id: loadId } = await makeLoad(project, { data: ':r a :Sales ; :day "Monday" ; :unit "USD" ; :gross 45 ; :refund 5 .' });
+  const s = await server(t, project);
+  const reader = await pair(s, APP);
+  const writer = await pair(s, STUDIO, ['graph:read', 'metrics:write']);
+  const request = (page, path, body) => call(s.port, body ? 'POST' : 'GET', '/v1/metrics' + path, { origin: page === reader ? APP : STUDIO, token: page.token, body });
+  const id = 'net', version = 1, dimensions = { day: 'Monday' };
+  const definition = { id, version, dimensions: ['day'], title: 'Net sales', unit: 'USD', type: 'Sales', formula: '[gross]-[refund]' };
+  const candidate = { definition, loadId, checks: [{ question: 'Net on Monday?', dimensions, expected: 40 }] };
+  assert.equal((await request(reader, '/preview', { definition, dimensions })).json.value, 40);
+  assert.equal((await request(reader, '/confirm', candidate)).status, 403);
+  assert.equal((await request(writer, '/confirm', candidate)).json.active, true);
+  const reference = { id, version, consumer: 'report', key: 'daily' };
+  assert.equal((await request(reader, '/reference', reference)).status, 403);
+  assert.deepEqual((await request(writer, '/reference', reference)).json, reference);
+  assert.equal((await request(reader, '')).json.metrics[0].references.length, 1);
+  assert.equal((await request(reader, '/check', { id })).json.passed, true);
+  assert.equal((await request(reader, '/calculate', { id, dimensions })).json.value, 40);
+  assert.equal((await request(reader, '/explain', { id, version, dimensions })).json.inputs.refund, 5);
+});

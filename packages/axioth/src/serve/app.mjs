@@ -1,5 +1,5 @@
 // axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
-// 이 컴퓨터의 브라우저가, 허락받은 출처의 페이지에서, 승인받은 범위만 읽는다. 쓰는 길은 없다: 적재를 시작하거나 지우는 주소가 없다.
+// 승인된 출처에서 지표 확정과 참조 등록만 별도 권한으로 쓴다. 적재를 시작하거나 지우는 주소는 없다.
 // LLM 실행(/v1/llm)은 serve를 --llm으로 띄웠을 때만 있다. 꺼져 있으면 그 주소들은 없는 주소다(404).
 //
 //   POST /v1/pair            짝짓기를 청한다 { scopes, client, version? } → 202 { request, server, salt, version, … }. 코드는 터미널에만 뜬다
@@ -27,6 +27,7 @@ import { readSample, readSchema } from '../db/schema.mjs';
 import { openReadOnly } from '../db/session.mjs';
 import { listLoads, readCurrent } from '../loads.mjs';
 import { NoHierarchy, NoLoad, Timeout, describe } from './graph-host.mjs';
+import { metricService } from '../metrics/service.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
@@ -83,7 +84,20 @@ export function createApp({ port, version, gate, graph, dir, root, project, db, 
     } finally { dbSessions--; }
   }
 
+  const metrics = metricService(dir, graph);
   const routes = {
+    'GET /v1/metrics': { scope: 'graph:read', run: () => metrics('list') },
+    ...Object.fromEntries(['definition', 'preview', 'calculate', 'explain', 'check', 'confirm', 'reference'].map(action => [
+      'POST /v1/metrics/' + action, {
+        scope: 'graph:read',
+        run(input, _url, { session }) {
+          if (['confirm', 'reference'].includes(action) && !session.scopes.includes('metrics:write')) {
+            throw { status: 403, error: 'scope', needs: 'metrics:write' };
+          }
+          return metrics(action, input);
+        },
+      },
+    ])),
     'GET /v1/loads': { scope: 'graph:read', async run() {
       const pointer = await readCurrent(dir);
       return { current: pointer?.id ?? null, previous: pointer?.previous ?? null, loads: (await listLoads(dir)).reverse().map(describe) };
