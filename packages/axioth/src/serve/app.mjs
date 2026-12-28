@@ -31,7 +31,7 @@ import { metricService } from '../metrics/service.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
-import { dbHelper } from './db-helper.mjs';
+import { dbHelper, dbPlatform } from './db-helper.mjs';
 import { hostAllowed } from './security.mjs';
 
 /** 질의 결과의 행 수: 기본값과 상한. 요청 본문의 크기 상한(바이트). */
@@ -57,7 +57,8 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
 export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
   // An AI-only WSL process must not intercept a Windows app launch. Its
   // configuration and encrypted connections belong to a different home.
-  const helper = (desktop ? desktop.database : !llm || db) && dbHelper({ gate, port, db });
+  const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db });
+  const autoDiscover = Boolean(desktop || !llm || db);
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
@@ -209,7 +210,9 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
-          if (!session && known && helper) Object.assign(base, { dbHelper: true, dbDesktop: Boolean(desktop) });
+          if (!session && known && helper && (autoDiscover || url.searchParams.get('dbPlatform') === dbPlatform)) {
+            Object.assign(base, { dbHelper: true, dbDesktop: Boolean(desktop), dbPlatform });
+          }
           if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.

@@ -44,8 +44,9 @@ function helperClient() {
       } finally { el('controls').disabled = false; }
     };
     await run(async () => {
-      const { saved, secure, cli, locked } = await request('options');
-      el('context').textContent = origin + ' · ' + projectId;
+      const { saved, secure, cli, locked, platform } = await request('options');
+      const platformName = { windows: 'Windows', wsl: 'WSL', mac: 'macOS', linux: 'Linux' }[platform];
+      el('context').textContent = platformName + ' · ' + origin + ' · ' + projectId;
       el('duration').textContent = secure ? 'Windows 계정으로 암호화해 이 프로젝트에 저장' : '도우미가 종료될 때까지 메모리에 저장';
       el('sampleRow').hidden = !scopes?.includes('db:sample');
       if (cli) source.add(new Option('CLI · ' + cli, 'cli'));

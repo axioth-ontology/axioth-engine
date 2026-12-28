@@ -387,7 +387,8 @@ export async function forgetLocal({ account = '', session = null, store = browse
 }
 
 // Call directly from a click. Only the loopback page handles connection details.
-export async function openDatabase({ projectId, scopes = ['db:schema'], signal } = {}) {
+export async function openDatabase({ projectId, scopes = ['db:schema'], preferredPlatform, signal } = {}) {
+  if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
   if (typeof projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(projectId)) throw new PairingError('project', '프로젝트를 확인하세요.');
   if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
   const popup = window.open('', '_blank', 'popup,width=500,height=760');
@@ -403,11 +404,14 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], signal }
     try {
       const address = 'http://' + serveAuthority(port);
       const timeout = AbortSignal.timeout(1200);
-      const response = await fetch(address + '/v1/status', {
+      const suffix = preferredPlatform ? '?dbPlatform=' + preferredPlatform : '';
+      const response = await fetch(address + '/v1/status' + suffix, {
         redirect: 'error', credentials: 'omit', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       const info = response.ok && await readJson(response);
-      if (info?.name === 'axioth' && info.dbHelper === true) return { address, desktop: info.dbDesktop };
+      if (info?.name === 'axioth' && info.dbHelper === true && (!preferredPlatform || info.dbPlatform === preferredPlatform)) {
+        return { address, desktop: info.dbDesktop, dbPlatform: info.dbPlatform };
+      }
     } catch { /* closed port */ }
   };
   try {
@@ -435,7 +439,7 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], signal }
                 typeof data.token !== 'string' || !/^[\w-]{43}$/.test(data.token) || !Array.isArray(data.scopes) ||
                 !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample'].includes(s) || !scopes.includes(s))) return;
             finish(null, sessionFor({
-              address, db: 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
+              address, dbPlatform: helper.dbPlatform, db: 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
               send(url, init) {
                 init.headers.set('X-Axioth-Project', projectId);
                 return fetch(url, init);
@@ -450,7 +454,9 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], signal }
           try { popup.location.replace(address + '/db-helper'); } catch (e) { finish(e); }
         });
       }
-      if (!launch) {
+      if (preferredPlatform === 'wsl' || preferredPlatform === 'mac') {
+        message.textContent = (preferredPlatform === 'wsl' ? 'WSL' : 'macOS') + '에서 실행 중인 도우미가 없습니다. 연결 환경을 확인하거나 해당 환경에서 axioth serve를 시작하세요.';
+      } else if (!launch) {
         message.textContent = '설치한 Axioth 앱을 열고 브라우저에서 허용해 주세요.';
         launch = popup.document.createElement('a');
         launch.href = 'axioth://db?' + new URLSearchParams({ origin: location.origin });

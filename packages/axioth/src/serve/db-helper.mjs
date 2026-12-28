@@ -4,6 +4,9 @@ import { inspect, openReadOnly } from '../db/session.mjs';
 import { databaseVault } from './db-vault.mjs';
 import { helperPage } from './db-page.mjs';
 
+export const dbPlatform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac'
+  : process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP ? 'wsl' : 'linux';
+
 function connection({ host, port, user, database, password, ssl }) {
   if (typeof host !== 'string' || !/^[a-zA-Z0-9.:-]{1,253}$/.test(host) ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
@@ -35,7 +38,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }) {
       if (action === 'options') {
         let saved, locked = false;
         try { saved = await vault.load(key); } catch { locked = true; }
-        return reply({ secure: vault.secure, saved: saved && describe(saved), locked, cli: db || null });
+        return reply({ platform: dbPlatform, secure: vault.secure, saved: saved && describe(saved), locked, cli: db || null });
       }
       if (action === 'forget') {
         await vault.forget(key);

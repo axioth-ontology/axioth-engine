@@ -138,6 +138,23 @@ async function registerWindows(origin, action) {
         script !== join(dir, 'versions', version, 'bin', 'axioth.mjs') ||
         (await readFile(join(dir, 'axioth.cmd'), 'utf8')).trim() !== `@node "%~dp0versions\\${version}\\bin\\axioth.mjs" %*`) throw invalid();
   }
+  const launcher = windowsLauncher(origin, action === 'setup' ? null : script);
+  const command = `"${process.execPath}" "${file}" "%1"`;
+  if (await readFile(file, 'utf8').catch(() => null) === launcher) {
+    // The script pins the trusted origin. Compare the current user's registration
+    // and the active handler. A missing or different association needs consent.
+    const probe = String.raw`$ErrorActionPreference='Stop'
+$base='HKCU:\Software\Classes\axioth'
+if (!(Test-Path $base) -or $null -eq (Get-Item $base).GetValue('URL Protocol')) {exit 1}
+$choice='HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\axioth\UserChoice'
+if ((Test-Path $choice) -and (Get-Item $choice).GetValue('ProgId') -ne 'axioth') {exit 1}
+$value=(Get-Item "$base\shell\open\command").GetValue('')
+if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\axioth\shell\open\command').GetValue('') -cne $value) {exit 1}
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))`;
+    const current = await execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', probe], { timeout: 10000, windowsHide: true }).catch(() => null);
+    if (current?.stdout.trim() === Buffer.from(command).toString('base64')) return 0;
+  }
   if (!await confirmDesktop(`Register Axioth as the default app for axioth: links from ${origin}?\nDatabase and AI access require separate approval.`)) {
     console.log('Desktop registration skipped.');
     return 0;
@@ -145,14 +162,14 @@ async function registerWindows(origin, action) {
   await mkdir(dir, { recursive: true });
   const tmp = file + '.' + randomUUID();
   try {
-    await writeFile(tmp, windowsLauncher(origin, action === 'setup' ? null : script), { flag: 'wx' });
+    await writeFile(tmp, launcher, { flag: 'wx' });
     await rename(tmp, file);
   } finally { await rm(tmp, { force: true }); }
   const key = 'HKCU\\Software\\Classes\\axioth';
   const reg = (...args) => execute(join(process.env.SystemRoot, 'System32/reg.exe'), ['add', ...args, '/f'], { windowsHide: true });
   await reg(key, '/ve', '/d', 'URL:Axioth Workspace');
   await reg(key, '/v', 'URL Protocol', '/d', '');
-  await reg(key + '\\shell\\open\\command', '/ve', '/d', `"${process.execPath}" "${file}" "%1"`);
+  await reg(key + '\\shell\\open\\command', '/ve', '/d', command);
   console.log('Axioth Workspace installed for ' + origin);
   return 0;
 }
