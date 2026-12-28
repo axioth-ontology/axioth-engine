@@ -7,7 +7,7 @@ import { compare } from '@axioth/core/cq/compare.mjs';
 import { PUBLIC_ENDPOINT, namesToMatch, publicMatches } from '@axioth/core/cq/public-terms.mjs';
 import { documentReport, markdownReport, textReport } from '@axioth/core/cq/report.mjs';
 import { boardHtml } from '../cq/board.mjs';
-import { loadProject, readConfig } from '../cq/load.mjs';
+import { type CqConfig, loadProject, readConfig } from '../cq/load.mjs';
 
 export const HELP = `axioth cq [options]
 axioth cq run [옵션]      질문을 지금 쓰는 적재본에 실행해 판정한다. axioth cq run --help
@@ -35,9 +35,9 @@ axioth cq run [옵션]      질문을 지금 쓰는 적재본에 실행해 판�
 오류가 있거나, --compare에서 답할 수 있던 질문이 답할 수 없게 되면 종료 코드 1로 끝난다.`;
 
 // 설정에 적어 둔 범위 문서의 글: 목적, 범위, 쓰는 사람.
-const scopeOf = (config) => ({ purpose: config.purpose, scope: config.scope, users: config.users });
+const scopeOf = (config: CqConfig) => ({ purpose: config.purpose, scope: config.scope, users: config.users });
 
-export default async function cq(argv) {
+export default async function cq(argv: string[]) {
   // axioth cq run: 질문을 적재본에 실행해 판정한다. 보드와는 다른 일이라 코드도 따로 둔다.
   if (argv[0] === 'run') return (await import('./cq-run.mjs')).default(argv.slice(1));
   const { values } = parseArgs({ args: argv, options: {
@@ -47,8 +47,8 @@ export default async function cq(argv) {
     compare: { type: 'string' }, suggest: { type: 'string' }, public: { type: 'boolean' }, strict: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
-  const config = values.config ? await readConfig(resolve(values.config)) : { root: process.cwd() };
-  for (const k of ['questions', 'queries', 'ontology', 'shapes', 'data', 'title', 'lang']) if (values[k] !== undefined) config[k] = values[k];
+  const config: CqConfig = values.config ? await readConfig(resolve(values.config)) : { root: process.cwd() };
+  for (const k of ['questions', 'queries', 'ontology', 'shapes', 'data', 'title', 'lang'] as const) if (values[k] !== undefined) Object.assign(config, { [k]: values[k] });
   const lang = config.lang === 'en' ? 'en' : 'ko';
 
   const project = await loadProject(config);

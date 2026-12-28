@@ -7,18 +7,18 @@ import load from './load.mjs';
 
 const transient = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', '57P03', '08001']);
 
-export async function connectWithRetry(open, retries, sleep = wait) {
+export async function connectWithRetry<T>(open: () => T | Promise<T>, retries: number, sleep: (ms: number) => unknown = wait) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await open();
     } catch (error) {
-      if (attempt >= retries || !transient.has(error.code)) throw error;
+      if (attempt >= retries || !(typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' && transient.has(error.code))) throw error;
       await sleep(1000 * 2 ** attempt);
     }
   }
 }
 
-export default async function refresh(argv) {
+export default async function refresh(argv: string[]) {
   const started = Date.now();
   const report = { stage: 'settings', attempts: 0, switched: false };
   let code = 1;

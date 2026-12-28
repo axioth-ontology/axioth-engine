@@ -1,3 +1,6 @@
+import type { Driver } from '../serve/llm/driver.mjs';
+import type { Desktop, GateEvent } from '../serve/security.mjs';
+import type { LlmOptions } from '../serve/llm/runner.mjs';
 // axioth serve: 이 컴퓨터의 브라우저가 로컬 그래프와 내 DB의 구조를 읽을 수 있게 127.0.0.1에 문을 연다.
 // 허락받은 출처의 페이지만, 터미널에서 승인한 범위만 쓴다. Axioth의 서버는 이 문에 닿지 않는다.
 import { createServer } from 'node:http';
@@ -14,7 +17,7 @@ import { localToken, tokenWatcher } from '../mcp/token.mjs';
 import { INSTRUCTIONS, PROJECT_SWITCH_NOTE, ROWS_WARNING, STRUCTURE_NOTE, createTools, mcpSettings, unknownMasks } from '../mcp/tools.mjs';
 import { renewed } from '../serve/llm/chatgpt-auth.mjs';
 import { localOrigin } from '../serve/llm/drivers/chatgpt.mjs';
-import { builtinDrivers } from '../serve/llm/drivers/index.mjs';
+import { builtinDrivers, type BuiltinOptions } from '../serve/llm/drivers/index.mjs';
 import { killAllRunning } from '../serve/llm/process.mjs';
 import { LLM_LIMITS, createLlm } from '../serve/llm/runner.mjs';
 import { readLlmSettings } from '../serve/llm/settings.mjs';
@@ -22,7 +25,7 @@ import { createMemories } from '../serve/remember.mjs';
 import { REMEMBER_DAYS } from '@axioth/core/pairing';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
-const SCOPE_TEXT = { 'metrics:write': '로컬 지표 버전 확정과 소비처 등록', 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록, 지표와 검증값)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
+const SCOPE_TEXT: Record<string, string> = { 'metrics:write': '로컬 지표 버전 확정과 소비처 등록', 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록, 지표와 검증값)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
   'llm:run': '내 AI에 요청 보내기(이 페이지가 보낸 글이 내 AI로 가고, 내 계정의 사용량을 씁니다)' };
 
 export const HELP = `axioth serve [옵션]
@@ -54,35 +57,77 @@ export const HELP = `axioth serve [옵션]
 DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 db 범위의 연결 요청도 받지 않는다.
 다른 컴퓨터에서 붙을 수 있게 열지 않는다(0.0.0.0은 받지 않는다). 페이지는 http://127.0.0.1:<포트>로만 부른다(localhost는 받지 않는다).`;
 
-const listen = (server, port, host = '127.0.0.1') => new Promise((resolve, reject) => {
-  const fail = (e) => { server.off('listening', ok); reject(e); };
-  const ok = () => { server.off('error', fail); resolve(server.address().port); };
+const listen = (server: import('node:http').Server, port: number, host = '127.0.0.1') => new Promise<number>((resolve, reject) => {
+  const fail = (e: Error) => { server.off('listening', ok); reject(e); };
+  const ok = () => {
+    server.off('error', fail);
+    const address = server.address();
+    if (!address || typeof address === 'string') return reject(new Error('Missing TCP address'));
+    resolve(address.port);
+  };
   server.once('error', fail);
   server.once('listening', ok);
   server.listen({ port, host, exclusive: true });
 });
 
+export type ServerEvent = GateEvent;
+
+export interface ServerOptions {
+  root: string;
+  port?: number;
+  origins?: string[];
+  notify?: (event: ServerEvent) => void;
+  queryTimeout?: number;
+  log?: (line: string) => void;
+  mcpAllowRows?: boolean;
+  now?: () => number;
+  llm?: false | (Pick<BuiltinOptions, 'echo' | 'endpoints' | 'commands' | 'codex' | 'chatgpt'> & {
+    perHour?: number;
+    chatgptOrigins?: string[];
+    drivers?: Driver[];
+    now?: () => number;
+    approveLogin?: LlmOptions['approve'];
+  });
+  desktop?: Desktop & { origin: string };
+}
+
+export interface DesktopServer {
+  port: number;
+  sessions(): number;
+  close(): Promise<void>;
+}
+export interface ProjectServer {
+  port: number;
+  moved: boolean;
+  origins: string[];
+  db: string | null;
+  llm: boolean;
+  tools: { id: string; file: string | null }[];
+  mcp: { tokenFile: string; allowRows: boolean; maxRows: number; mask: string[]; ignoredProjectSwitch: boolean };
+  remembered(): Promise<number>;
+  pending(): number;
+  close(): Promise<void>;
+}
+
 /**
  * 서버를 띄운다. 명령과 테스트가 함께 쓴다.
- * @param {{ root: string, port?: number, origins?: string[], notify?: Function, queryTimeout?: number, log?: Function, mcpAllowRows?: boolean,
- *   now?: () => number,
- *   llm?: false | { perHour?: number, chatgptOrigins?: string[], echo?: boolean, drivers?: import('../serve/llm/driver.mjs').Driver[], endpoints?: Record<string, string>, commands?: Record<string, string>, codex?: object, chatgpt?: object, now?: () => number } }} options
  *   notify: 짝짓기에서 터미널에 알릴 일(코드가 여기로만 나온다).
  *   now: 코드, 토큰, 기억의 기한을 재는 시계(시험용).
  *   mcpAllowRows: /mcp의 행 값 도구를 명령줄에서 켰는가.
  *   llm: LLM 실행. 주지 않으면 꺼져 있다. chatgptOrigins: ChatGPT 로그인도 쓰게 할, 이 컴퓨터에서 띄운 화면의 출처(연결을 청할 수 있는 출처에도 더해진다). drivers(목록에 더할 드라이버), endpoints(드라이버가 부를 주소), commands(드라이버가 실행할 파일), codex와 chatgpt(그 드라이버의 선택), now는 시험용이다.
- * @returns {Promise<{ port: number, moved: boolean, origins: string[], db: string | null, llm: boolean, tools: { id: string, file: string | null }[], remembered: () => Promise<number>, pending: () => number, close: () => Promise<void> }>}
  *   tools: LLM 실행이 쓸 이 컴퓨터의 도구와 그 실행 파일의 절대 경로(찾지 못했으면 null). 시작할 때 정한 것이다.
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
-export async function startServer({ desktop, root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows, now = Date.now }) {
-  const settings = desktop ? {} : await readSettings(root);
+export function startServer(options: ServerOptions & { desktop: NonNullable<ServerOptions['desktop']> }): Promise<DesktopServer>;
+export function startServer(options: ServerOptions & { desktop?: undefined }): Promise<ProjectServer>;
+export async function startServer({ desktop, root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows, now = Date.now }: ServerOptions): Promise<DesktopServer | ProjectServer> {
+  const settings: Awaited<ReturnType<typeof readSettings>> = desktop ? {} : await readSettings(root);
   const dir = desktop ? root : await storeDir(root);
   // 주소가 정해지기 전에 허용 출처의 꼴부터 본다.
   const pages = (llmOptions ? llmOptions.chatgptOrigins ?? [] : []).map(checkOrigin);
   const allowed = desktop ? [checkOrigin(desktop.origin)] : [...DEFAULT_ORIGINS, ...origins, ...pages].map(checkOrigin);
   const graph = desktop ? null : graphHost(dir, { timeoutSeconds: queryTimeout });
-  let handle = null;
+  let handle: ReturnType<typeof createApp> | null = null;
   const server = createServer(async (req, res) => {
     // 페이지가 답을 받기 전에 연결을 끊으면 꺼진다. 오래 걸리는 일(LLM 실행)이 이것을 보고 그만둔다.
     const gone = new AbortController();
@@ -98,6 +143,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
       const request = new Request(`http://${req.headers.host ?? '127.0.0.1'}${req.url}`, { method: req.method, headers, signal: gone.signal, ...(size ? { body: Buffer.concat(chunks) } : {}) });
+      if (!handle) throw new Error();
       const response = await handle(request);
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(Buffer.from(await response.arrayBuffer()));
@@ -109,16 +155,16 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
   });
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
-  let bound = null;
+  let bound: number | null = null;
   if (desktop?.vault) {
     // Only the dedicated container entry point supplies a vault. Host and
     // browser origin checks use the published port.
-    if (llmOptions) throw Error('docker');
+    if (llmOptions || port === undefined) throw Error('docker');
     await listen(server, 17894, '0.0.0.0');
     bound = port;
   } else if (desktop) {
     for (let i = 0; i < 20 && !bound; i++) {
-      bound = await listen(server, 17881 + ((18 + i) % 20)).catch(e => { if (e.code !== 'EADDRINUSE') throw e; });
+      bound = await listen(server, 17881 + ((18 + i) % 20)).catch(e => { if (e.code !== 'EADDRINUSE') throw e; return null; });
     }
     if (!bound) throw new Error('17881~17900 포트를 사용할 수 없습니다.');
   } else if (port !== undefined) bound = await listen(server, port).catch((e) => { throw e.code === 'EADDRINUSE' ? new Error(`포트 ${port}는 쓰이고 있습니다. 다른 포트를 주거나 --port 없이 실행하세요.`) : e; });
@@ -154,12 +200,13 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
     };
   }
   // /mcp: 에이전트의 길. 같은 그래프 일꾼을 쓴다. 로컬 토큰은 설정 폴더에 있고, 없으면 만든다.
+  if (!graph) throw new Error();
   const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows === true || await rowsSwitch(dir) });
   const token = await localToken();
   if (token.tightened) log(`주의: 토큰 파일 ${token.file}이 다른 사용자도 읽을 수 있게 열려 있어 권한을 되돌렸습니다(0600). 그동안 읽혔을 수 있으면 axioth mcp token --rotate로 바꾸세요.`);
   const tools = createTools({ root, dir, graph, version: await version(), transport: 'http', allowRows: mcpAllowRows });
   // 토큰은 요청마다 파일에서 확인한다: axioth mcp token --rotate로 바꾸면 떠 있는 서버에서도 옛 토큰이 바로 죽는다.
-  const mcp = { token: tokenWatcher({ onTightened: (file) => log(`주의: 토큰 파일 ${file}의 권한이 넓혀져 있어 되돌렸습니다(0600).`) }), handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
+  const mcp = { token: tokenWatcher({ onTightened: (file: string) => log(`주의: 토큰 파일 ${file}의 권한이 넓혀져 있어 되돌렸습니다(0600).`) }), handle: createMcp({ name: 'axioth', title: 'Axioth local graph', version: await version(), instructions: INSTRUCTIONS, tools: tools.tools, call: tools.call }) };
   handle = createApp({ port: bound, version: await version(), gate, graph, dir, root, project: basename(root), db: db ?? undefined, llm: llm ?? undefined, mcp, log });
   // 요청이 없어도, 포인터가 바뀌면 새 적재본을 미리 넣어 둔다.
   // 같은 박자로, 시간이 지난 연결 코드도 치운다(요청이 없어도 터미널에 지났다고 알린다).
@@ -175,7 +222,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
   };
 }
 
-export default async function serve(argv) {
+export default async function serve(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: {
     port: { type: 'string' }, host: { type: 'string' }, 'mcp-allow-rows': { type: 'boolean' }, 'allow-origin': { type: 'string', multiple: true }, 'query-timeout': { type: 'string' }, quiet: { type: 'boolean' },
     llm: { type: 'boolean' }, 'llm-hourly': { type: 'string' }, 'llm-echo': { type: 'boolean' }, 'llm-chatgpt-origin': { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' },
@@ -194,7 +241,7 @@ export default async function serve(argv) {
   const root = await projectRoot();
 
   // 짝짓기에서 사람에게 알릴 일. 코드는 여기, 이 터미널에만 나온다.
-  const notify = (e) => {
+  const notify = (e: ServerEvent) => {
     if (e.type === 'code') {
       console.log(`\n연결 요청: ${e.origin}`);
       for (const scope of e.scopes) console.log(`  범위   ${scope}  ${SCOPE_TEXT[scope] ?? ''}`);
@@ -210,8 +257,8 @@ export default async function serve(argv) {
     else if (e.type === 'expired') console.log(`연결 요청의 시간이 지났습니다: ${e.origin}`);
   };
   // 코드가 떠 있는 동안에는 요청 기록을 내지 않는다(기록이 코드를 화면 밖으로 밀어내지 않게). 몇 줄을 걸렀는지는 뒤에 알린다.
-  let server = null, held = 0;
-  const log = values.quiet ? () => {} : (line) => {
+  let server: ProjectServer | null = null, held = 0;
+  const log = values.quiet ? () => {} : (line: string) => {
     if (server?.pending()) { held++; return; }
     if (held) { console.log(`(연결 코드가 떠 있는 동안의 요청 기록 ${held}줄은 내지 않았습니다)`); held = 0; }
     console.log(line);

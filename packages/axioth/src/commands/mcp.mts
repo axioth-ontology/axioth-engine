@@ -43,7 +43,7 @@ axioth mcp rows on | off | status
 무슨 도구가 몇 행을 돌려줬는지는 이 컴퓨터의 감사 기록(자료 폴더의 mcp-audit.jsonl)에 남는다. 값은 남기지 않는다.
 MCP 서버는 어떤 LLM도 부르지 않고 API 키를 갖지 않는다.`;
 
-export default async function mcp(argv) {
+export default async function mcp(argv: string[]) {
   if (argv[0] === 'token') {
     const { values } = parseArgs({ args: argv.slice(1), options: { rotate: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
     if (values.help) { console.log(HELP); return 0; }

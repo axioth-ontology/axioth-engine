@@ -1,3 +1,23 @@
+import type { Question } from '@axioth/core/cq/analyze.mjs';
+type Paths = string | string[];
+export interface CqConfig {
+  root?: string;
+  questions?: string;
+  queries?: string;
+  ontology?: Paths;
+  shapes?: Paths;
+  data?: Paths;
+  title?: string;
+  lang?: string;
+  ignore?: string[];
+  areas?: string[];
+  purpose?: string;
+  scope?: string;
+  users?: string;
+  public?: boolean;
+  publicEndpoint?: string;
+}
+
 // 설정과 파일을 읽어 analyze()에 넘길 입력을 만든다. 읽기만 하고, 읽은 내용을 어디로도 보내지 않는다.
 import { glob, readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -14,34 +34,34 @@ import { termsInSparql } from '@axioth/core/cq/sparql-terms.mjs';
  * ontology, shapes, data의 경로에는 *를 쓸 수 있다. "areas": ["…"]로 지도에서 영역을 놓을 순서를 정한다.
  * 범위 문서에 실을 글: "purpose", "scope", "users". 질문을 붙이지 않기로 한 용어: "ignore": ["이름", …] (ADR 0013).
  */
-export async function readConfig(path) {
-  const config = JSON.parse(await readFile(path, 'utf8'));
+export async function readConfig(path: string) {
+  const config: CqConfig = JSON.parse(await readFile(path, 'utf8'));
   return { ...config, root: resolve(dirname(path), config.root || '.') };
 }
 
-const list = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
+const list = (v?: Paths) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
-export async function loadProject(config) {
-  const at = (p) => (isAbsolute(p) ? p : join(config.root || process.cwd(), p));
+export async function loadProject(config: CqConfig) {
+  const at = (p: string) => (isAbsolute(p) ? p : join(config.root || process.cwd(), p));
   if (!config.questions && !config.queries) throw new Error('questions 또는 queries: 질문 파일이나 질의 폴더가 필요합니다.');
   if (!list(config.ontology).length) throw new Error('ontology: 온톨로지 파일(Turtle 또는 RDF/XML)이 하나 이상 필요합니다.');
 
   // 질의 폴더. 적지 않으면 질문 파일이 있는 폴더로 본다.
-  const dir = at(config.queries || dirname(config.questions));
-  const queries = {};
+  const dir = at(config.queries || dirname(config.questions ?? ""));
+  const queries: Record<string, string> = {};
   for (const name of await readdir(dir)) if (/\.(rq|sparql)$/i.test(name)) queries[name] = await readFile(join(dir, name), 'utf8');
 
   // 질문: JSON 파일, 한 줄에 하나씩 적은 글(.txt, .md), 또는 질의 파일의 첫 주석.
-  let questions;
+  let questions: Question[];
   if (!config.questions) questions = questionsFromQueries(queries);
   else if (/\.(txt|md)$/i.test(config.questions)) questions = questionsFromText(await readFile(at(config.questions), 'utf8'));
   else {
-    const raw = JSON.parse(await readFile(at(config.questions), 'utf8'));
+    const raw: Question[] | { questions: Question[] } = JSON.parse(await readFile(at(config.questions), 'utf8'));
     questions = Array.isArray(raw) ? raw : raw.questions;
     if (!Array.isArray(questions)) throw new Error(`${config.questions}: 질문 배열이 아닙니다.`);
   }
 
-  const read = async (paths) => {
+  const read = async (paths?: Paths) => {
     const found = [];
     for (const p of list(paths)) {
       if (!p.includes('*')) { found.push(at(p)); continue; }

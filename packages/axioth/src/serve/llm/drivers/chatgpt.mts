@@ -1,3 +1,20 @@
+import type { Driver } from '../driver.mjs';
+import type { ChatgptOptions } from '../chatgpt-auth.mjs';
+
+interface Output { type: string, content?: { type: string, text?: string }[] }
+interface StreamEvent {
+  type: string;
+  delta?: unknown;
+  output_index?: number;
+  code?: string;
+  error?: { code?: string };
+  response?: {
+    error?: { code?: string };
+    incomplete_details?: { reason?: string };
+    output?: Output[];
+    usage?: { input_tokens?: number, output_tokens?: number, input_tokens_details?: { cached_tokens?: number } };
+  };
+}
 // ChatGPT 바로 로그인 드라이버. Codex를 깔지 않아도, axioth llm login chatgpt로 로그인한 ChatGPT 계정의 요금제로 OpenAI의 Responses API를 부른다.
 //   - 로그인, 토큰의 보관과 갱신은 ../chatgpt-auth.mjs가 맡는다. 토큰은 요청의 머리에만 실린다.
 //   - 이 길에는 도구를 싣지 않는다. 글 하나를 보내 글 하나를 받는다.
@@ -17,34 +34,34 @@ const REJECTED_MS = 10 * 60_000;
 const MODELS_MS = 24 * 3600_000, MODELS_RETRY_MS = 60_000;
 
 /** 이 컴퓨터에서 띄운 화면의 출처인가. */
-export function localOrigin(origin) {
+export function localOrigin(origin: string) {
   try { const u = new URL(origin); return u.origin === origin && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname); } catch { return false; }
 }
 /** 요금제를 쓰게 할 출처인가. 터미널의 axioth llm test도 된다. pages: --llm-chatgpt-origin으로 적은, 이 컴퓨터의 출처 */
-export const originAllowed = (origin, pages = []) => origin === TERMINAL || DEFAULT_ORIGINS.includes(origin) || (localOrigin(origin) && pages.includes(origin));
-const originDetail = (origin) => (localOrigin(origin)
+export const originAllowed = (origin: string | undefined, pages: string[] = []) => origin !== undefined && (origin === TERMINAL || DEFAULT_ORIGINS.includes(origin) || (localOrigin(origin) && pages.includes(origin)));
+const originDetail = (origin: string) => (localOrigin(origin)
   ? `이 컴퓨터에서 띄운 화면에서 ChatGPT 로그인을 쓰려면 axioth serve를 --llm --llm-chatgpt-origin ${origin}로 다시 띄우세요. Axioth의 화면일 때만 켭니다.`
   : 'ChatGPT 로그인은 Axioth의 화면에서만 쓸 수 있습니다. 다른 AI를 고르세요.');
 const ORIGIN_HINT = '이 컴퓨터에서 띄운 화면(Workspace 개발용)에서 쓰려면: axioth serve --llm --llm-chatgpt-origin http://localhost:<포트>';
 
 /** 실패를 우리 이름으로. 서버가 보낸 글은 싣지 않는다. @param {string | null} code @param {number} [status] 흐름이 열린 뒤의 실패에는 없다 */
-export function failure(code, status, extra = {}) {
-  const make = (name, detail) => new LlmError(name, { ...(detail ? { detail } : {}), ...(status ? { upstreamStatus: status } : {}), ...extra });
+export function failure(code: string | null, status?: number, extra: LlmError['extra'] = {}) {
+  const make = (name: LlmError['code'], detail?: string) => new LlmError(name, { ...(detail ? { detail } : {}), ...(status ? { upstreamStatus: status } : {}), ...extra });
   if (code === 'subscription_sharing_usage_limit_exceeded') return make('upstream_limit', 'chatgpt_usage_limit');
   if (code === 'subscription_sharing_user_not_eligible') return make('upstream_error', 'plan_not_eligible');
   if (code === 'subscription_sharing_invalid_user' || status === 401) return make('signed_out');
   if (status === 429 || code === 'rate_limit_exceeded') return make('upstream_limit');
-  if (['subscription_sharing_usage_unavailable', 'subscription_sharing_user_unavailable'].includes(code) || status === 503) return make('upstream_error', 'try_later');
-  if (['subscription_sharing_unsupported_capability', 'subscription_sharing_route_not_supported'].includes(code)) return make('upstream_error', 'unsupported');
+  if (['subscription_sharing_usage_unavailable', 'subscription_sharing_user_unavailable'].includes(code ?? '') || status === 503) return make('upstream_error', 'try_later');
+  if (['subscription_sharing_unsupported_capability', 'subscription_sharing_route_not_supported'].includes(code ?? '')) return make('upstream_error', 'unsupported');
   if (status === 403) return make('upstream_error', 'not_permitted');
   return make('upstream_error');
 }
 
 /** 서버가 흘려보내는 사건(SSE)을 하나씩. */
-async function* events(response) {
+async function* events(response: Response): AsyncGenerator<StreamEvent> {
   const decoder = new TextDecoder();
   // 끝나지 않은 줄은 조각으로 모아 두고 끝날 때 한 번만 잇는다: 조각이 올 때마다 이으면 줄이 길수록 느려진다(제곱).
-  let parts = [], waiting = 0, held = 0, size = 0, data = [];
+  let parts: string[] = [], waiting = 0, held = 0, size = 0, data: string[] = [];
   const tooLarge = () => new LlmError('bad_output', { detail: 'too_large' });
   for await (const chunk of response.body ?? []) {
     size += chunk.length;
@@ -59,7 +76,7 @@ async function* events(response) {
       else if (!line && data.length) {
         const whole = data.join('\n');
         data = [];
-        let event = null;
+        let event: StreamEvent | null = null;
         try { event = JSON.parse(whole); } catch { /* [DONE] 같은, JSON이 아닌 줄 */ }
         if (event && typeof event === 'object') yield event;
       }
@@ -69,7 +86,7 @@ async function* events(response) {
   }
 }
 
-const messageText = (output) => {
+const messageText = (output: Output[] | undefined) => {
   const last = (Array.isArray(output) ? output : []).findLast((i) => i?.type === 'message');
   const parts = Array.isArray(last?.content) ? last.content : [];
   if (parts.some((p) => p?.type === 'refusal')) throw new LlmError('bad_output', { detail: 'refusal' });
@@ -77,9 +94,9 @@ const messageText = (output) => {
 };
 
 /** 흐름을 끝까지 읽는다. response.completed가 와야만 답이다. */
-export async function readStream(response) {
+export async function readStream(response: Response) {
   /** 조각으로 온 글. 항목(output_index)마다 따로 모은다. @type {Map<number, string>} */
-  const pieces = new Map();
+  const pieces = new Map<number, string>();
   let length = 0;
   for await (const e of events(response)) {
     if (e.type === 'response.output_text.delta' && typeof e.delta === 'string') {
@@ -96,14 +113,14 @@ export async function readStream(response) {
       const answer = messageText(e.response?.output) || (pieces.get(Math.max(...pieces.keys())) ?? '');
       if (!answer) throw new LlmError('bad_output', { detail: 'empty' });
       const u = e.response?.usage ?? {}, cached = u.input_tokens_details?.cached_tokens;
-      return { text: unfence(answer), usage: { ...(Number.isFinite(u.input_tokens) ? { inputTokens: u.input_tokens } : {}), ...(Number.isFinite(u.output_tokens) ? { outputTokens: u.output_tokens } : {}), ...(cached > 0 ? { cachedInputTokens: cached } : {}) } };
+      return { text: unfence(answer), usage: { ...(Number.isFinite(u.input_tokens) ? { inputTokens: u.input_tokens } : {}), ...(Number.isFinite(u.output_tokens) ? { outputTokens: u.output_tokens } : {}), ...(cached !== undefined && cached > 0 ? { cachedInputTokens: cached } : {}) } };
     }
   }
   throw new LlmError('upstream_error', { detail: 'interrupted' });
 }
 
 /** 답 전체를 감싼 코드 울타리(```json … ```)만 벗긴다. 정규식으로 하면 줄바꿈이 많은 답에서 되짚느라 서버가 몇 분씩 멈춘다. */
-function unfence(answer) {
+function unfence(answer: string) {
   const t = answer.trim(), first = t.indexOf('\n'), last = t.lastIndexOf('\n');
   return first !== last && ['```', '```json'].includes(t.slice(0, first).trimEnd()) && t.slice(last + 1).trimStart() === '```' ? t.slice(first + 1, last) : answer;
 }
@@ -113,7 +130,7 @@ function unfence(answer) {
  *   pages: 요금제를 쓰게 할, 이 컴퓨터에서 띄운 화면의 출처(--llm-chatgpt-origin). onLoose: 로그인 파일의 권한이 넓혀져 있던 것을 알린다. 나머지는 시험용
  * @returns {import('../driver.mjs').Driver}
  */
-export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now = Date.now, pages = [], onLoose } = {}) {
+export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now = Date.now, pages = [], onLoose }: ChatgptOptions & { pages?: string[] } = {}): Driver {
   const auth = chatgptAuth({ endpoints, limits, fetch: fetchFn, now, onLoose });
   const url = { ...CHATGPT_ENDPOINTS, ...endpoints }.responses;
   let nextTry = 0;
@@ -121,7 +138,7 @@ export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now =
     id: 'chatgpt', label: 'ChatGPT 로그인 (내 ChatGPT 요금제)', kind: 'cli', needsModel: true, experimental: true, notice: CHATGPT_NOTICE,
     origins: { allowed: (origin) => originAllowed(origin, pages), detail: originDetail, hint: ORIGIN_HINT },
     async detect({ signal } = {}) {
-      const no = (detail) => ({ installed: true, signedIn: false, models: [], defaultModel: null, detail });
+      const no = (detail?: string) => ({ installed: true, signedIn: false, models: [], defaultModel: null, detail });
       let session;
       try { ({ session } = await readChatgpt({ onLoose })); } catch { return no('저장된 ChatGPT 로그인을 읽을 수 없습니다. 터미널에서 axioth llm을 실행하면 이유가 나옵니다.'); }
       if (!session) return no('axioth llm login chatgpt로 ChatGPT에 로그인하세요.');
@@ -141,7 +158,7 @@ export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now =
         instructions: `${system}\n\nReply with exactly one JSON object that matches this JSON Schema. No other text and no code fences.\n${JSON.stringify(schema)}`,
         input: [{ role: 'user', content: user }],
       });
-      const send = async (token) => {
+      const send = async (token: string) => {
         signal.throwIfAborted();
         try { return await fetchFn(url, { method: 'POST', signal, redirect: 'error', headers: { 'content-type': 'application/json', accept: 'text/event-stream', authorization: `Bearer ${token}` }, body }); } catch (e) {
           if (signal.aborted) throw e;
@@ -162,7 +179,7 @@ export function chatgptDriver({ endpoints, limits, fetch: fetchFn = fetch, now =
           if (rejectedAt) await auth.rejected(accessToken, false).catch(() => {});
           return answer;
         }
-        let code = null;
+        let code: unknown = null;
         try { code = JSON.parse(await readLimited(r, 64 * 1024))?.error?.code; } catch { /* {"detail": …}나 글일 수 있다. 상태만 본다 */ }
         throw failure(typeof code === 'string' ? code : null, r.status, retryAfter(r) ? { retryAfter: retryAfter(r) } : {});
       } catch (e) {

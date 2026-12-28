@@ -1,3 +1,5 @@
+import type { Connection } from '../db/connections.mjs';
+import type { ReadOnlySession } from '../db/session.mjs';
 // axioth db: 내 PostgreSQL에 읽기 전용으로 붙어 스키마와 표본 행을 읽는다.
 // 접속 정보와 읽은 내용은 이 컴퓨터 밖으로 나가지 않는다. 이 명령은 Workspace를 부르지 않는다.
 import { writeFile } from 'node:fs/promises';
@@ -44,9 +46,9 @@ export const HELP = `axioth db <명령> [옵션]
 연결은 이 컴퓨터의 설정 폴더(connections.json, 나만 읽는 파일)에 둔다. 저장한 비밀번호가 없으면 PGPASSWORD를 쓴다.
 모든 질의는 읽기 전용 트랜잭션 안에서 한 문장씩 실행한다. 그래도 SELECT만 가진 전용 역할로, 가능하면 읽기 복제본에 붙이는 것이 안전하다.`;
 
-const COMMON = { db: { type: 'string' }, timeout: { type: 'string' }, help: { type: 'boolean', short: 'h' } };
+const COMMON = { db: { type: 'string' }, timeout: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
 
-function timeoutsOf(values) {
+function timeoutsOf(values: { timeout?: string }) {
   if (values.timeout === undefined) return {};
   const seconds = Number(values.timeout);
   if (!(seconds > 0 && seconds <= 3600)) throw new Error('--timeout은 1에서 3600 사이의 초입니다.');
@@ -54,7 +56,7 @@ function timeoutsOf(values) {
 }
 
 /** 접속 오류를 사람이 읽을 말로. 비밀번호는 가린다. */
-function connectError(e, conn) {
+function connectError(e: NodeJS.ErrnoException, conn: Connection) {
   const why = e.code === '28P01' ? '비밀번호가 맞지 않습니다'
     : /password must be a string/.test(e.message) ? '비밀번호가 없습니다. PGPASSWORD로 주거나 `axioth db add`로 저장하세요'
     : e.code === '28000' ? '서버가 이 사용자와 주소의 접속을 받지 않습니다(pg_hba.conf)'
@@ -67,12 +69,15 @@ function connectError(e, conn) {
 }
 
 /** 연결을 열고 일을 한 뒤 닫는다. 오류 글에서 비밀번호를 가린다. */
-async function withSession(conn, timeouts, work) {
+async function withSession<T>(conn: Connection, timeouts: Partial<typeof TIMEOUTS>, work: (session: ReadOnlySession) => Promise<T>) {
   let session;
-  try { session = await openReadOnly(conn, { timeouts }); } catch (e) { throw connectError(e, conn); }
+  try { session = await openReadOnly(conn, { timeouts }); } catch (error) {
+    throw connectError(error instanceof Error ? error : new Error(String(error)), conn);
+  }
   try {
     return await work(session);
-  } catch (e) {
+  } catch (error) {
+    const e: NodeJS.ErrnoException = error instanceof Error ? error : new Error(String(error));
     if (e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 범위를 줄이세요.`);
     if (e.code === '55P03') throw new Error(`다른 작업이 잠근 테이블을 ${session.timeouts.lock}초 동안 기다리다 멈췄습니다.`);
     throw new Error(scrub(e.message, conn.password));
@@ -81,7 +86,7 @@ async function withSession(conn, timeouts, work) {
   }
 }
 
-function report(conn, session, role, out = console.log) {
+function report(conn: Connection, session: ReadOnlySession, role: Awaited<ReturnType<typeof roleOf>>, out = console.log) {
   out(`접속      ${describe(conn)} (PostgreSQL ${session.version})`);
   out(`읽기 전용 예. 기준 시각 ${session.asOf}${role.replica ? ', 읽기 복제본' : ''}`);
   out(`시간 제한 문장 ${session.timeouts.statement}초, 잠금 대기 ${session.timeouts.lock}초`);
@@ -94,13 +99,13 @@ function report(conn, session, role, out = console.log) {
   if (!role.replica) out('\n가능하면 운영 DB가 아니라 읽기 복제본에 붙이세요.');
 }
 
-async function roleOf(session) {
+async function roleOf(session: ReadOnlySession) {
   const role = await inspect(session);
-  const { rows } = await session.query(`SELECT n.nspname::text FROM pg_namespace n WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' AND has_schema_privilege(n.oid, 'USAGE') ORDER BY 1`);
+  const { rows } = await session.query<[string]>(`SELECT n.nspname::text FROM pg_namespace n WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' AND has_schema_privilege(n.oid, 'USAGE') ORDER BY 1`);
   return { ...role, schemas: rows.map(([s]) => s) };
 }
 
-async function add(argv) {
+async function add(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     host: { type: 'string' }, port: { type: 'string' }, database: { type: 'string' }, user: { type: 'string' }, url: { type: 'string' }, ssl: { type: 'string' },
     'password-stdin': { type: 'boolean' }, 'no-save-password': { type: 'boolean' }, 'no-test': { type: 'boolean' }, project: { type: 'boolean' },
@@ -114,10 +119,10 @@ async function add(argv) {
     if (!/^(y|yes|예|네)$/i.test(await ask(`${why}\n그래도 홈 폴더를 프로젝트로 만들까요? (y/N): `))) { console.error('멈췄습니다. 아무것도 저장하지 않았습니다.'); return 1; }
   }
   const urlText = values.url || process.env.AXIOTH_PG_URL;
-  const fromAddress = urlText ? fromUrl(urlText) : {};
+  const fromAddress: Partial<Connection> = urlText ? fromUrl(urlText) : {};
   if (values.url && fromAddress.password) console.error('주의: 명령줄에 적은 비밀번호는 셸 기록에 남습니다. 다음에는 --password-stdin이나 PGPASSWORD를 쓰세요.');
   const interactive = tty();
-  const field = async (key, label, fallback) => {
+  const field = async (key: 'host' | 'port' | 'database' | 'user', label: string, fallback?: string) => {
     const given = values[key] ?? fromAddress[key];
     if (given !== undefined) return String(given);
     if (!interactive) { if (fallback !== undefined) return fallback; throw new Error(`--${key}가 필요합니다.`); }
@@ -163,7 +168,7 @@ async function add(argv) {
   return 0;
 }
 
-async function test(argv) {
+async function test(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { ...COMMON, strict: { type: 'boolean' } } });
   if (positionals.length > 1) throw new Error('쓰는 법: axioth db test [이름]');
   const timeouts = timeoutsOf(values);
@@ -177,15 +182,15 @@ async function test(argv) {
 }
 
 /** 한도를 넘었을 때의 안내. */
-function limitMessage(full, problems) {
-  const lines = problems.map((p) => p.kind === 'items' ? `열과 외래 키가 ${p.count.toLocaleString('en')}개입니다(한도 ${p.limit.toLocaleString('en')}개).`
-    : p.kind === 'chars' ? `DDL이 ${p.count.toLocaleString('en')}자입니다(한도 ${p.limit.toLocaleString('en')}자).`
-    : `이름이 같은 테이블이 여러 스키마에 있습니다: ${p.tables.map((t) => t.join(' = ')).join('; ')}`);
+function limitMessage(full: Awaited<ReturnType<typeof readSchema>>, problems: ReturnType<typeof schemaProblems>) {
+  const lines = problems.map((p) => p.kind === 'names' ? `이름이 같은 테이블이 여러 스키마에 있습니다: ${p.tables.map((t) => t.join(' = ')).join('; ')}`
+    : p.kind === 'items' ? `열과 외래 키가 ${p.count.toLocaleString('en')}개입니다(한도 ${p.limit.toLocaleString('en')}개).`
+    : `DDL이 ${p.count.toLocaleString('en')}자입니다(한도 ${p.limit.toLocaleString('en')}자).`);
   const sizes = sizeBySchema(full).map((s) => `  ${s.schema}  테이블 ${s.tables}개, 열과 외래 키 ${s.items}개`);
   return `${lines.join('\n')}\nWorkspace의 표 구조 화면이 받는 크기를 넘거나 테이블을 구분할 수 없습니다. 스키마나 테이블을 고르세요.\n${sizes.join('\n')}`;
 }
 
-async function schema(argv) {
+async function schema(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: {
     ...COMMON, out: { type: 'string' }, json: { type: 'boolean' }, schema: { type: 'string', multiple: true }, table: { type: 'string', multiple: true }, 'no-limit': { type: 'boolean' },
   } });
@@ -217,9 +222,9 @@ async function schema(argv) {
   return 0;
 }
 
-const clip = (text, width) => (text.length > width ? text.slice(0, width - 1) + '…' : text);
+const clip = (text: string, width: number) => (text.length > width ? text.slice(0, width - 1) + '…' : text);
 
-async function sample(argv) {
+async function sample(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     ...COMMON, n: { type: 'string', short: 'n' }, mask: { type: 'string', multiple: true }, insert: { type: 'boolean' }, json: { type: 'boolean' },
   } });
@@ -257,15 +262,15 @@ async function list() {
   return 0;
 }
 
-async function remove(argv) {
+async function remove(argv: string[]) {
   if (argv.length !== 1) throw new Error('쓰는 법: axioth db remove <이름>');
   console.log((await removeConnection(argv[0])) ? `연결 "${argv[0]}"을 지웠습니다.` : `"${argv[0]}"이라는 연결이 없습니다.`);
   return 0;
 }
 
-const COMMANDS = { add, test, schema, sample, list, remove, rm: remove };
+const COMMANDS: Record<string, (argv: string[]) => Promise<number>> = { add, test, schema, sample, list, remove, rm: remove };
 
-export default async function db(argv) {
+export default async function db(argv: string[]) {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h' || rest.includes('--help') || rest.includes('-h')) {
     console.log(HELP);

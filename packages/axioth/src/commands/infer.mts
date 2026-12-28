@@ -26,7 +26,7 @@ export const HELP = `axioth infer [옵션]
   --allow-partial      추론이 상한에 걸려 일부만 되어도 지금 쓰는 적재본으로 올린다
   --keep <수>          지금 쓰는 것 말고 남겨 둘 지난 적재본의 수. 기본 ${KEEP}`;
 
-export default async function infer(argv) {
+export default async function infer(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: {
     from: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, keep: { type: 'string' }, store: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
@@ -36,7 +36,7 @@ export default async function infer(argv) {
   const root = await projectRoot();
   const settings = await readSettings(root);
   const inferring = inferenceSettings(settings.inference, values.inference);
-  const keep = keepOption ?? (Number.isInteger(settings.keep) && settings.keep >= 0 ? settings.keep : KEEP);
+  const keep = keepOption ?? (settings.keep !== undefined && Number.isInteger(settings.keep) && settings.keep >= 0 ? settings.keep : KEEP);
   const dir = await storeDir(root);
   const fromId = values.from ?? (await readCurrent(dir))?.id;
   if (!fromId) throw new Error('적재본이 없습니다. `axioth load`로 먼저 만드세요.');
@@ -53,14 +53,15 @@ export default async function infer(argv) {
   if (!files.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 추론했습니다(만들 규칙이 없습니다).');
 
   const unlock = await lock(dir);
-  let made = null;
+  let made: Awaited<ReturnType<typeof candidate>> | null = null;
   try {
     await cleanCandidates(dir);
     const id = newId(new Date(), (await listLoads(dir)).at(-1)?.id ?? null);
     made = await candidate(dir, id);
     // 원본 사실은 같은 파일이다: 고쳐 쓰지 않는 파일이라 이름 하나를 더 붙이면 된다(안 되는 파일 시스템에서는 복사한다).
     const source = filesOf(dir, fromId, from).data;
-    await link(source, made.data).catch(() => copyFile(source, made.data));
+    const destination = made.data;
+    await link(source, destination).catch(() => copyFile(source, destination));
     const model = modelGraph(modelHash.slice(0, 16));
     const modelPart = await modelQuads(files.filter((f) => f.kind !== 'rules'), model, warnings);
     if (modelPart.triples) await writeFile(made.model, modelPart.text);

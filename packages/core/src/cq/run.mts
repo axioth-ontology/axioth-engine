@@ -4,8 +4,80 @@
 //
 // 저장소는 Oxigraph Store처럼 생긴 것이면 된다: query(sparql) → 참·거짓 | 글 | Map의 배열(값은 { termType, value }),
 // 그리고 SHACL에는 dump() → N-Quads(또는 N-Triples) 글. 질의는 그 저장소의 기본 그래프를 본다.
+import type { Term, Quad } from '@rdfjs/types';
 import { Parser } from 'n3';
-import { answerOf, compareValues } from './verdict.mjs';
+import { answerOf, compareValues, type AnswerValue, type ManifestEntry, type VerdictResult } from './verdict.mjs';
+
+type Source = { path: string; text: string };
+type Input = Source & { kind: string };
+type Binding = { termType?: string; value: string };
+type Row = Record<string, Binding>;
+type AskResult = { kind: 'ask'; value: boolean; rows?: never; vars?: never };
+type TableResult = { kind: 'select' | 'graph'; rows: Row[]; vars: string[]; value?: never };
+export type QueryResult = AskResult | TableResult;
+export interface QueryStore {
+  query(query: string): boolean | string | (Map<string, Binding> | { subject: unknown })[];
+}
+interface BindOptions { ownNs?: string; store?: QueryStore }
+export interface ShapeQuery {
+  shape: string;
+  message: string | null;
+  file: string;
+  query: string | null;
+  target?: string;
+  sparql?: boolean;
+}
+export interface RunOptions {
+  list: ManifestEntry[];
+  manifestPath: string;
+  files: Source[];
+  store: QueryStore;
+  ownNs?: string;
+  shapes: Record<string, ShapeQuery>;
+  core?: { results: { code: string | null; focus: string; value?: string | null }[] } | null;
+  shaclStore?: QueryStore;
+}
+export interface RunResult extends VerdictResult {
+  implemented: boolean;
+  ok: boolean;
+  file?: string;
+  shape?: string;
+  errorKind?: string;
+  difference?: ReturnType<typeof compareValues>;
+  vars?: string[];
+  sample?: Row[] | null;
+  query?: string | null;
+  ms?: number;
+}
+export interface Run { results: RunResult[]; ms: number }
+export type ReportRow = VerdictResult & {
+  ok: boolean;
+  implemented: boolean;
+  shape?: string;
+  errorKind?: string;
+  difference?: RunResult['difference'];
+  count?: number | null;
+  differenceCount?: { mode: string; found: number; missing: number; extra: number; judged: boolean };
+};
+export type RunReport = {
+  checkedAt: string | null;
+  engine: string | null;
+  modelHash: string | null;
+  durationMs: number | null;
+  loaded: unknown;
+  results: ReportRow[];
+  inference?: unknown;
+  values?: 'included' | 'omitted';
+  shacl?: { scope?: string; derived?: number; partial?: boolean } | null;
+  basis?: Record<string, string>;
+  inputs?: string[][];
+  warnings?: string[];
+  inferenceCompare?: {
+    without: { durationMs?: number; results: ReportRow[] };
+    dependsOnInference: { id: string; without: string; with: string; verdictChanged: boolean }[];
+  };
+};
+const messageOf = (e: unknown) => String(e && typeof e === 'object' && 'message' in e ? e.message ?? e : e);
 
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
 const SH = 'http://www.w3.org/ns/shacl#';
@@ -15,7 +87,7 @@ export const LOADED_KINDS = ['ontology', 'alignment', 'vendor', 'data'];
 export const ENGINE = 'workspace-browser';
 export const LOCAL_ENGINE = 'axioth-local';
 
-export function formatOf(path) {
+export function formatOf(path: string) {
   if (/\.(nt)$/i.test(path)) return 'application/n-triples';
   if (/\.(nq)$/i.test(path)) return 'application/n-quads';
   if (/\.(trig)$/i.test(path)) return 'application/trig';
@@ -25,7 +97,7 @@ export function formatOf(path) {
 }
 
 /** 온톨로지, 정렬, vendor, 데이터 파일을 Oxigraph 저장소에 넣는다. 읽지 못한 파일은 따로 적는다. */
-export function loadFiles(store, files) {
+export function loadFiles(store: { size: number; load(text: string, options: { format: string; base_iri: string }): void }, files: Input[]) {
   const loaded = [];
   const errors = [];
   for (const f of files ?? []) {
@@ -35,20 +107,20 @@ export function loadFiles(store, files) {
       store.load(f.text, { format: formatOf(f.path), base_iri: 'file:///' + f.path });
       loaded.push({ path: f.path, kind: f.kind, triples: store.size - before });
     } catch (e) {
-      errors.push({ path: f.path, message: String(e?.message ?? e).split('\n')[0].slice(0, 200) });
+      errors.push({ path: f.path, message: messageOf(e).split('\n')[0].slice(0, 200) });
     }
   }
   return { loaded, errors };
 }
 
-const iri = (v) => `<${String(v).replace(/[<>"{}|^`\\\s]/g, encodeURIComponent)}>`;
-const literal = (v, dt) => `"${String(v).replace(/["\\\n\r]/g, (c) => ({ '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r' })[c])}"${dt ? `^^<${dt}>` : ''}`;
+const iri = (v: string) => `<${String(v).replace(/[<>"{}|^`\\\s]/g, encodeURIComponent)}>`;
+const literal = (v: string, dt?: string) => `"${String(v).replace(/["\\\n\r]/g, (c) => ({ '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r' })[c] ?? c)}"${dt ? `^^<${dt}>` : ''}`;
 
 /**
  * 입력값을 RDF 항으로. 백엔드가 기본 입력값을 읽는 방식과 같다: ISO 날짜는 xsd:date, http(s) IRI는 그대로,
  * 자료가 프로젝트 이름공간의 자원으로 쓰는 id는 그 IRI, 그 밖에는 문자열.
  */
-export function termFor(value, { ownNs, store }) {
+export function termFor(value: unknown, { ownNs, store }: BindOptions) {
   const v = String(value);
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return literal(v, XSD + 'date');
   if (/^https?:\/\//.test(v)) return iri(v);
@@ -64,10 +136,10 @@ export function termFor(value, { ownNs, store }) {
  * 그 그룹의 FILTER도 입력값을 본다(뒤에 붙인 VALUES는 나중에야 조인된다).
  * 블록은 줄을 늘리지 않으므로 파서 오류의 줄 번호는 파일의 줄 그대로다.
  */
-export function bindQuery(query, defaults, opts) {
+export function bindQuery(query: string, defaults: Record<string, unknown> | undefined, opts: BindOptions) {
   const names = Object.keys(defaults ?? {}).filter((k) => /^[A-Za-z_]\w*$/.test(k));
   if (!names.length) return query;
-  const terms = names.map((k) => termFor(defaults[k], opts));
+  const terms = names.map((k) => termFor(defaults?.[k], opts));
   const block = `VALUES (${names.map((k) => '?' + k).join(' ')}) { (${terms.join(' ')}) }`;
   // 질의 형식의 첫 그룹: WHERE {, 또는 WHERE 없는 ASK { / SELECT … {. 주석은 건너뛴다.
   const plain = query.replace(/#[^\n]*/g, (c) => ' '.repeat(c.length));
@@ -79,23 +151,26 @@ export function bindQuery(query, defaults, opts) {
 }
 
 /** 질의를 실행해 값을 그대로 둔다: {kind: 'select', vars, rows: [{변수: {termType, value}}]} 또는 {kind: 'ask', value}. */
-export function execute(store, query) {
+export function execute(store: QueryStore, query: string): QueryResult {
   const r = store.query(query);
   if (typeof r === 'boolean') return { kind: 'ask', value: r };
   if (typeof r === 'string') return { kind: 'graph', rows: [], vars: [] };
-  const rows = r.filter((b) => b instanceof Map).map((b) => Object.fromEntries([...b].map(([k, v]) => [k, { termType: v.termType, value: v.value }])));
+  const rows = r.filter((b) => b instanceof Map).map((b) =>
+    Object.fromEntries([...b].map(([k, v]): [string, Binding] => [k, { termType: v.termType, value: v.value }])),
+  );
   const vars = [...new Set(rows.flatMap((b) => Object.keys(b)))];
   return { kind: 'select', vars, rows };
 }
 
 /** 변수 하나의 값들. 프로젝트 이름공간을 떼고, 정렬하고, 같은 것은 하나로(백엔드의 _values_of). */
-export function valuesOf(result, name, ownNs) {
-  const out = (result?.rows ?? []).filter((b) => b[name]).map((b) => (ownNs ? b[name].value.replace(ownNs, '') : b[name].value));
+export function valuesOf(result: { rows?: Row[] }, name?: string, ownNs?: string) {
+  const key = String(name);
+  const out = (result?.rows ?? []).filter((b) => b[key]).map((b) => (ownNs ? b[key].value.replace(ownNs, '') : b[key].value));
   return [...new Set(out)].sort();
 }
 
 /** CQ 결과의 {ok, expected, actual}. manifest의 `expected`로 판정한다(백엔드의 check_expectation). */
-export function judge(entry, result, ownNs) {
+export function judge(entry: Partial<ManifestEntry>, result: AskResult | Omit<TableResult, 'vars'> & { vars?: string[] }, ownNs?: string) {
   const spec = entry.expected;
   if (!spec) {
     if (result.kind === 'ask') return { ok: result.value, expected: null, actual: result.value };
@@ -104,7 +179,7 @@ export function judge(entry, result, ownNs) {
   }
   if ('boolean' in spec) return { ok: result.value === spec.boolean, expected: spec.boolean, actual: result.value ?? null };
   const actual = valuesOf(result, spec.var, ownNs);
-  if ('contains' in spec)
+  if ('contains' in spec && spec.contains !== undefined)
     return { ok: spec.contains.every((v) => actual.includes(String(v))), expected: [...spec.contains].sort(), actual };
   const want = new Set((spec.values ?? []).map(String));
   return {
@@ -118,17 +193,17 @@ export function judge(entry, result, ownNs) {
  * 코드로 찾는 셰이프(셰이프에 붙은 `…code` 리터럴): {코드: {shape, message, query}}.
  * SPARQL 제약이 있는 셰이프에는 위반을 찾는 질의를 만든다: 대상에 대해 SELECT DISTINCT (?this AS ?focus) ?value.
  */
-export function shapeQueries(shapeFiles) {
-  const out = {};
+export function shapeQueries(shapeFiles: Source[]) {
+  const out: Record<string, ShapeQuery> = {};
   for (const f of shapeFiles ?? []) {
     let quads;
-    const prefixes = {};
+    const prefixes: Record<string, string> = {};
     try {
       quads = new Parser({ baseIRI: 'file:///' + f.path }).parse(f.text, null, (p, ns) => (prefixes[p] = ns.value));
     } catch {
       continue;
     }
-    const one = (s, p) => quads.find((q) => q.subject.equals(s) && q.predicate.value === p)?.object;
+    const one = (s: Term, p: string) => quads.find((q) => q.subject.equals(s) && q.predicate.value === p)?.object;
     for (const q of quads) {
       if (!/[#/]code$/.test(q.predicate.value) || q.object.termType !== 'Literal') continue;
       const shape = q.subject;
@@ -136,11 +211,11 @@ export function shapeQueries(shapeFiles) {
       const constraint = one(shape, SH + 'sparql');
       const select = constraint && one(constraint, SH + 'select')?.value;
       const message = (constraint && one(constraint, SH + 'message')?.value) ?? one(shape, SH + 'message')?.value ?? null;
-      const entry = { shape: shape.value, message, file: f.path, query: null };
+      const entry: ShapeQuery = { shape: shape.value, message, file: f.path, query: null };
       const target =
-        (one(shape, SH + 'targetClass') && `?this a <${one(shape, SH + 'targetClass').value}> .`) ??
-        (one(shape, SH + 'targetSubjectsOf') && `?this <${one(shape, SH + 'targetSubjectsOf').value}> [] .`) ??
-        (one(shape, SH + 'targetObjectsOf') && `[] <${one(shape, SH + 'targetObjectsOf').value}> ?this .`);
+        (one(shape, SH + 'targetClass') && `?this a <${one(shape, SH + 'targetClass')?.value}> .`) ??
+        (one(shape, SH + 'targetSubjectsOf') && `?this <${one(shape, SH + 'targetSubjectsOf')?.value}> [] .`) ??
+        (one(shape, SH + 'targetObjectsOf') && `[] <${one(shape, SH + 'targetObjectsOf')?.value}> ?this .`);
       entry.target = target;
       entry.sparql = !!constraint;
       if (select && target) {
@@ -167,9 +242,9 @@ export function shapeQueries(shapeFiles) {
 }
 
 /** 저장소의 사실에 SHACL Core를 돌린다. 위반은 그것이 나온 셰이프의 코드로 묶는다. */
-export async function coreShacl(store, shapeFiles) {
+export async function coreShacl(store: { dump(options: { format: 'application/n-quads' }): string }, shapeFiles: Source[]) {
   const [{ Parser: P, Store: N3Store }, { default: SHACLValidator }] = await Promise.all([import('n3'), import('rdf-validate-shacl')]);
-  const shapeQuads = [];
+  const shapeQuads: Quad[] = [];
   for (const f of shapeFiles) {
     try {
       shapeQuads.push(...new P({ baseIRI: 'file:///' + f.path, blankNodePrefix: 's' + shapeQuads.length + '_' }).parse(f.text));
@@ -182,13 +257,14 @@ export async function coreShacl(store, shapeFiles) {
   // 끝없는 재귀로 보낸다. 추론한 그래프에는 타입이 이미 적혀 있으므로, 검증기에는 순환 없는 부분만 주면 된다.
   const SUB = 'http://www.w3.org/2000/01/rdf-schema#subClassOf';
   const all = new P({ format: 'N-Quads' }).parse(store.dump({ format: 'application/n-quads' }));
-  const up = new Map();
+  const up = new Map<string, string[]>();
   for (const q of all) if (q.predicate.value === SUB) up.set(q.subject.value, [...(up.get(q.subject.value) ?? []), q.object.value]);
-  const reaches = (from, to) => {
-    const seen = new Set();
+  const reaches = (from: string, to: string) => {
+    const seen = new Set<string>();
     const stack = [from];
     while (stack.length) {
       const c = stack.pop();
+      if (c === undefined) break;
       if (c === to) return true;
       if (seen.has(c)) continue;
       seen.add(c);
@@ -207,11 +283,11 @@ export async function coreShacl(store, shapeFiles) {
   // SPARQL 제약은 질의로 실행한다(shapeQueries). Core 검증기는 그것을 모른다.
   const validator = new SHACLValidator(new N3Store(shapeQuads.filter((q) => q.predicate.value !== SH + 'sparql')));
   const report = await validator.validate(validator.factory.dataset(data));
-  const codeOf = new Map();
+  const codeOf = new Map<string | undefined, string>();
   for (const q of shapeQuads) if (/[#/]code$/.test(q.predicate.value) && q.object.termType === 'Literal') codeOf.set(q.subject.value, q.object.value);
-  const parent = new Map();
+  const parent = new Map<string, string>();
   for (const q of shapeQuads) if (q.predicate.value === SH + 'property') parent.set(q.object.value, q.subject.value);
-  const tail = (v) => v?.replace(/^.*[#/]/, '') ?? '';
+  const tail = (v?: string) => v?.replace(/^.*[#/]/, '') ?? '';
   return {
     conforms: report.conforms,
     shapes: new Set(shapeQuads.filter((q) => q.predicate.value === RDF + 'type' && q.object.value === SH + 'NodeShape').map((q) => q.subject.value)).size,
@@ -235,8 +311,8 @@ export async function coreShacl(store, shapeFiles) {
  * 입력값을 묶은 질의의 파서 오류를 파일 기준으로 다시 말한다: VALUES 블록이 그 줄의 칸을 밀기 때문에,
  * 파일의 글을 그대로 다시 읽혀 그 위치를 알린다. 묶은 뒤에만 틀리는 질의는 묶은 쪽의 오류를 그대로 둔다.
  */
-function fileError(store, text, bound, error) {
-  if (bound === text || !/^error at \d+:\d+/.test(String(error?.message ?? error))) return error;
+function fileError(store: QueryStore, text: string, bound: string, error: unknown) {
+  if (bound === text || !/^error at \d+:\d+/.test(messageOf(error))) return error;
   try {
     store.query(text);
   } catch (own) {
@@ -249,7 +325,7 @@ function fileError(store, text, bound, error) {
  * 결과를 어떻게 세나(실행 오류는 실패와 따로 둔다): 질의나 셰이프를 실행하지 못했으면 error,
  * manifest가 아직 구현하지 않았다고 적었거나 견줄 것이 없으면 todo, 그 밖에는 pass나 fail.
  */
-export function outcomeOf(r) {
+export function outcomeOf(r?: Partial<VerdictResult> | null) {
   if (!r) return 'none';
   if (r.implemented === false) return 'todo';
   if (r.error) return 'error';
@@ -263,16 +339,16 @@ export function outcomeOf(r) {
  * `shaclStore`를 주면 셰이프로 검사하는 질문(대상 세기, SPARQL 제약)은 그 저장소를 본다. coreShacl()에 준 것과 같은 저장소여야 한다.
  * 추론한 사실 가운데 일부만 검증에 쓸 때 이것으로 가른다. 주지 않으면 질의와 같은 저장소다.
  */
-export function runAll({ list, manifestPath, files, store, ownNs, shapes, core, shaclStore = store }) {
+export function runAll({ list, manifestPath, files, store, ownNs, shapes, core, shaclStore = store }: RunOptions): Run {
   const started = performance.now();
   const byPath = new Map((files ?? []).map((f) => [f.path, f]));
-  const results = list.map((entry) => {
+  const results = list.map((entry): RunResult => {
     const t0 = performance.now();
-    const base = { id: entry.id, implemented: entry.implemented !== false };
+    const base: Omit<RunResult, 'ok'> = { id: entry.id, implemented: entry.implemented !== false };
     try {
       const how = answerOf(entry, manifestPath);
       if (!how) return { ...base, ok: false, error: 'no query or shape', errorKind: 'missing' };
-      let result;
+      let result: QueryResult;
       let query = null;
       const spec = entry.expected;
       if (!spec || !(typeof spec.boolean === 'boolean' || (spec.var && (Array.isArray(spec.values) || spec.contains?.length)))) base.unverified = true;
@@ -290,7 +366,11 @@ export function runAll({ list, manifestPath, files, store, ownNs, shapes, core, 
         base.shape = how.code;
         const shape = shapes[how.code];
         if (!shape) return { ...base, ok: false, error: 'missing shape ' + how.code, errorKind: 'missing' };
-        base.targets = shape.target ? execute(shaclStore, 'SELECT DISTINCT ?this WHERE { ' + shape.target + ' }').rows.length : 0;
+        if (shape.target) {
+          const targets = execute(shaclStore, 'SELECT DISTINCT ?this WHERE { ' + shape.target + ' }');
+          if (!targets.rows) throw new TypeError("Cannot read properties of undefined (reading 'length')");
+          base.targets = targets.rows.length;
+        } else base.targets = 0;
         if (!base.targets) base.unverified = true;
         if ((shape.sparql && !shape.query) || (!shape.query && !core)) throw Error('SHACL unavailable');
         if (shape.query) {
@@ -315,7 +395,7 @@ export function runAll({ list, manifestPath, files, store, ownNs, shapes, core, 
         ms: Math.round(performance.now() - t0),
       };
     } catch (e) {
-      const error = String(e?.message ?? e).split('\n')[0].slice(0, 300);
+      const error = messageOf(e).split('\n')[0].slice(0, 300);
       return { ...base, ok: false, error, errorKind: /^error at \d+:\d+/.test(error) ? 'syntax' : 'run', ms: Math.round(performance.now() - t0) };
     }
   });
@@ -327,7 +407,7 @@ export function runAll({ list, manifestPath, files, store, ownNs, shapes, core, 
  * engine: 실행기의 이름(기본은 브라우저). inference: 추론 설정({ profile, ruleSetHash, … })을 주면 보고서에 적는다.
  * 추론 설정이 다르면 같은 파일로도 답이 달라지므로, 로컬 실행은 반드시 적는다.
  */
-export function report(run, loaded, { engine = ENGINE, inference } = {}) {
+export function report(run: Run, loaded: unknown, { engine = ENGINE, inference }: { engine?: string; inference?: unknown } = {}): RunReport {
   return {
     checkedAt: new Date().toISOString(),
     engine,
@@ -349,12 +429,14 @@ export function report(run, loaded, { engine = ENGINE, inference } = {}) {
   };
 }
 
-const int = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
-const text = (v, max = 300) => (typeof v === 'string' && v.length <= max ? v : null);
-const flag = (v) => (typeof v === 'boolean' ? v : undefined);
-const pick = (o, shape) => {
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-  const out = {};
+const array = (v: unknown): v is unknown[] => Array.isArray(v);
+const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const int = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+const text = (v: unknown, max = 300) => (typeof v === 'string' && v.length <= max ? v : null);
+const flag = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+const pick = (o: unknown, shape: Record<string, (v: unknown) => unknown>) => {
+  if (!record(o) || Array.isArray(o)) return null;
+  const out: Record<string, unknown> = {};
   for (const [k, read] of Object.entries(shape)) { const v = read(o[k]); if (v !== undefined && v !== null) out[k] = v; }
   return out;
 };
@@ -367,7 +449,7 @@ export const RUN_WARNINGS = {
   shaclFailed: 'SHACL 검증기를 돌리지 못했습니다.',
 };
 /** 아는 주의면 그 글, 아니면 null. 검증기의 오류 글이 뒤에 붙은 것은 떼어 낸다(자료의 값이 섞일 수 있다). */
-const knownWarning = (w) => (typeof w !== 'string' ? null : w.startsWith(RUN_WARNINGS.shaclFailed.slice(0, -1)) ? RUN_WARNINGS.shaclFailed : Object.values(RUN_WARNINGS).includes(w) ? w : null);
+const knownWarning = (w: unknown) => (typeof w !== 'string' ? null : w.startsWith(RUN_WARNINGS.shaclFailed.slice(0, -1)) ? RUN_WARNINGS.shaclFailed : Object.values(RUN_WARNINGS).includes(w) ? w : null);
 const OUTCOMES = ['pass', 'fail', 'error', 'todo', 'none'];
 
 /**
@@ -379,20 +461,28 @@ const OUTCOMES = ['pass', 'fail', 'error', 'todo', 'none'];
  *   주의      아는 글(RUN_WARNINGS)만
  *   오류 글   자료에서 오지 않는 것만: 파일이나 셰이프가 없다는 글, 질의의 문법 오류(질의 파일의 자리를 가리킨다), SHACL을 돌리지 못했다는 글. 그 밖에는 종류만
  * 보고서에 `values: 'omitted'`를 적는다. 이미 값을 뺀 보고서를 넣어도 같은 꼴이 나온다.
- * @param {object} body report()가 만든 보고서(다른 항목을 더한 것이어도 된다) @returns {object} 새 보고서
+ * @param fields report()가 만든 보고서(다른 항목을 더한 것이어도 된다)
  */
-export function withoutValues(body) {
-  const expected = (v) => (typeof v === 'boolean' ? v : Array.isArray(v) && v.every((x) => ['string', 'number', 'boolean'].includes(typeof x)) ? v : null);
-  const errorOf = (row) => {
+export function withoutValues(fields: Record<string, unknown>): RunReport {
+  const expected = (v: unknown) => (typeof v === 'boolean' ? v : array(v) && v.every((x): x is AnswerValue => ['string', 'number', 'boolean'].includes(typeof x)) ? v : null);
+  const errorOf = (row: Record<string, unknown>) => {
     if (typeof row.error !== 'string') return {};
-    const kind = ['syntax', 'missing', 'run'].includes(row.errorKind) ? row.errorKind : 'run';
+    const kind = typeof row.errorKind === 'string' && ['syntax', 'missing', 'run'].includes(row.errorKind) ? row.errorKind : 'run';
     const plain = (kind === 'syntax' && /^error at \d+:\d+/.test(row.error)) || (kind === 'missing' && /^(missing |no query or shape$)/.test(row.error)) || row.error === 'SHACL unavailable' || row.error === 'run error (message omitted)';
     return { error: plain ? row.error.slice(0, 300) : 'run error (message omitted)', errorKind: kind };
   };
-  const strip = (row) => {
-    if (!row || typeof row !== 'object' || typeof row.id !== 'string') return null;
-    const d = row.difference && !row.difference.boolean ? { mode: row.difference.mode, found: row.difference.found?.length, missing: row.difference.missing?.length, extra: row.difference.extra?.length, judged: row.difference.judged } : row.differenceCount;
-    const counts = d && typeof d === 'object' && ['values', 'contains'].includes(d.mode) && [d.found, d.missing, d.extra].every((n) => int(n) !== null) ? { mode: d.mode, found: d.found, missing: d.missing, extra: d.extra, judged: Boolean(d.judged) } : null;
+  const strip = (row: unknown) => {
+    if (!record(row) || typeof row.id !== 'string') return null;
+    const diff = row.difference;
+    const lengthOf = (v: unknown) => typeof v === 'string' || record(v) ? v.length : undefined;
+    const d = diff && !(record(diff) && diff.boolean)
+      ? record(diff) && { mode: diff.mode, found: lengthOf(diff.found), missing: lengthOf(diff.missing), extra: lengthOf(diff.extra), judged: diff.judged }
+      : row.differenceCount;
+    const found = record(d) ? int(d.found) : null;
+    const missing = record(d) ? int(d.missing) : null;
+    const extra = record(d) ? int(d.extra) : null;
+    const counts = record(d) && (d.mode === 'values' || d.mode === 'contains') && found !== null && missing !== null && extra !== null
+      ? { mode: d.mode, found, missing, extra, judged: Boolean(d.judged) } : null;
     return {
       id: row.id, ok: row.ok === true, implemented: row.implemented !== false, expected: expected(row.expected),
       ...(typeof row.shape === 'string' ? { shape: row.shape, targets: int(row.targets) ?? 0 } : {}),
@@ -402,30 +492,35 @@ export function withoutValues(body) {
       ...errorOf(row),
     };
   };
-  const rows = (list) => (Array.isArray(list) ? list.map(strip).filter(Boolean) : []);
-  const loaded = pick(body.loaded, {
+  const rows = (list: unknown) => (array(list) ? list.map(strip).filter((row) => row !== null) : []);
+  const loaded = pick(fields.loaded, {
     files: (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined), triples: int, inferred: int,
     load: (v) => pick(v, { id: (x) => text(x, 60), asOf: (x) => text(x, 60), dataFrom: (x) => text(x, 60), model: (x) => text(x, 100), modelCurrent: flag, sample: flag }),
   });
-  const inference = pick(body.inference, {
+  const inference = pick(fields.inference, {
     profile: (v) => text(v, 40), ruleSetHash: (v) => text(v, 100), derived: int, partial: flag,
     rules: (v) => (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'boolean') ? v : undefined),
     exclude: (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : undefined),
   });
-  const warnings = (Array.isArray(body.warnings) ? body.warnings : []).map(knownWarning).filter(Boolean);
-  const basis = body.basis && typeof body.basis === 'object' && !Array.isArray(body.basis) ? Object.fromEntries(Object.entries(body.basis).filter(([, v]) => typeof v === 'string' && v.length <= 100)) : null;
-  const compare = body.inferenceCompare && typeof body.inferenceCompare === 'object' ? {
-    without: { ...(int(body.inferenceCompare.without?.durationMs) !== null ? { durationMs: body.inferenceCompare.without.durationMs } : {}), results: rows(body.inferenceCompare.without?.results) },
-    dependsOnInference: (Array.isArray(body.inferenceCompare.dependsOnInference) ? body.inferenceCompare.dependsOnInference : [])
-      .filter((d) => d && typeof d.id === 'string' && OUTCOMES.includes(d.without) && OUTCOMES.includes(d.with)).map((d) => ({ id: d.id, without: d.without, with: d.with, verdictChanged: d.verdictChanged === true })),
+  const warnings = (array(fields.warnings) ? fields.warnings : []).map(knownWarning).filter((w): w is string => Boolean(w));
+  const basis = record(fields.basis) && !Array.isArray(fields.basis) ? Object.fromEntries(Object.entries(fields.basis).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length <= 100)) : null;
+  const without = record(fields.inferenceCompare) && record(fields.inferenceCompare.without) ? fields.inferenceCompare.without : undefined;
+  const durationMs = int(without?.durationMs);
+  const compare = record(fields.inferenceCompare) ? {
+    without: { ...(durationMs !== null ? { durationMs } : {}), results: rows(without?.results) },
+    dependsOnInference: (array(fields.inferenceCompare.dependsOnInference) ? fields.inferenceCompare.dependsOnInference : [])
+      .flatMap((d) => record(d) && typeof d.id === 'string'
+        && typeof d.without === 'string' && OUTCOMES.includes(d.without)
+        && typeof d.with === 'string' && OUTCOMES.includes(d.with)
+        ? [{ id: d.id, without: d.without, with: d.with, verdictChanged: d.verdictChanged === true }] : []),
   } : null;
   return {
-    checkedAt: text(body.checkedAt, 60), engine: text(body.engine, 60), modelHash: text(body.modelHash, 100), durationMs: int(body.durationMs),
+    checkedAt: text(fields.checkedAt, 60), engine: text(fields.engine, 60), modelHash: text(fields.modelHash, 100), durationMs: int(fields.durationMs),
     loaded, ...(inference ? { inference } : {}),
-    results: rows(body.results),
+    results: rows(fields.results),
     values: 'omitted',
-    ...(pick(body.shacl, { scope: (v) => (['asserted', 'hierarchy'].includes(v) ? v : undefined), derived: int, partial: flag }) ? { shacl: pick(body.shacl, { scope: (v) => (['asserted', 'hierarchy'].includes(v) ? v : undefined), derived: int, partial: flag }) } : {}),
-    ...(Array.isArray(body.inputs) && body.inputs.every((x) => Array.isArray(x) && x.length === 3 && x.every((y) => typeof y === 'string')) ? { inputs: body.inputs } : {}),
+    ...(pick(fields.shacl, { scope: (v) => ((v === 'asserted' || v === 'hierarchy') ? v : undefined), derived: int, partial: flag }) ? { shacl: pick(fields.shacl, { scope: (v) => ((v === 'asserted' || v === 'hierarchy') ? v : undefined), derived: int, partial: flag }) } : {}),
+    ...(array(fields.inputs) && fields.inputs.every((x): x is string[] => array(x) && x.length === 3 && x.every((y) => typeof y === 'string')) ? { inputs: fields.inputs } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(compare ? { inferenceCompare: compare } : {}),
     ...(basis ? { basis } : {}),
@@ -434,16 +529,15 @@ export function withoutValues(body) {
 
 /**
  * 추론 없이 돌린 결과와 추론해서 돌린 결과를 견줘, 추론에 기대는 질문을 고른다: 판정이 달라졌거나, 판정은 같아도 나온 답이나 셰이프가 검사한 대상의 수가 달라진 것.
- * @param {{ results: object[] }} without @param {{ results: object[] }} withInference runAll()의 결과 둘
- * @returns {{ id: string, without: string, with: string, verdictChanged: boolean }[]}
  */
-export function inferenceDependent(without, withInference) {
+export function inferenceDependent(without: { results: VerdictResult[] }, withInference: { results: VerdictResult[] }) {
   const before = new Map(without.results.map((r) => [r.id, r]));
-  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  const out = [];
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  type Outcome = ReturnType<typeof outcomeOf>;
+  const out: { id: string; without: Outcome; with: Outcome; verdictChanged: boolean }[] = [];
   for (const r of withInference.results) {
     const b = before.get(r.id);
-    const [was, now] = [outcomeOf(b), outcomeOf(r)];
+    const was = outcomeOf(b), now = outcomeOf(r);
     if (was !== now || !same(b?.actual, r.actual) || (b?.rows ?? null) !== (r.rows ?? null) || (b?.targets ?? null) !== (r.targets ?? null)) out.push({ id: r.id, without: was, with: now, verdictChanged: was !== now });
   }
   return out;
@@ -456,8 +550,8 @@ const OWL = 'http://www.w3.org/2002/07/owl#';
  * 프로젝트의 이름공간: 온톨로지와 정렬 파일에서 클래스와 속성이 가장 많이 선언된 이름공간.
  * 판정은 답에서 이 이름공간을 떼고 기대한 값과 견준다. Workspace의 실행 탭과 같은 규칙이다(읽지 못한 파일은 건너뛴다).
  */
-export function projectNamespace(files) {
-  const count = new Map();
+export function projectNamespace(files: Input[]) {
+  const count = new Map<string, number>();
   for (const f of files ?? []) {
     if (f.kind !== 'ontology' && f.kind !== 'alignment') continue;
     let quads;

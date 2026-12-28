@@ -18,7 +18,7 @@ const KEYWORD = /^(?:INSERT|DELETE|LOAD|CLEAR|DROP|CREATE|ADD|MOVE|COPY|WITH|SER
  * 접두어 붙은 이름(km:add)은 낱말이 아니지만, 접두어 자리에 낱말이 오면(FROM:g, SERVICE:s) 낱말을 남긴다:
  * 문법대로면 접두어 이름이지만, 그것을 낱말과 이름으로 끊어 읽는 엔진이 있다.
  */
-export function bare(query) {
+export function bare(query: unknown) {
   return String(query)
     .replace(
       /<[^<>"{}|^`\\\x00-\x20]*>|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\\[\s\S]|#[^\n]*/g,
@@ -26,11 +26,11 @@ export function bare(query) {
       (m) => (m[0] === '#' ? ' ' : m[0] === '<' ? '<>' : m[0] === '\\' ? '_' : '""'),
     )
     // Variables and prefixed names can spell a keyword (?from, km:add); they are not one.
-    .replace(/[?$]\w+|(?<![\w:])([A-Za-z][\w-]*)?:[A-Za-z_][\w.-]*/g, (m, prefix) => (prefix && KEYWORD.test(prefix) ? ` ${prefix} _ ` : ' _ '));
+    .replace(/[?$]\w+|(?<![\w:])([A-Za-z][\w-]*)?:[A-Za-z_][\w.-]*/g, (m, prefix: string | undefined) => (prefix && KEYWORD.test(prefix) ? ` ${prefix} _ ` : ' _ '));
 }
 
 /** \uXXXX, \UXXXXXXXX를 그 글자로. 표준은 이 풀이를 문법보다 먼저 하라고 한다. 그렇게 하는 엔진에서는 낱말을 이렇게 숨길 수 있다. */
-const unescaped = (query) => query.replace(/\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})/g, (m, a, b) => { const code = parseInt(a ?? b, 16); return code <= 0x10ffff ? String.fromCodePoint(code) : m; });
+const unescaped = (query: string) => query.replace(/\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})/g, (m, a: string | undefined, b: string | undefined) => { const code = parseInt(a ?? b ?? '', 16); return code <= 0x10ffff ? String.fromCodePoint(code) : m; });
 
 /**
  * null when the query is one read-only query over the loaded data; otherwise a reason code:
@@ -42,7 +42,7 @@ const unescaped = (query) => query.replace(/\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{
  * 글만 보는 검사다. 엔진마다 글을 끊어 읽는 법이 달라 이것 하나에 기대지 않는다: 저장소도 SERVICE를 실행하지 않고
  * 질의의 FROM이 데이터셋을 바꾸지 못하게 한다(axioth의 GraphStore). 이 검사는 그 앞에서 이유를 알려 주는 첫 겹이다.
  */
-export function checkQuery(query, { allowAsk = false, forms = allowAsk ? ['SELECT', 'ASK'] : ['SELECT'], maxLength = MAX_SPARQL } = {}) {
+export function checkQuery(query: unknown, { allowAsk = false, forms = allowAsk ? ['SELECT', 'ASK'] : ['SELECT'], maxLength = MAX_SPARQL }: { allowAsk?: boolean, forms?: readonly string[], maxLength?: number } = {}) {
   if (query !== undefined && query !== null && typeof query !== 'string') return 'notQuery';
   const q = query ?? '';
   if (!q.trim()) return 'empty';
@@ -61,7 +61,7 @@ export function checkQuery(query, { allowAsk = false, forms = allowAsk ? ['SELEC
 }
 
 /** 질의의 꼴(SELECT, ASK, CONSTRUCT, DESCRIBE). 질의가 아니면 null. */
-export function queryForm(query) {
+export function queryForm(query: unknown) {
   const form = /^\s*(?:(?:PREFIX\s+[^\s:]*:\s*<>|BASE\s*<>)\s*)*(SELECT|ASK|CONSTRUCT|DESCRIBE)\b/i.exec(bare(String(query ?? '')));
   return form ? form[1].toUpperCase() : null;
 }
@@ -73,7 +73,7 @@ export function queryForm(query) {
  * 감쌀 수 없는 꼴이면 null. 감싼 질의가 문법에 맞지 않으면 부르는 쪽이 원래 질의를 그대로 실행한다.
  * @param {string} sparql @param {number} rows @param {string[]} [variables]
  */
-export function cappedSelect(sparql, rows, variables = []) {
+export function cappedSelect(sparql: string, rows: number, variables: readonly string[] = []) {
   const m = /^((?:\s|#[^\n]*\n)*(?:(?:PREFIX\s+[^\s:<>]*:\s*<[^<>\s]*>|BASE\s*<[^<>\s]*>)(?:\s|#[^\n]*\n)*)*)(SELECT\b[\s\S]*)$/i.exec(sparql);
   if (!m || variables.some((v) => !/^\w+$/u.test(v))) return null;
   return `${m[1]}SELECT ${variables.length ? variables.map((v) => '?' + v).join(' ') : '*'} WHERE { {\n${m[2]}\n} } LIMIT ${rows}`;

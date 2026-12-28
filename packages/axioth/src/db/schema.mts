@@ -1,3 +1,12 @@
+import type { DbSchema, DbTable } from '@axioth/core/db-schema';
+import type { ReadOnlySession } from './session.mjs';
+
+type ConstraintRow =
+  | [string, 'p', string[], null, null, null, null]
+  | [string, 'u', string[], null, null, null, null]
+  | [string, 'f', string[], string, string, string[], null]
+  | [string, 'c', string[] | null, null, null, null, string];
+
 // 스키마와 표본 행 읽기. pg_catalog에서 읽고, 읽기 전용 세션(session.mjs) 안에서만 질의한다.
 import { SAMPLE, ident } from '@axioth/core/db-schema';
 
@@ -7,7 +16,7 @@ const USER_TABLES = `
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')`;
 
 /** CHECK 제약이 "열이 이 값들 가운데 하나"일 때만 [열, 값들]을 돌려준다. 그 밖의 식은 null. */
-export function checkValues(def) {
+export function checkValues(def: string): [string, string[]] | null {
   const m = def.match(/^CHECK \(\(+"?([^"()\s:]+)"?\)?(?:::[\w ]+)? = ANY \(\(?ARRAY\[((?:'(?:[^']|'')*'(?:::[\w ]+)?(?:, )?)+)\]\)?(?:::[\w ]+\[\])?\)+$/);
   if (!m) return null;
   const values = [...m[2].matchAll(/'((?:[^']|'')*)'(?:::[\w ]+)?(?:, |$)/g)].map((x) => x[1].replace(/''/g, "'"));
@@ -15,15 +24,13 @@ export function checkValues(def) {
 }
 
 /** 'schema.table' 또는 'table'을 나눈다. */
-const splitName = (text) => { const i = text.indexOf('.'); return i < 0 ? { schema: null, name: text } : { schema: text.slice(0, i), name: text.slice(i + 1) }; };
+const splitName = (text: string) => { const i = text.indexOf('.'); return i < 0 ? { schema: null, name: text } : { schema: text.slice(0, i), name: text.slice(i + 1) }; };
 
 /**
- * @param {Awaited<ReturnType<typeof import('./session.mjs').openReadOnly>>} session
- * @param {{ schemas?: string[], tables?: string[] }} [only] 고른 스키마와 테이블('이름' 또는 '스키마.이름'). 비우면 전부.
- * @returns {Promise<import('@axioth/core/db-schema').DbSchema>}
+ * 고른 스키마와 테이블('이름' 또는 '스키마.이름'). 비우면 전부.
  */
-export async function readSchema(session, { schemas = [], tables = [] } = {}) {
-  const { rows: found } = await session.query(
+export async function readSchema(session: Pick<ReadOnlySession, 'query' | 'database' | 'asOf'>, { schemas = [], tables = [] }: { schemas?: string[]; tables?: string[] } = {}): Promise<DbSchema> {
+  const { rows: found } = await session.query<[string, string, string, string | null, string | null, boolean]>(
     `SELECT c.oid::text, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg_class'),
             CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint::text END, has_table_privilege(c.oid, 'SELECT')
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -39,24 +46,29 @@ export async function readSchema(session, { schemas = [], tables = [] } = {}) {
   const hidden = picked.filter((r) => !r[5]);
   if (hidden.length) warnings.push(`SELECT 권한이 없는 테이블 ${hidden.length}개는 뺐습니다: ${hidden.slice(0, 5).map((r) => r[1] + '.' + r[2]).join(', ')}${hidden.length > 5 ? ' …' : ''}`);
 
-  const byOid = new Map(picked.filter((r) => r[5]).map(([oid, schema, name, comment, rows]) => [oid, {
+  const byOid = new Map<string, DbTable>(picked.filter((r) => r[5]).map(([oid, schema, name, comment, rows]) => [oid, {
     schema, name, comment: comment ?? null, estimatedRows: rows === null ? null : Number(rows), columns: [], primaryKey: [], foreignKeys: [], uniques: [],
   }]));
   const oids = [...byOid.keys()];
   if (oids.length) {
-    const { rows: columns } = await session.query(
+    const { rows: columns } = await session.query<[string, string, string, boolean, string | null, string[] | null]>(
       `SELECT a.attrelid::text, a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull, col_description(a.attrelid, a.attnum),
               CASE WHEN t.typtype = 'e' THEN (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid) END
        FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
        WHERE a.attrelid = ANY($1::oid[]) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attrelid, a.attnum`,
       [oids],
     );
+    const tableByOid = (oid: string) => {
+      const table = byOid.get(oid);
+      if (!table) throw new Error(`Unknown table OID: ${oid}`);
+      return table;
+    };
     for (const [oid, name, type, notNull, comment, labels] of columns) {
-      byOid.get(oid).columns.push({ name, type, nullable: !notNull, comment: comment ?? null, ...(labels ? { enumValues: labels, enumType: type } : {}) });
+      tableByOid(oid).columns.push({ name, type, nullable: !notNull, comment: comment ?? null, ...(labels ? { enumValues: labels, enumType: type } : {}) });
     }
-    const names = (key, rel) => `(SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(${key}) WITH ORDINALITY AS k(attnum, ord)
+    const names = (key: string, rel: string) => `(SELECT array_agg(att.attname::text ORDER BY k.ord) FROM unnest(${key}) WITH ORDINALITY AS k(attnum, ord)
                                  JOIN pg_attribute att ON att.attrelid = ${rel} AND att.attnum = k.attnum)`;
-    const { rows: constraints } = await session.query(
+    const { rows: constraints } = await session.query<ConstraintRow>(
       `SELECT con.conrelid::text, con.contype::text, ${names('con.conkey', 'con.conrelid')}, fn.nspname::text, fc.relname::text,
               ${names('con.confkey', 'con.confrelid')}, CASE WHEN con.contype = 'c' THEN pg_get_constraintdef(con.oid) END
        FROM pg_constraint con LEFT JOIN pg_class fc ON fc.oid = con.confrelid LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
@@ -64,14 +76,14 @@ export async function readSchema(session, { schemas = [], tables = [] } = {}) {
       [oids],
     );
     for (const [oid, type, columns, refSchema, refTable, refColumns, def] of constraints) {
-      const t = byOid.get(oid);
+      const t = tableByOid(oid);
       if (type === 'p') t.primaryKey = columns;
       else if (type === 'u') t.uniques.push(columns);
       else if (type === 'f') t.foreignKeys.push({ columns, schema: refSchema, table: refTable, refColumns });
       else {
         const found = checkValues(def);
         const column = found && t.columns.find((c) => c.name === found[0]);
-        if (column && !column.enumValues) column.enumValues = found[1];
+        if (found && column && !column.enumValues) column.enumValues = found[1];
       }
     }
   }
@@ -84,14 +96,12 @@ export async function readSchema(session, { schemas = [], tables = [] } = {}) {
 
 /**
  * 표본 행. 가린 열과 이진 열은 데이터베이스에서 가져오지 않는다.
- * @param {Awaited<ReturnType<typeof import('./session.mjs').openReadOnly>>} session
- * @param {string} table '이름' 또는 '스키마.이름'
- * @param {{ rows?: number, mask?: string[] }} [options]
+ * @param table '이름' 또는 '스키마.이름'
  */
-export async function readSample(session, table, { rows = SAMPLE.rows, mask = [], ignoreUnknownMask = false } = {}) {
+export async function readSample(session: Pick<ReadOnlySession, 'query' | 'asOf'>, table: string, { rows = SAMPLE.rows, mask = [], ignoreUnknownMask = false }: { rows?: number; mask?: string[]; ignoreUnknownMask?: boolean } = {}) {
   if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw new Error(`행 수는 1에서 ${SAMPLE.max} 사이여야 합니다.`);
   const want = splitName(table);
-  const { rows: matches } = await session.query(
+  const { rows: matches } = await session.query<[string, string, string]>(
     `SELECT c.oid::text, n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE c.relkind IN ('r', 'p', 'v', 'm') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
        AND c.relname = $1 AND ($2::text IS NULL OR n.nspname = $2) ORDER BY 2`,
@@ -100,7 +110,7 @@ export async function readSample(session, table, { rows = SAMPLE.rows, mask = []
   if (!matches.length) throw new Error(`테이블 ${table}을 찾지 못했습니다. \`axioth db schema\`로 이름을 확인하세요.`);
   if (matches.length > 1) throw new Error(`${want.name}이라는 테이블이 여러 스키마에 있습니다. 스키마를 붙여 적으세요: ${matches.map((m) => m[1] + '.' + m[2]).join(', ')}`);
   const [oid, schema, name] = matches[0];
-  const { rows: cols } = await session.query(
+  const { rows: cols } = await session.query<[string, string, string, string]>(
     `SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), t.typcategory::text, t.typname::text
      FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`,
     [oid],
@@ -111,9 +121,9 @@ export async function readSample(session, table, { rows = SAMPLE.rows, mask = []
   const columns = cols.map(([column, type, category, typname]) => ({
     name: column, type, kind: category === 'N' ? 'number' : category === 'B' ? 'boolean' : 'text',
     hidden: mask.includes(column) ? 'masked' : typname === 'bytea' ? 'binary' : null,
-  }));
+  } as const));
   const shown = columns.filter((c) => !c.hidden);
   const target = ident(schema) + '.' + ident(name);
-  const { rows: fetched } = await session.query(`SELECT ${shown.length ? shown.map((c) => ident(c.name) + '::text').join(', ') : 'NULL'} FROM ${target} LIMIT $1`, [rows]);
+  const { rows: fetched } = await session.query<(string | null)[]>(`SELECT ${shown.length ? shown.map((c) => ident(c.name) + '::text').join(', ') : 'NULL'} FROM ${target} LIMIT $1`, [rows]);
   return { schema, name, target, asOf: session.asOf, columns, shown, rows: shown.length ? fetched : fetched.map(() => []) };
 }

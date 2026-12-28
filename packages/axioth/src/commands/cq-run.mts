@@ -3,10 +3,10 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { LOCAL_ENGINE, RUN_WARNINGS, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries, withoutValues } from '@axioth/core/cq/run.mjs';
+import { type Run, LOCAL_ENGINE, RUN_WARNINGS, coreShacl, inferenceDependent, outcomeOf, projectNamespace, report, runAll, shapeQueries, withoutValues } from '@axioth/core/cq/run.mjs';
 import { dirOf, findManifest, inputBasis, readManifest as readQuestions, withBasis } from '@axioth/core/cq/verdict.mjs';
 import { MODEL_KINDS, kindOf } from '@axioth/core/file-kinds';
-import { LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
+import { type Rule, LIMITS, defaultMaxDerived, hierarchyRules } from '@axioth/core/inference';
 import { metricService } from '../metrics/service.mjs';
 import { graphHost } from '../serve/graph-host.mjs';
 import { readJson } from '../config.mjs';
@@ -42,16 +42,23 @@ SHACL 검증은 원본 사실에 계층(하위 클래스, 하위 속성)으로 �
 보고서는 프로젝트 폴더에 쓰여 저장소에 커밋되거나 axioth push로 Workspace 서버에 올라갈 수 있기 때문이다.
 --include-values를 주면 답의 값(데이터베이스에서 읽은 값)과 실행 오류의 글까지 넣는다. 그 파일이 커밋되거나 올라가면 그 값도 함께 나간다.`;
 
-const MARK = { pass: '통과', fail: '실패', error: '오류', todo: '보류', none: '없음' };
-const countsOf = (run) => { const n = { pass: 0, fail: 0, error: 0, todo: 0 }; for (const r of run.results) n[outcomeOf(r)]++; return n; };
-const summary = (n) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, 보류 ${n.todo}`;
+const MARK: Record<string, string> = { pass: '통과', fail: '실패', error: '오류', todo: '보류', none: '없음' };
+const countsOf = (run: Run) => {
+  const n = { pass: 0, fail: 0, error: 0, todo: 0 };
+  for (const r of run.results) {
+    const outcome = outcomeOf(r);
+    if (outcome !== 'none') n[outcome]++;
+  }
+  return n;
+};
+const summary = (n: ReturnType<typeof countsOf>) => `통과 ${n.pass}, 실패 ${n.fail}, 오류 ${n.error}, 보류 ${n.todo}`;
 
 /**
  * 사람이 터미널에서 치는 명령. "사람이 이 입력으로 실행했다"는 기록은 여기서만 남긴다(프로젝트 폴더 밖에):
  * MCP의 axioth_run_cqs는 행 값이 꺼져 있으면 이 기록과 같은 입력일 때만 실행한다.
  * MCP가 띄우는 실행은 이 함수를 지나지 않으므로(mcp/run-questions.mjs), 행 값이 켜져 있든 꺼져 있든 기록을 남길 수 없다.
  */
-export default async function cqRun(argv) {
+export default async function cqRun(argv: string[]) {
   if (argv.includes('--metrics') && !argv.includes('--help') && !argv.includes('-h')) {
     const { values } = parseArgs({ args: argv, options: { metrics: { type: 'boolean' }, json: { type: 'boolean' } } });
     const dir = await storeDir(await projectRoot());
@@ -86,7 +93,7 @@ export default async function cqRun(argv) {
  * @param {string[]} argv @param {{ onlyInputs?: string }} [options] onlyInputs: 읽은 파일의 지문이 이것일 때만 실행한다
  * @returns {Promise<{ code: number, ran?: { dir: string, fingerprint: string, manifest: string, questions: number } }>}
  */
-export async function runQuestions(argv, { onlyInputs } = {}) {
+export async function runQuestions(argv: string[], { onlyInputs }: { onlyInputs?: string } = {}) {
   const { values } = parseArgs({ args: argv, options: {
     load: { type: 'string' }, manifest: { type: 'string' }, 'compare-inference': { type: 'boolean' }, ns: { type: 'string' },
     out: { type: 'string' }, 'no-save': { type: 'boolean' }, 'include-values': { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
@@ -101,8 +108,8 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   const wanted = values.manifest === undefined ? null : relative(folder, resolve(values.manifest)).split(sep).join('/');
   const manifestFile = wanted === null ? findManifest(files) : files.find((f) => f.path === wanted);
   if (!manifestFile) throw new Error(wanted === null ? `질문 목록(queries/manifest.json)을 ${folder}에서 찾지 못했습니다.` : `질문 목록 ${values.manifest}이 프로젝트 폴더(${folder}) 안에 없습니다.`);
-  let list;
-  try { list = readQuestions(manifestFile.text); } catch (e) { throw new Error(`질문 목록 ${manifestFile.path}을 읽지 못했습니다: ${e.message}`); }
+  let list: ReturnType<typeof readQuestions>;
+  try { list = readQuestions(manifestFile.text); } catch (e) { throw new Error(`질문 목록 ${manifestFile.path}을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`); }
   if (!list.length) throw new Error(`질문 목록 ${manifestFile.path}에 질문이 없습니다.`);
   // 행 값이 꺼진 MCP가 띄운 실행: 지금 읽은 파일이 사람이 마지막으로 실행한 것과 같을 때만 돈다.
   // 견주는 것은 이 프로세스가 실제로 읽은 내용이다(확인한 뒤에 파일이 바뀌는 틈이 없다).
@@ -124,7 +131,7 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   const inferred = Boolean(graphs.derived);
   if (values['compare-inference'] && (load.inference?.profile ?? 'none') === 'none') throw new Error(`적재본 ${id}는 추론 없이 만든 것이라 견줄 것이 없습니다. \`axioth infer\`로 추론한 적재본을 만든 뒤 실행하세요.`);
 
-  const warnings = [];
+  const warnings: string[] = [];
   if (load.limitRows) warnings.push(RUN_WARNINGS.sample);
   if (load.inference?.capped) warnings.push(RUN_WARNINGS.capped);
   const modelNow = 'sha256:' + modelPartsOf(withModel).hash;
@@ -132,24 +139,26 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
   if (!modelCurrent) warnings.push(RUN_WARNINGS.model);
 
   const store = await openStore(storeOf(load));
-  let withInference, without = null, shacl;
+  let withInference, without = null;
+  let shacl: { scope: 'asserted' | 'hierarchy'; derived: number; partial?: boolean };
   try {
     await store.put(id, filesOf(dir, id, load));
     // SHACL이 볼 사실: 원본과 모델, 그리고 이 적재본의 규칙 가운데 계층 규칙만으로 얻은 사실. 임시 그래프에 만들고 파일로 남기지 않는다.
     shacl = { scope: 'asserted', derived: 0 };
     if (inferred && Object.keys(shapes).length) {
-      const { rules, loop } = hierarchyRules((await readJson(join(loadDir(dir, id), 'rules.json')))?.rules ?? []);
+      const { rules, loop } = hierarchyRules((await readJson<{ rules: Rule[] }>(join(loadDir(dir, id), 'rules.json')))?.rules ?? []);
       if (rules.length) {
+        const maxDerived = load.inference && 'maxDerived' in load.inference ? load.inference.maxDerived : undefined;
         const made = await store.derive(id, { rules, loop, graphs: { data: load.graph, model: load.model?.graph ?? null, derived: shaclGraph(id) },
-          limits: { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, load.triples.distinct), maxDerived: load.inference.maxDerived ?? defaultMaxDerived(load.triples.distinct) } });
+          limits: { rounds: LIMITS.rounds, ruleSeconds: ruleSecondsFor(store, load.triples.distinct), maxDerived: maxDerived ?? defaultMaxDerived(load.triples.distinct) } });
         shacl = { scope: 'hierarchy', derived: made.derived, ...(made.capped ? { partial: true } : {}) };
         if (made.capped) warnings.push(RUN_WARNINGS.shaclCapped);
       }
     }
     // 지문에 들지 않는 판정 보고서는 질의로도 쓰지 못하게 뺀다(질문이 가리켜도 "없는 파일"이다).
     const readable = files.filter((f) => f.kind !== 'verification');
-    const once = async (useInference) => {
-      const view = await store.view(id, { graphs: useInference ? [...graphs.asserted, graphs.derived].filter(Boolean) : graphs.asserted });
+    const once = async (useInference: boolean) => {
+      const view = await store.view(id, { graphs: useInference ? [...graphs.asserted, graphs.derived].filter((g): g is string => Boolean(g)) : graphs.asserted });
       const shaclView = await store.view(id, { graphs: useInference && shacl.scope === 'hierarchy' ? [...graphs.asserted, shaclGraph(id)] : graphs.asserted });
       let core = null;
       if (needsCore) core = await coreShacl(shaclView, shapeFiles).catch((e) => { warnings.push(`${RUN_WARNINGS.shaclFailed.slice(0, -1)}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); return null; });
@@ -170,24 +179,21 @@ export async function runQuestions(argv, { onlyInputs } = {}) {
     files: (load.model?.files ?? []).map((f) => f.path), triples: load.triples.distinct + (load.model?.triples ?? 0), inferred: inference.derived,
     load: { id, asOf: load.asOf, ...(load.dataFrom ? { dataFrom: load.dataFrom } : {}), model: load.model?.hash ?? null, modelCurrent, ...(load.limitRows ? { sample: true } : {}) },
   };
-  let body = report(withInference, loaded, { engine: LOCAL_ENGINE, inference });
-  body.values = 'included';
-  body.shacl = shacl;
+  const baseReport = { ...report(withInference, loaded, { engine: LOCAL_ENGINE, inference }), values: 'included', shacl };
   // 판정의 기준(basis, inputs)에 적는 경로와 종류는 Workspace가 올라온 파일로 계산하는 것과 같게 한다:
   // 경로에는 axioth push가 붙이는 말을 붙이고, 종류는 올리기의 판단(kindOf) 그대로 적는다.
   const prefix = uploadPrefix(settings.link, folder);
   const named = files.map((f) => ({ ...f, path: prefix + f.path, kind: kindOf(f.path, f.text) }));
-  body.inputs = inputBasis(named);
+  const inputs = inputBasis(named);
   // 검증기가 낸 오류 글은 엔진의 것이라 자료의 값이 섞일 수 있다: withoutValues가 떼어 낸다(화면에는 그대로 보인다).
-  if (warnings.length) body.warnings = warnings;
-  let depends = null;
-  if (without) {
-    depends = inferenceDependent(without, withInference);
-    body.inferenceCompare = { without: { durationMs: without.ms, results: report(without, null).results }, dependsOnInference: depends };
-  }
+  const depends = without ? inferenceDependent(without, withInference) : [];
+  const body = {
+    ...baseReport, inputs,
+    ...(warnings.length ? { warnings } : {}),
+    ...(without ? { inferenceCompare: { without: { durationMs: without.ms, results: report(without, null).results }, dependsOnInference: depends } } : {}),
+  };
   // 기본은 자료의 값을 뺀 보고서다. 답의 값과 실행 오류의 글은 달라고 했을 때만 넣는다.
-  if (!values['include-values']) body = withoutValues(body);
-  const text = withBasis(JSON.stringify(body), named, { inference });
+  const text = withBasis(JSON.stringify(values['include-values'] ? body : withoutValues(body)), named, { inference });
 
   const question = new Map(list.map((e) => [e.id, e.question ?? '']));
   const before = without && new Map(without.results.map((r) => [r.id, r]));

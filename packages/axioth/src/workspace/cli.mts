@@ -10,47 +10,63 @@ import { INSTALL, version } from '../build-info.mjs';
 import { readSettings } from '../project.mjs';
 import { ask, tty } from '../prompt.mjs';
 import { safe, screen as console } from '../screen.mjs';
-import { DEFAULT_URL, Workspace, WorkspaceError, gitCommit, parseDsn } from './sdk.mjs';
+import { type PushResult, type SyncClient, DEFAULT_URL, Workspace, WorkspaceError, gitCommit, parseDsn } from './sdk.mjs';
+
+export type Credentials = Record<string, { token: string; savedAt?: string }>;
+export interface WorkspaceLink {
+  url: string; project: string; name?: string; dir?: string | null; as?: string;
+  connected?: boolean; root: string; file?: string;
+}
+type SavedLink = WorkspaceLink & { file: string };
+export interface WorkspaceContext {
+  url: string; token: string; source: string; trusted: boolean; link: WorkspaceLink | null;
+  profile?: string; withheld?: string;
+}
+export interface WorkspaceFlags {
+  env?: string; url?: string; connect?: boolean; token?: string; dir?: string | null; as?: string;
+  here?: boolean; noBrowser?: boolean; prune?: boolean; dryRun?: boolean; noVersion?: boolean; help?: boolean;
+}
+interface CommandContext { connect?: boolean; url?: string; source?: string; env?: string }
 
 const TOKEN = /^ax[wp]_[0-9a-f]{64}$/;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // `axioth connect` comes right before `axioth load` and speaks Korean as load does; the other Workspace commands
 // speak English. What they share says both: `ko` is what connect shows (see main).
-const said = (en, ko) => Object.assign(new Error(en), { ko });
+const said = (en: string, ko: string) => Object.assign(new Error(en), { ko });
 
 /** Saved tokens, one per Workspace address: { "<url>": { token, savedAt } }. */
 export async function loadCredentials() {
-  return (await readJson(join(configDir(), 'credentials.json'))) ?? {};
+  return (await readJson<Credentials>(join(configDir(), 'credentials.json'))) ?? {};
 }
-export function saveCredentials(all) {
+export function saveCredentials(all: Credentials) {
   return writeSecret('credentials.json', all);
 }
 
-const targets = { dev: 'http://127.0.0.1:3178', prod: DEFAULT_URL };
-const linkName = (profile) => profile ? `project.${profile}.json` : 'project.json';
-const norm = (u) => u.replace(/\/+$/, '');
+const targets: Record<string, string> = { dev: 'http://127.0.0.1:3178', prod: DEFAULT_URL };
+const linkName = (profile?: string) => profile ? `project.${profile}.json` : 'project.json';
+const norm = (u: string) => u.replace(/\/+$/, '');
 
-function validateProfile(profile) {
+function validateProfile(profile?: string) {
   if (profile !== undefined && !Object.hasOwn(targets, profile))
     throw said('Use --env dev or --env prod.', '--env는 dev나 prod입니다.');
 }
 
 // Stop at the closest linked folder, even when only its other environment exists.
-async function folderLinks(from, profile) {
+async function folderLinks(from: string, profile?: string) {
   validateProfile(profile);
   const { dirname, join } = await import('node:path');
   const { readdir } = await import('node:fs/promises');
   for (let dir = from; ; dir = dirname(dir)) {
     const base = join(dir, '.axioth');
-    const names = await readdir(base).catch(e => {
-      if (e.code === 'ENOENT') return [];
+    const names = await readdir(base).catch((e: unknown): string[] => {
+      if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return [];
       throw e;
     });
     const scoped = Object.keys(targets).some(key => names.includes(linkName(key)));
     if (scoped || names.includes(linkName())) {
       const file = join(base, linkName(profile));
-      const link = await readJson(file);
+      const link = await readJson<Omit<WorkspaceLink, "root" | "file">>(file);
       if (profile && link && norm(link.url || '') !== targets[profile])
         throw said(`Unexpected Workspace URL in ${file}. Check the link before continuing.`, `${file}에 적힌 Workspace 주소가 예상과 다릅니다. 파일을 확인한 뒤 다시 실행하세요.`);
       // A project.json that holds only local settings (base, db …) is not a link.
@@ -60,23 +76,23 @@ async function folderLinks(from, profile) {
   }
 }
 
-export async function findLink(from = process.cwd(), profile) {
+export async function findLink(from = process.cwd(), profile?: string) {
   return (await folderLinks(from, profile)).link;
 }
 
 // A connection code is a readable, credential-free Workspace or project URL.
-export function connectionTarget(value) {
+export function connectionTarget(value: string) {
   let u;
   try { u = new URL(value); } catch {}
   const match = u?.pathname.match(/^\/(?:projects\/([a-zA-Z0-9_-]+)\/?)?$/);
-  if (!match || u.username || u.password || u.search || u.hash ||
+  if (!u || !match || u.username || u.password || u.search || u.hash ||
       !(u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))))
     throw new Error('Workspace 주소나 프로젝트 주소(…/projects/<id>)를 주세요. 로그인 정보나 ? 뒤의 값이 붙은 주소는 받지 않습니다. 예: axioth connect https://workspace.axioth.com');
   const url = u.origin === 'http://localhost:3178' ? targets.dev : u.origin;
   return { url, project: match[1], env: Object.keys(targets).find(k => targets[k] === url) };
 }
 
-async function chooseLink(flags) {
+async function chooseLink(flags: WorkspaceFlags) {
   const choices = [];
   for (const profile of [undefined, ...Object.keys(targets)]) {
     const link = await findLink(process.cwd(), profile);
@@ -96,7 +112,7 @@ async function chooseLink(flags) {
  * An address read from a file in the folder. Anyone who can edit the project can write it, so it may not
  * carry sign-in parts, control characters or anything else that shows one address and calls another.
  */
-function linkedUrl(link) {
+function linkedUrl(link: WorkspaceLink | null) {
   if (!link?.url) return null;
   let u;
   try { u = new URL(link.url); } catch {}
@@ -111,16 +127,18 @@ function linkedUrl(link) {
  * that comes from .axioth/project.json gets only the sign-in saved for that very address (`withheld`: the
  * address AXIOTH_TOKEN was not sent to).
  */
-export async function resolveContext(flags = {}, env = process.env) {
+export async function resolveContext(flags: WorkspaceFlags = {}, env: NodeJS.ProcessEnv = process.env): Promise<WorkspaceContext> {
   const { scoped, link: savedLink } = await folderLinks(process.cwd(), flags.env);
   if (scoped && !flags.env && !flags.connect) {
     const {profile, link} = await chooseLink(flags);
     if (profile) return { ...await resolveContext({ ...flags, env: profile }, env), profile };
     const url = linkedUrl(link);
+    if (url === null) throw new TypeError('Invalid URL');
     return {url, link, token:(await loadCredentials())[url]?.token || '', source:'saved login', trusted: flags.url !== undefined || url === DEFAULT_URL};
   }
   if (!flags.env && (flags.connect || savedLink?.connected)) {
     const url = flags.url || linkedUrl(savedLink);
+    if (url === null) throw new TypeError('Invalid URL');
     if (savedLink && linkedUrl(savedLink) !== url)
       throw said('A different custom Workspace is linked here. Use a separate folder.', '이 폴더는 다른 Workspace에 연결되어 있습니다. 다른 폴더에서 실행하세요.');
     return {url, link:savedLink, token:(await loadCredentials())[url]?.token || '', source:'saved login', trusted: flags.url !== undefined || url === DEFAULT_URL};
@@ -150,11 +168,11 @@ export async function resolveContext(flags = {}, env = process.env) {
 }
 
 /** The folder that holds the model files: '.' when they sit at the top, else the one folder holding most of them. */
-export async function guessModelDir(root) {
+export async function guessModelDir(root: string) {
   const { readdir } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  const counts = new Map();
-  async function walk(dir, top, depth) {
+  const counts = new Map<string, number>();
+  async function walk(dir: string, top: string | null, depth: number) {
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
@@ -180,18 +198,18 @@ export async function guessModelDir(root) {
 }
 
 /** The projects of this sign-in. A page that is not a Workspace may answer 200 with something else. */
-async function projectsOf(ws, url) {
+async function projectsOf(ws: Workspace, url: string) {
   const list = await ws.projects();
   if (!Array.isArray(list)) throw said(`${url} did not answer like an Axioth Workspace. Check the address.`, notWorkspace(url));
   return list;
 }
-const notWorkspace = (url) => `Axioth Workspace의 주소가 아닌 것 같습니다: ${url}. 프로젝트 화면의 주소를 다시 복사하세요.`;
+const notWorkspace = (url?: string) => `Axioth Workspace의 주소가 아닌 것 같습니다: ${url}. 프로젝트 화면의 주소를 다시 복사하세요.`;
 
 /**
  * Sign in through the browser: make a token here, send only its digest to the approval page, and wait
  * until the signed-in user allows it. With --token or a piped token, save that one instead.
  */
-async function login(ctx, flags, out = console.log) {
+async function login(ctx: WorkspaceContext, flags: WorkspaceFlags, out = console.log) {
   let token = flags.token?.trim();
   if (!token && !flags.connect && !process.stdin.isTTY) token = await ask('');
   if (token) {
@@ -218,7 +236,7 @@ async function login(ctx, flags, out = console.log) {
         await projectsOf(ws, ctx.url);
         break;
       } catch (e) {
-        if (e.status !== 401) throw e;
+        if (!(e instanceof WorkspaceError) || e.status !== 401) throw e;
         if (Date.now() > until) throw said('Gave up after 10 minutes. Run `axioth login` again.', '10분 동안 허용을 기다리다 멈췄습니다. 같은 명령을 다시 실행하세요.');
       }
     }
@@ -232,7 +250,7 @@ async function login(ctx, flags, out = console.log) {
 }
 
 /** Tie this folder to a project: by id or name, or by picking from a numbered list. */
-async function link(ctx, flags, want, out = console.log) {
+async function link(ctx: WorkspaceContext, flags: WorkspaceFlags, want?: string, out = console.log): Promise<SavedLink> {
   const ws = new Workspace({ token: ctx.token, url: ctx.url });
   const projects = await projectsOf(ws, ctx.url);
   if (!projects.length) throw said(`You have no projects yet. Make one at ${ctx.url}, then retry this command.`, `아직 프로젝트가 없습니다. ${ctx.url}에서 만든 뒤 다시 실행하세요.`);
@@ -267,21 +285,22 @@ async function link(ctx, flags, want, out = console.log) {
     found = await guessModelDir(root);
     dir = found.dir;
   }
-  const saved = { url: ctx.url, project: project.id, name: project.name, dir, ...(flags.as ? { as: flags.as } : {}) };
+  const saved: Omit<WorkspaceLink, 'root' | 'file'> = { url: ctx.url, project: project.id, name: project.name, dir, ...(flags.as ? { as: flags.as } : {}) };
   if (flags.connect && !flags.env) saved.connected = true;
-  ctx.link = { ...saved, root, file: join(root, '.axioth', linkName(flags.env)) };
-  if (flags.connect) return ctx.link; // main saves it once the preview worked, and says so
-  await saveLink(ctx.link);
+  const linked = { ...saved, root, file: join(root, '.axioth', linkName(flags.env)) };
+  ctx.link = linked;
+  if (flags.connect) return linked; // main saves it once the preview worked, and says so
+  await saveLink(linked);
   out(`Linked to "${safe(project.name)}". Folder: ${safe(dir)}${found ? ` (${found.files} model files found; change with --dir)` : ''}.`);
-  return ctx.link;
+  return linked;
 }
 
 // What a link file says about the Workspace link; every other key (base, db, keep: the local program's
 // settings, see project.mjs) belongs to someone else and is kept when the link is rewritten or removed.
 const LINK_KEYS = ['url', 'project', 'name', 'dir', 'as', 'connected'];
-const otherKeys = async (file) => Object.fromEntries(Object.entries((await readJson(file)) ?? {}).filter(([k]) => !LINK_KEYS.includes(k)));
+const otherKeys = async (file: string) => Object.fromEntries(Object.entries((await readJson(file)) ?? {}).filter(([k]) => !LINK_KEYS.includes(k)));
 
-async function saveLink({ root, file, ...saved }) {
+async function saveLink({ root, file, ...saved }: SavedLink) {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { dirname } = await import('node:path');
   const kept = await otherKeys(file);
@@ -290,7 +309,7 @@ async function saveLink({ root, file, ...saved }) {
 }
 
 /** Remove the link from its file; the file stays when it holds other settings. */
-async function removeLink(file) {
+async function removeLink(file: string) {
   const { rm, writeFile } = await import('node:fs/promises');
   const kept = await otherKeys(file);
   if (Object.keys(kept).length) await writeFile(file, JSON.stringify(kept, null, 2) + '\n');
@@ -346,7 +365,7 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
 
 Docs: https://www.axioth.com/ko/docs/workspace-cli`;
 
-function summary(r) {
+function summary(r: PushResult) {
   return (
     `${r.dryRun ? 'Would push' : 'Pushed'}: ${r.added} new, ${r.changed} changed, ${r.unchanged} unchanged` +
     (r.removed ? `, ${r.removed} removed` : '') +
@@ -358,8 +377,8 @@ const COMMANDS = ['connect', 'login', 'link', 'logout', 'unlink', 'status', 'ope
 const newer = async () => `A newer axioth may have it (this is ${await version()}). To update: ${INSTALL}`;
 
 /** Why connect stopped, in Korean, with what to do next. An error it does not know stays as it is. */
-function connectError(e, { url, source, env } = {}) {
-  if (e.ko) return e.ko;
+function connectError(e: Error, { url, source, env }: CommandContext = {}) {
+  if ('ko' in e && typeof e.ko === 'string' && e.ko) return e.ko;
   if (e.message === 'Cancelled.') return '취소했습니다.';
   if (e instanceof WorkspaceError) {
     if (e.status === 401) return source && source !== 'saved login' ? `${source}의 토큰이 통하지 않습니다. 새 토큰으로 바꾼 뒤 다시 실행하세요.`
@@ -367,7 +386,7 @@ function connectError(e, { url, source, env } = {}) {
     if (e.status === 404) return notWorkspace(url);
     return `Workspace가 요청을 처리하지 못했습니다(${safe(e.message, 60)}). 잠시 뒤 다시 실행하세요.`;
   }
-  if (/redirect/i.test(String(e.cause?.message ?? ''))) return `Workspace가 다른 주소로 넘겨서 멈췄습니다(로그인 정보는 따라가지 않았습니다). 주소를 확인하세요: ${url}`;
+  if (/redirect/i.test(String(e.cause instanceof Error ? e.cause.message : ''))) return `Workspace가 다른 주소로 넘겨서 멈췄습니다(로그인 정보는 따라가지 않았습니다). 주소를 확인하세요: ${url}`;
   if (e instanceof TypeError && e.message === 'fetch failed') return `${url}에 닿지 못했습니다. 주소와 네트워크를 확인하고 다시 실행하세요.`;
   return e.message;
 }
@@ -377,7 +396,7 @@ function connectError(e, { url, source, env } = {}) {
  * the project's files with `axioth load`. The first load needs a base IRI that only the project page knows, so
  * the bare command is shown only when this folder's settings already have one.
  */
-async function connected(link, page, r, lines, env) {
+async function connected(link: WorkspaceLink, page: string, r: PushResult, lines: string[], env?: string) {
   const { linksOf } = await import('../received.mjs');
   // With links to both environments the next command has to name one.
   const pick = env && (await linksOf(link.root)).length > 1 ? ` --env ${env}` : '';
@@ -393,18 +412,18 @@ async function connected(link, page, r, lines, env) {
   }
 }
 
-export async function main(argv) {
-  const at = {};
+export async function main(argv: string[]): Promise<number> {
+  const at: CommandContext = {};
   try {
     return await dispatch(argv, at);
   } catch (e) {
-    if (at.connect) e.message = connectError(e, at);
+    if (at.connect && e instanceof Error) e.message = connectError(e, at);
     throw e;
   }
 }
 
-async function dispatch(argv, at) {
-  const flags = {};
+async function dispatch(argv: string[], at: CommandContext) {
+  const flags: WorkspaceFlags = {};
   const rest = [];
   at.connect = argv.includes('connect'); // for a mistake in the options; settled below
   for (let i = 0; i < argv.length; i++) {
@@ -421,7 +440,7 @@ async function dispatch(argv, at) {
     else if (['--as', '--url', '--token', '--dir'].includes(a)) {
       const value = argv[++i];
       if (value === undefined || value.startsWith('--')) throw said('Missing value for ' + a, `${a}에 값이 없습니다.`);
-      flags[a.slice(2)] = value;
+      Object.assign(flags, { [a.slice(2)]: value });
     } else if (a.startsWith('--')) throw said('Unknown option: ' + a + '\n' + (await newer()), `모르는 옵션입니다: ${a}\n새 판에 있는 것일 수 있습니다(지금 ${await version()}). 새 판 받기: ${INSTALL}`);
     else rest.push(a);
   }
@@ -439,7 +458,7 @@ async function dispatch(argv, at) {
   if (command === 'connect') {
     if ((!args.length && !flags.url && !flags.env) || args.length > 1 || flags.token !== undefined || flags.prune || flags.noVersion)
       throw new Error('쓰는 법: axioth connect <Workspace 주소나 프로젝트 주소> [--dir <폴더>] [--as <경로 앞에 붙일 말>]');
-    destination = connectionTarget(args[0] ?? flags.url ?? targets[flags.env]);
+    destination = connectionTarget(args[0] ?? flags.url ?? targets[flags.env ?? '']);
     if ((flags.env && flags.env !== destination.env) || (flags.url && norm(flags.url) !== destination.url))
       throw new Error('서로 다른 Workspace 주소를 주었습니다. 하나만 적으세요.');
     Object.assign(flags, { connect: true, env: destination.env, url: destination.url, dryRun: true });
@@ -470,17 +489,18 @@ async function dispatch(argv, at) {
       if (flags.env) throw new Error(`Not linked. Run axioth link <project>${suffix}.`);
       if (!tty()) throw new Error('This folder is not linked to a project. Run `axioth link <project>`.');
       await signedIn();
-      await link(ctx, flags);
+      return link(ctx, flags);
     }
     return ctx.link;
   };
 
+  let preview: SavedLink | undefined;
   if (destination) {
     if (!ctx.token) ctx.token = await login({ ...ctx, link: null }, flags);
     const same = ctx.link?.project === destination.project && ctx.link?.root === process.cwd();
-    await link(ctx, { ...flags, here: true,
-      dir: flags.dir ?? (same ? ctx.link.dir : undefined),
-      as: flags.as ?? (same ? ctx.link.as : undefined),
+    preview = await link(ctx, { ...flags, here: true,
+      dir: flags.dir ?? (same ? ctx.link?.dir : undefined),
+      as: flags.as ?? (same ? ctx.link?.as : undefined),
     }, destination.project);
   }
   if (command === 'login') {
@@ -507,8 +527,8 @@ async function dispatch(argv, at) {
   }
   if (command === 'link') {
     await signedIn();
-    await link(ctx, { ...flags, here: true }, args[0]);
-    if (flags.env) console.log('Saved ' + ctx.link.file);
+    const saved = await link(ctx, { ...flags, here: true }, args[0]);
+    if (flags.env) console.log('Saved ' + saved.file);
     else console.log('.axioth/project.json holds no secret. Commit it if CI should push here (with AXIOTH_TOKEN' + (ctx.url === DEFAULT_URL ? '' : ' and AXIOTH_URL=' + ctx.url) + ').');
     return 0;
   }
@@ -530,7 +550,7 @@ async function dispatch(argv, at) {
         await new Workspace({ token: ctx.token, url: ctx.url }).projects();
         ok = true;
       } catch (e) {
-        state = e.status === 401 ? 'rejected: run axioth login' + suffix + ' again' : e.message;
+        state = e instanceof WorkspaceError && e.status === 401 ? 'rejected: run axioth login' + suffix + ' again' : e instanceof Error ? e.message : String(e);
       }
       console.log(`Sign-in    ${ctx.source} (${ctx.token.slice(0, 4)}…${ctx.token.slice(-4)}), ${state}`);
     }
@@ -571,23 +591,23 @@ async function dispatch(argv, at) {
     const ws = await signedIn();
     const commit = flags.dryRun ? null : await gitCommit(dir);
     // The push is reported as a sync; it keeps a version for the commit unless --no-version.
-    const report = { kind: 'cli', client: 'axioth cli', version: Boolean(commit) && !flags.noVersion };
+    const report: SyncClient = { kind: 'cli', client: 'axioth cli', version: Boolean(commit) && !flags.noVersion };
     // A first push can list hundreds of files: show a few, count the rest (--dry-run lists them all).
-    const lines = [];
-    const r = await ws.push(id, dir, { as, prune: flags.prune, dryRun: flags.dryRun, commit, report, log: (l) => lines.push(l) }).catch((e) => {
-      if (e.status === 404)
+    const lines: string[] = [];
+    const r = await ws.push(id, dir, { as, prune: flags.prune, dryRun: flags.dryRun, commit, report, log: (l) => lines.push(l) }).catch((e: unknown) => {
+      if (e instanceof WorkspaceError && e.status === 404)
         throw said(`This account cannot open project ${id}: it was archived or belongs to someone else.\nRun \`axioth link\` to pick one of your projects.`, `이 계정으로 프로젝트를 열 수 없습니다: ${ctx.url}/projects/${id}. 보관했거나 다른 사람의 것입니다.`);
       throw e;
     });
-    if (destination) {
-      await saveLink(ctx.link);
-      await connected(ctx.link, `${ctx.url}/projects/${id}`, r, lines, flags.env);
+    if (preview) {
+      await saveLink(preview);
+      await connected(preview, `${ctx.url}/projects/${id}`, r, lines, flags.env);
       return 0;
     }
     const shown = flags.dryRun ? lines : lines.slice(0, 8);
     for (const l of shown) console.log(safe(l));
     if (lines.length > shown.length) console.log(`  … and ${lines.length - shown.length} more`);
-    if (r.version)
+    if (r.version && commit)
       console.log(`Version v${r.version}: ${commit.sha.slice(0, 7)}${commit.branch ? ' on ' + commit.branch : ''}${commit.dirty ? ' (with uncommitted changes)' : ''}`);
     console.log(summary(r) + (r.dryRun || !(r.added + r.changed + r.removed) ? '' : `\n${ctx.url}/projects/${id}`));
     return 0;
@@ -618,4 +638,5 @@ async function dispatch(argv, at) {
     console.log(`v${v.number}`);
     return 0;
   }
+  return 2;
 }

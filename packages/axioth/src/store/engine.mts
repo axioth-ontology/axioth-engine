@@ -11,8 +11,8 @@ import { configDir } from '../config.mjs';
 
 export const VERSION = '0.5.13';
 const RELEASE = `https://github.com/oxigraph/oxigraph/releases/download/v${VERSION}/`;
-/** @type {Record<string, { file: string, sha256: string, bytes: number }>} 열쇠는 `${process.platform}-${process.arch}` */
-export const BUILDS = {
+/** type `${process.platform}-${process.arch}` */
+export const BUILDS: Record<string, { file: string; sha256: string; bytes: number }> = {
   'linux-x64': { file: `oxigraph_v${VERSION}_x86_64_linux_gnu`, sha256: '05f54af6d7ebd73888a600bcf25017ef304c51726428f6dae10d32e9185618be', bytes: 22221832 },
   'linux-arm64': { file: `oxigraph_v${VERSION}_aarch64_linux_gnu`, sha256: '9d3f6ee2e78a3914d563c6109041eab7ecbc6e1aec5b8db285479f7f312ef55d', bytes: 19951808 },
   'darwin-x64': { file: `oxigraph_v${VERSION}_x86_64_apple`, sha256: '4389a9f2b15d76403aa3772773a735435c93afc545e23fa814b4b1b11a9f8da6', bytes: 18598432 },
@@ -21,26 +21,30 @@ export const BUILDS = {
   'win32-arm64': { file: `oxigraph_v${VERSION}_aarch64_windows_msvc.exe`, sha256: 'e9b585b73487c8d6003b62d029fa5d3fb61434e93315e3c0bde588a6ec8504ae', bytes: 12966400 },
 };
 
+function hasGlibc(report: object) {
+  return 'header' in report && report.header && typeof report.header === 'object' && 'glibcVersionRuntime' in report.header && report.header.glibcVersionRuntime;
+}
+
 /** 이 컴퓨터에 맞는 파일. 없으면 까닭을 던진다. */
 export function buildFor(key = `${process.platform}-${process.arch}`) {
   const build = BUILDS[key];
   if (!build) throw new Error(`이 컴퓨터(${key})에 맞는 Oxigraph 실행 파일이 없습니다. 내장 저장소는 그대로 쓸 수 있습니다.`);
   // 공식 Linux 파일은 glibc용이다(Alpine 같은 musl에서는 뜨지 않는다).
-  if (process.platform === 'linux' && key.startsWith('linux-') && !/** @type {any} */ (process.report.getReport()).header.glibcVersionRuntime) throw new Error('Oxigraph의 공식 실행 파일은 glibc를 쓰는 Linux용입니다. 이 컴퓨터(musl)에서는 내장 저장소만 쓸 수 있습니다.');
+  if (process.platform === 'linux' && key.startsWith('linux-') && !hasGlibc(process.report.getReport())) throw new Error('Oxigraph의 공식 실행 파일은 glibc를 쓰는 Linux용입니다. 이 컴퓨터(musl)에서는 내장 저장소만 쓸 수 있습니다.');
   return { ...build, url: RELEASE + build.file };
 }
 
 const folder = () => join(configDir(), 'store');
 export const enginePath = () => join(folder(), `oxigraph-${VERSION}${process.platform === 'win32' ? '.exe' : ''}`);
 
-async function sha256Of(path) {
+async function sha256Of(path: string) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) hash.update(chunk);
   return hash.digest('hex');
 }
 
-/** 설치된 상태. 파일이 고정한 해시와 같은지까지 본다. @returns {Promise<{ path: string, state: 'missing' | 'ok' | 'changed' }>} */
-export async function engineState() {
+/** 설치된 상태. 파일이 고정한 해시와 같은지까지 본다. */
+export async function engineState(): Promise<{ path: string; state: 'missing' | 'ok' | 'changed' }> {
   const path = enginePath();
   if (!(await stat(path).then((s) => s.isFile(), () => false))) return { path, state: 'missing' };
   return { path, state: await sha256Of(path) === buildFor().sha256 ? 'ok' : 'changed' };
@@ -58,9 +62,9 @@ export async function requireEngine() {
 const STALLED = 60_000;
 
 /** 공식 릴리스에서 흘려 받는다. */
-async function* download(url, stalled) {
+async function* download(url: string, stalled: number) {
   const abort = new AbortController();
-  let timer;
+  let timer: NodeJS.Timeout | undefined;
   const wait = () => { clearTimeout(timer); timer = setTimeout(() => abort.abort(), stalled); };
   try {
     wait();
@@ -68,15 +72,15 @@ async function* download(url, stalled) {
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     for await (const chunk of response.body) { wait(); yield chunk; }
   } catch (e) {
-    throw new Error(`내려받지 못했습니다(${abort.signal.aborted ? '응답이 끊겼습니다' : e.cause?.code ?? e.message}): ${url}\n아무것도 바꾸지 않았습니다. 이 컴퓨터에서 받을 수 없으면 다른 곳에서 받은 파일을 axioth store install --file <파일>로 주세요.`);
+    throw new Error(`내려받지 못했습니다(${abort.signal.aborted ? '응답이 끊겼습니다' : e instanceof Error ? (e.cause && typeof e.cause === 'object' && 'code' in e.cause ? e.cause.code : undefined) ?? e.message : String(e)}): ${url}\n아무것도 바꾸지 않았습니다. 이 컴퓨터에서 받을 수 없으면 다른 곳에서 받은 파일을 axioth store install --file <파일>로 주세요.`);
   } finally { clearTimeout(timer); }
 }
 
 /**
  * 실행 파일을 놓는다. 옆에 다 쓰고 해시를 확인한 뒤에야 제자리로 옮긴다: 어디서 멈추든 있던 것은 그대로다.
- * @param {{ from?: string, build?: { url: string, sha256: string, bytes: number }, stalled?: number }} [options] from: 이미 받아 둔 파일. build와 stalled는 시험용
+ * from: 이미 받아 둔 파일. build와 stalled는 시험용
  */
-export async function installEngine({ from, build = buildFor(), stalled = STALLED } = {}) {
+export async function installEngine({ from, build = buildFor(), stalled = STALLED }: { from?: string; build?: { url: string; sha256: string; bytes: number }; stalled?: number } = {}) {
   const dir = folder(), path = enginePath();
   await mkdir(dir, { recursive: true, mode: 0o700 });
   // 받다 만 것은 이 프로세스의 것만 지운다. 남의 것은 그 프로세스가 죽었을 때만.
@@ -103,11 +107,11 @@ export async function installEngine({ from, build = buildFor(), stalled = STALLE
   } finally { await rm(part, { force: true }); }
 }
 
-/** 실행 파일을 지운다(다른 판의 것도). 적재본은 건드리지 않는다. @returns {Promise<string[]>} 지운 파일들 */
+/** 실행 파일을 지운다(다른 판의 것도). 적재본은 건드리지 않는다. @returns 지운 파일들 */
 export async function removeEngine() {
   const names = (await readdir(folder()).catch(() => [])).filter((n) => /^oxigraph-[\d.]+(\.exe)?$/.test(n));
   for (const n of names) await rm(join(folder(), n), { force: true });
   return names.map((n) => join(folder(), n));
 }
 
-export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return e instanceof Error && 'code' in e && e.code === 'EPERM'; } };

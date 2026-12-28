@@ -5,17 +5,21 @@ import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+function errorCode(e: unknown) {
+  return e instanceof Error && 'code' in e && typeof e.code === 'string' ? e.code : '';
+}
+
 export function configDir() {
   return process.env.AXIOTH_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'axioth');
 }
 
 /** JSON 파일을 읽는다. 없으면 null. */
-export async function readJson(file) {
+export async function readJson<T = Record<string, unknown>>(file: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(file, 'utf8'));
   } catch (e) {
-    if (e.code === 'ENOENT') return null;
-    throw new Error(`${file} is not valid JSON: ${e.message}`);
+    if (errorCode(e) === 'ENOENT') return null;
+    throw new Error(`${file} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -23,17 +27,17 @@ export async function readJson(file) {
  * 비밀값이 든 파일을 다른 사용자도 읽을 수 있게 넓혀져 있으면 0600으로 되돌린다. Windows에는 이 권한이 없다.
  * @returns {Promise<'tight' | 'tightened' | 'stuck'>} stuck: 되돌리지 못했다(권한을 지원하지 않는 디스크, 다른 사용자의 파일)
  */
-export async function tightenSecret(file) {
+export async function tightenSecret(file: string): Promise<'tight' | 'tightened' | 'stuck'> {
   const loose = async () => process.platform !== 'win32' && Boolean((await stat(file)).mode & 0o077);
   try {
     if (!(await loose())) return 'tight';
     await chmod(file, 0o600);
     return (await loose()) ? 'stuck' : 'tightened';
-  } catch (e) { return e.code === 'ENOENT' ? 'tight' : 'stuck'; }
+  } catch (e) { return errorCode(e) === 'ENOENT' ? 'tight' : 'stuck'; }
 }
 
 /** 비밀값이 든 설정 파일을 쓴다: 폴더는 0700, 파일은 0600. 쓴 파일의 경로를 돌려준다. */
-export async function writeSecret(name, data) {
+export async function writeSecret(name: string, data: unknown) {
   const dir = configDir();
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, name);
@@ -43,7 +47,7 @@ export async function writeSecret(name, data) {
 }
 
 /** writeSecret과 같되, 옆에 다 쓴 뒤 이름을 바꿔 넣는다: 쓰다가 끊겨도 옛 파일이 온전하고, 읽는 쪽은 반쯤 쓴 파일을 보지 않는다. */
-export async function replaceSecret(name, data) {
+export async function replaceSecret(name: string, data: unknown) {
   const dir = configDir();
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, name), tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
@@ -54,7 +58,7 @@ export async function replaceSecret(name, data) {
   return file;
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return errorCode(e) === 'EPERM'; } };
 
 /**
  * 이 컴퓨터의 모든 axioth 가운데 하나만 work를 돌린다. 설정 폴더의 잠금 파일(name)로 가린다.
@@ -64,13 +68,13 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
  * @param {{ waitMs: number, staleMs: number, busy?: () => Error }} options busy: waitMs 안에 잡지 못했을 때 던질 것
  * @returns {Promise<T>}
  */
-export async function withLock(name, work, { waitMs, staleMs, busy = () => new Error(`다른 axioth가 ${name}을 쓰고 있습니다. 잠시 뒤 다시 실행하세요.`) }) {
+export async function withLock<T>(name: string, work: () => Promise<T>, { waitMs, staleMs, busy = () => new Error(`다른 axioth가 ${name}을 쓰고 있습니다. 잠시 뒤 다시 실행하세요.`) }: { waitMs: number; staleMs: number; busy?: () => Error }) {
   await mkdir(configDir(), { recursive: true, mode: 0o700 });
   const file = join(configDir(), name), mine = `${process.pid} ${randomBytes(9).toString('base64url')}`;
   for (const until = Date.now() + waitMs; ;) {
     try { await writeFile(file, mine, { flag: 'wx', mode: 0o600 }); break; } catch (e) {
       // Windows는 지워지는 중인 파일에 EPERM이나 EBUSY를 준다.
-      if (e.code !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(e.code))) throw e;
+      if (errorCode(e) !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(errorCode(e)))) throw e;
     }
     const [held, info] = await Promise.all([readFile(file, 'utf8').catch(() => null), stat(file).catch(() => null)]);
     if (held !== null && info) {

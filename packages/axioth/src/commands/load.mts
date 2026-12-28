@@ -40,19 +40,19 @@ IRI가 될 수 없는 값 같은 자료 오류를 만나면 전체를 멈추고,
 --allow-partial 없이는 지금 쓰는 것이 되지 않는다.`;
 
 /** 명령에 적은 매핑의 이름: 모델 폴더 안이면 그 폴더 기준 상대 경로, 밖이면 파일 이름만(이 컴퓨터의 폴더 구조를 적지 않는다). */
-function inProject(folder, file) {
+function inProject(folder: string, file: string) {
   const path = relative(folder, file);
   return path.startsWith('..') || isAbsolute(path) ? basename(file) : path.split(sep).join('/');
 }
 
-export default async function load(argv, job = null) {
+export default async function load(argv: string[], job: Parameters<typeof materialize>[0]['job'] = null) {
   const console = job ? { log() {}, error() {} } : screen;
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     only: { type: 'string', multiple: true }, 'limit-rows': { type: 'string' }, base: { type: 'string' }, db: { type: 'string' }, save: { type: 'boolean' },
     keep: { type: 'string' }, timeout: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, store: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) { console.log(HELP); return 0; }
-  const number = (name, min, max) => {
+  const number = (name: keyof typeof values, min: number, max: number) => {
     if (values[name] === undefined) return undefined;
     const n = Number(values[name]);
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`--${name}은 ${min}에서 ${max} 사이의 정수입니다.`);
@@ -67,7 +67,7 @@ export default async function load(argv, job = null) {
   if (!/^[A-Za-z][A-Za-z0-9+.\-]*:\S*$/.test(base)) throw new Error('기준 IRI는 절대 IRI여야 합니다(예: https://example.org/data/).');
   // 추론 설정은 접속하기 전에 읽어, 잘못 적은 것을 일찍 알린다.
   const inferring = inferenceSettings(settings.inference, values.inference);
-  const keep = keepOption ?? (Number.isInteger(settings.keep) && settings.keep >= 0 ? settings.keep : KEEP);
+  const keep = keepOption ?? (settings.keep !== undefined && Number.isInteger(settings.keep) && settings.keep >= 0 ? settings.keep : KEEP);
 
   // 매핑과 모델 파일: 적어 준 매핑이 먼저고, 없으면 프로젝트 폴더에서, 거기도 없으면 연결한 프로젝트에서 찾는다.
   const folder = resolve(root, settings.dir ?? '.');

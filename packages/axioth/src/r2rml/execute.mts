@@ -1,7 +1,18 @@
 // R2RML 실행: 계획(@axioth/core/r2rml-plan)의 SQL을 읽기 전용 세션에서 돌려 쿼드를 한 줄씩 흘려보낸다.
 // 큰 테이블도 메모리를 일정하게 쓰도록 커서(DECLARE … CURSOR, FETCH)로 나눠 읽는다. 새 의존성은 없다.
-import { R2rmlError } from '@axioth/core/r2rml-plan';
-import { quadLine } from '@axioth/core/r2rml-values';
+import { R2rmlError, type PlanStep, type SkipReason } from '@axioth/core/r2rml-plan';
+import { quadLine, type R2rmlQuad } from '@axioth/core/r2rml-values';
+import type { ReadOnlySession } from '../db/session.mjs';
+
+type Session = Pick<ReadOnlySession, 'query' | 'queryText' | 'reassert'>;
+interface RunOptions {
+  batch?: number;
+  signal?: AbortSignal;
+  emptyAsNull?: boolean;
+  line?: (quad: R2rmlQuad) => string;
+}
+interface Skipped { column: string; datatype: string; reason?: Exclude<SkipReason, 'number'>; rows: number }
+export interface PlanCount { map: string; rows: number; quads: number; skipped?: Skipped[] }
 
 /** 한 번에 가져오는 행 수. */
 export const BATCH = 2000;
@@ -11,7 +22,7 @@ const KINDS = new Map([
   [16, 'boolean'], [17, 'binary'], [20, 'integer'], [21, 'integer'], [23, 'integer'], [26, 'integer'], [700, 'double'], [701, 'double'], [1700, 'decimal'],
   [1082, 'date'], [1083, 'time'], [1266, 'timetz'], [1114, 'timestamp'], [1184, 'timestamptz'],
 ]);
-export const kindOfType = (oid) => KINDS.get(oid) ?? 'string';
+export const kindOfType = (oid: number) => KINDS.get(oid) ?? 'string';
 
 /**
  * 매핑의 SQL을 실행하기 직전마다 부른다. 그 SQL은 그대로 실행되므로, 앞선 문장이 함수 호출(set_config)로 바꿔 놓았을 수 있는 것을 되돌린다.
@@ -19,7 +30,7 @@ export const kindOfType = (oid) => KINDS.get(oid) ?? 'string';
  *   값의 글 표기: 날짜는 ISO, 시간대는 UTC, 이진은 16진수. 세션과 데이터베이스의 설정과 무관하게 같은 글이 나온다.
  * 표기 설정은 트랜잭션 안에서만 듣는다(is_local). 세션을 닫으면 사라진다.
  */
-export async function pin(session) {
+export async function pin(session: Session) {
   await session.reassert();
   await session.query(`SELECT set_config('DateStyle', 'ISO, YMD', true), set_config('TimeZone', 'UTC', true), set_config('bytea_output', 'hex', true),
                               set_config('IntervalStyle', 'iso_8601', true), set_config('extra_float_digits', '1', true)`);
@@ -30,9 +41,9 @@ export async function pin(session) {
  * R2RML 뷰(rr:sqlQuery)의 결과에 같은 이름의 열이 둘 있으면, 그 열을 쓰지 않더라도 유효한 매핑이 아니다(권고안 5.2절).
  * @returns {Promise<string[][]>} 단계마다 열의 종류
  */
-export async function checkPlan(session, steps) {
+export async function checkPlan(session: Session, steps: readonly PlanStep[]): Promise<string[][]> {
   const kinds = [];
-  const seen = new Set();
+  const seen = new Set<string>();
   for (const step of steps) {
     try {
       for (const view of step.views ?? []) {
@@ -48,7 +59,7 @@ export async function checkPlan(session, steps) {
       const { fields } = await session.queryText(`SELECT * FROM (\n${step.sql}\n) AS axioth_check LIMIT 0`);
       kinds.push(fields.map((f) => kindOfType(f.type)));
     } catch (e) {
-      e.message = `${step.map}: ${e.message}`;
+      if (e instanceof Error) e.message = `${step.map}: ${e.message}`;
       throw e;
     }
   }
@@ -64,12 +75,12 @@ export async function checkPlan(session, steps) {
  * @returns {Promise<{ map: string, rows: number, quads: number, skipped?: { column: string, datatype: string, reason?: 'infinity' | 'bc', rows: number }[] }[]>} 단계마다 읽은 행 수와 낸 쿼드 수.
  *   skipped: 데이터타입이 담지 못해 뺀 값이 있으면, 열과 데이터타입과 까닭마다 몇 행인가. reason이 없으면 유한하지 않은 수, infinity와 bc는 무한대와 기원전인 날짜
  */
-export async function runPlan(session, steps, write, { batch = BATCH, line = quadLine, signal, emptyAsNull = false } = {}) {
+export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
   const kinds = await checkPlan(session, steps);
-  const counts = [];
+  const counts: PlanCount[] = [];
   for (const [i, step] of steps.entries()) {
     const count = { map: step.map, rows: 0, quads: 0 };
-    const skipped = new Map();
+    const skipped = new Map<string, Skipped>();
     await pin(session);
     await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
     for (;;) {
@@ -82,22 +93,33 @@ export async function runPlan(session, steps, write, { batch = BATCH, line = qua
       for (const row of rows) {
         let quads;
         // 한 값을 여러 술어가 쓰더라도 한 번만 센다.
-        const left = new Set();
-        try { quads = step.quads(emptyAsNull ? row.map(value => value === '' ? null : value) : row, kinds[i], (column, datatype, reason) => left.add(JSON.stringify([column, datatype, reason]))); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
+        const left = new Set<string>();
+        try {
+          quads = step.quads(emptyAsNull ? row.map(value => value === '' ? null : value) : row, kinds[i], (column, datatype, reason) => {
+            const key = JSON.stringify([column, datatype, reason]);
+            if (left.has(key)) return;
+            left.add(key);
+            const previous = skipped.get(key);
+            if (previous) previous.rows++;
+            else skipped.set(key, { column, datatype, ...(reason === 'number' ? {} : { reason }), rows: 1 });
+          });
+        } catch (e) {
+          if (e instanceof Error) e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`;
+          throw e;
+        }
         count.rows++;
         count.quads += quads.length;
-        for (const key of left) skipped.set(key, (skipped.get(key) ?? 0) + 1);
         for (const q of quads) text += line(q);
       }
       if (text) await write(text);
       if (rows.length < batch) break;
     }
     await session.query('CLOSE axioth_rows');
-    counts.push({ ...count, ...(skipped.size ? { skipped: [...skipped].map(([key, rows]) => { const [column, datatype, reason] = JSON.parse(key); return { column, datatype, ...(reason === 'number' ? {} : { reason }), rows }; }) } : {}) });
+    counts.push({ ...count, ...(skipped.size ? { skipped: [...skipped.values()] } : {}) });
   }
   return counts;
 }
 
 const LEFT_OUT = { number: '유한하지 않은 수(NaN, Infinity, -Infinity)', infinity: '무한대인 날짜(infinity, -infinity)', bc: '기원전 날짜' };
 /** 뺀 값을 알리는 글: 어느 TriplesMap의 어느 열에서 몇 개인가. 값이 있던 행은 적지 않는다. @param {Awaited<ReturnType<typeof runPlan>>} counts */
-export const skippedWarnings = (counts) => counts.flatMap((c) => (c.skipped ?? []).map((s) => `${c.map}의 열 ${s.column}: ${LEFT_OUT[s.reason ?? 'number']} ${s.rows.toLocaleString('en')}개를 ${s.datatype.replace('http://www.w3.org/2001/XMLSchema#', 'xsd:')}로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.`));
+export const skippedWarnings = (counts: readonly PlanCount[]) => counts.flatMap((c) => (c.skipped ?? []).map((s) => `${c.map}의 열 ${s.column}: ${LEFT_OUT[s.reason ?? 'number']} ${s.rows.toLocaleString('en')}개를 ${s.datatype.replace('http://www.w3.org/2001/XMLSchema#', 'xsd:')}로 적을 수 없어 뺐습니다. 그 행의 다른 사실은 실었습니다.`));

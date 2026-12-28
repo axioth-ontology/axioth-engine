@@ -8,6 +8,6 @@ try {
   if (!inputs) throw new Error('지문이 없습니다.');
   process.exitCode = (await runQuestions(argv, inputs === 'any' ? {} : { onlyInputs: inputs })).code;
 } catch (e) {
-  console.error(`axioth: ${e.message}`);
+  console.error(`axioth: ${e instanceof Error ? e.message : String(e)}`);
   process.exitCode = 1;
 }

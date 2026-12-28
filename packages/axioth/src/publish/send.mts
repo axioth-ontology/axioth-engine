@@ -1,3 +1,14 @@
+interface Remote { path: string, sha256: string, kind?: string }
+interface Upload extends Remote { text: string, kind: string }
+interface Client {
+  listFiles(id: string): Promise<Remote[]>;
+  putFiles(id: string, body: { files?: Omit<Upload, 'sha256'>[], remove?: string[] }): Promise<{ files: Remote[] }>;
+}
+export type SendResult = { previous: boolean } & (
+  | { outcome: 'published' }
+  | { outcome: 'removed' | 'other' | 'unchanged' | 'unknown', error: unknown }
+);
+
 // 스냅샷을 Workspace 프로젝트에 올리고, 올라간 것을 확인하고, 내린다. 기존 파일 API만 쓴다.
 //
 // 이 파일이 지키는 약속
@@ -12,21 +23,21 @@ import { SNAPSHOT_MANIFEST, isSnapshotPath } from '@axioth/core/snapshot';
 export const REQUEST_BYTES = 4 * 1024 * 1024;
 const SUPPORT_PROBE = 'data/snapshot/check.json';
 /** 프로젝트에 있는 스냅샷의 파일. 확인용 빈 파일은 자료가 아니어서 견줄 때 세지 않는다. */
-const snapshotOf = (files) => new Map(files.filter((f) => isSnapshotPath(f.path) && f.path !== SUPPORT_PROBE).map((f) => [f.path, f.sha256]));
-const pathsOf = (files) => files.filter((f) => isSnapshotPath(f.path)).map((f) => f.path);
-const same = (a, b) => a.size === b.size && [...a].every(([path, sha]) => b.get(path) === sha);
+const snapshotOf = (files: Remote[]) => new Map(files.filter((f) => isSnapshotPath(f.path) && f.path !== SUPPORT_PROBE).map((f) => [f.path, f.sha256]));
+const pathsOf = (files: Remote[]) => files.filter((f) => isSnapshotPath(f.path)).map((f) => f.path);
+const same = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([path, sha]) => b.get(path) === sha);
 /** 기다리는 시간을 흩는다: 동시에 발행한 둘이 같은 박자로 다시 부딪치지 않게. */
-const pause = (ms) => new Promise((done) => setTimeout(done, ms * (0.5 + Math.random())));
-const bodyOf = (files, remove) => ({ files: files.map(({ path, text, kind }) => ({ path, text, kind })), remove });
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms * (0.5 + Math.random())));
+const bodyOf = (files: Upload[], remove: string[]) => ({ files: files.map(({ path, text, kind }) => ({ path, text, kind })), remove });
 
 /** 보낼 요청의 크기(바이트). 지울 옛 조각의 이름은 조금이라 자리만 남긴다. */
-export const requestBytes = (files) => Buffer.byteLength(JSON.stringify(bodyOf(files, []))) + 4096;
+export const requestBytes = (files: Upload[]) => Buffer.byteLength(JSON.stringify(bodyOf(files, []))) + 4096;
 
 /**
  * 이 Workspace가 스냅샷의 manifest를 아는가: 알면 그 파일의 종류가 snapshot이다.
  * 이미 발행한 것이 있으면 그 종류를 보고, 없으면 빈 파일 하나를 올렸다 지워 확인한다(자료는 보내지 않는다).
  */
-export async function readsManifest(ws, project, files) {
+export async function readsManifest(ws: Client, project: string, files: Remote[]) {
   if (files.some((f) => f.path === SNAPSHOT_MANIFEST && f.kind === 'snapshot')) return true;
   const put = await ws.putFiles(project, { files: [{ path: SUPPORT_PROBE, text: '{}\n', kind: 'snapshot' }] });
   await ws.putFiles(project, { remove: [SUPPORT_PROBE] });
@@ -40,7 +51,7 @@ export async function readsManifest(ws, project, files) {
  *   unchanged: 실패했고 옛 상태 그대로다. removed: 실패했고, 올리다 만 것을 내렸다. other: 실패했고, 다른 사람이 올린 것이 있어 그대로 두었다.
  *   unknown: 실패했고 지금 상태를 확인하지 못했거나 섞인 것을 내리지 못했다.
  */
-export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 1000 } = {}) {
+export async function sendSnapshot(ws: Client, project: string, files: Upload[], { attempts = 4, wait = 1000 } = {}): Promise<SendResult> {
   const want = new Map(files.map((f) => [f.path, f.sha256]));
   const list = () => ws.listFiles(project);
   let there = await list();
@@ -66,7 +77,7 @@ export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 10
     } catch (e) {
       error = e;
       // 서버가 받지 않겠다고 답한 것은 하나도 들어가지 않았고, 다시 보내도 같다. 그 밖에는 들어갔을 수 있다.
-      if (!finished && e?.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)) break;
+      if (!finished && e && typeof e === "object" && "status" in e && typeof e.status === "number" && e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status)) break;
       touched = true;
     }
   }
@@ -74,7 +85,7 @@ export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 10
 
   // 끝내지 못했다. 지금 무엇이 있는지 보고, 내가 올리다 만 것만 내린다.
   // 내리기도 도중에 끊길 수 있다. 내리라고 보낸 목록을 기억해, 남은 것이 그 목록의 것이면 남의 것으로 보지 않고 계속 내린다.
-  const asked = new Map(); // 경로 → 내리라고 보냈을 때의 해시
+  const asked = new Map<string, string>(); // 경로 → 내리라고 보냈을 때의 해시
   for (let i = 0; i < attempts; i++) {
     if (i) await pause(wait * i);
     try {
@@ -100,7 +111,7 @@ export async function sendSnapshot(ws, project, files, { attempts = 4, wait = 10
 }
 
 /** 프로젝트에서 스냅샷을 내린다(사람이 내리라고 한 것이라 누가 올렸든 내린다). @returns {Promise<boolean>} 하나도 남지 않은 것을 확인했는가 */
-export async function takeDown(ws, project, { attempts = 3, wait = 1000 } = {}) {
+export async function takeDown(ws: Client, project: string, { attempts = 3, wait = 1000 } = {}) {
   for (let i = 0; i < attempts; i++) {
     if (i) await pause(wait * i);
     try {

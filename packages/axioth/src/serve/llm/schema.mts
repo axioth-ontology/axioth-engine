@@ -1,3 +1,35 @@
+export interface Schema {
+  [key: string]: unknown;
+  type?: string | string[];
+  properties?: Record<string, Schema>;
+  required?: string[];
+  additionalProperties?: boolean | Schema;
+  items?: Schema;
+  enum?: unknown[];
+  const?: unknown;
+  anyOf?: Schema[];
+  oneOf?: Schema[];
+  allOf?: Schema[];
+  $ref?: string;
+  $defs?: Record<string, Schema>;
+  definitions?: Record<string, Schema>;
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+}
+
+function resolveRef(schema: Schema, ref: string): Schema {
+  const match = REF.exec(ref);
+  const target = match && (match[1] === '$defs' ? schema.$defs : schema.definitions)?.[match[2]];
+  if (!target) throw new Error('Invalid schema reference');
+  return target;
+}
+
 // LLM의 답을 맞춰 볼 JSON 스키마. 페이지가 보낸 스키마는 믿을 수 없는 입력이므로, 받기 전에 꼴을 보고(checkSchema) 아는 낱말만 받는다.
 // 의존성을 들이지 않으려고 직접 썼다. JSON Schema 전체가 아니라 구조화 출력에 쓰이는 부분이다:
 //
@@ -18,19 +50,25 @@ const REF = /^#\/(\$defs|definitions)\/([^/~]+)$/;
 /** 스키마의 크기 한도: 마디 수, 깊이, enum의 값 수. 검사 한 번이 하는 일의 상한(걸음). */
 export const SCHEMA_LIMITS = { nodes: 2000, depth: 40, enum: 500, steps: 200_000 };
 
-const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const own = (o, k) => Object.hasOwn(o, k);
+const plain = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const own = <T extends object, K extends keyof T>(o: T, k: K): o is T & Required<Pick<T, K>> => Object.hasOwn(o, k);
 
 /**
  * 스키마의 꼴을 본다. 뿌리는 객체여야 한다(제공자들의 구조화 출력이 그렇다).
  * @returns {{ reason: string, path: string } | null} 받을 수 없으면 이유와 자리
  */
-export function checkSchema(schema) {
-  if (!plain(schema)) return { reason: 'not_object', path: '' };
-  if (schema.type !== 'object') return { reason: 'root_type', path: '/type' };
+export function checkSchema(schema: unknown) {
+  return parseSchema(schema).problem;
+}
+
+export function parseSchema(schema: unknown):
+  | { schema: Schema, problem: null }
+  | { schema?: never, problem: { reason: string, path: string } } {
+  if (!plain(schema)) return { problem: { reason: 'not_object', path: '' } };
+  if (schema.type !== 'object') return { problem: { reason: 'root_type', path: '/type' } };
   let nodes = 0;
-  const bad = (reason, path) => ({ reason, path });
-  const walk = (s, path, depth) => {
+  const bad = (reason: string, path: string) => ({ reason, path });
+  const walk = (s: unknown, path: string, depth: number): ReturnType<typeof bad> | null => {
     if (!plain(s)) return bad('not_object', path);
     if (++nodes > SCHEMA_LIMITS.nodes) return bad('too_large', path);
     if (depth > SCHEMA_LIMITS.depth) return bad('too_deep', path);
@@ -56,27 +94,30 @@ export function checkSchema(schema) {
         else for (let i = 0; i < v.length && !r; i++) r = walk(v[i], `${at}/${i}`, depth + 1);
       } else if (key === '$ref') {
         const m = typeof v === 'string' ? REF.exec(v) : null;
-        if (!m || !plain(schema[m[1]]) || !own(schema[m[1]], m[2])) r = bad('ref', at);
+        const defs = m && schema[m[1]];
+        if (!m || !plain(defs) || !own(defs, m[2])) r = bad('ref', at);
       } else if (NUMBERS.includes(key)) { if (typeof v !== 'number' || !Number.isFinite(v)) r = bad(key, at); }
-      else if (COUNTS.includes(key)) { if (!Number.isInteger(v) || v < 0) r = bad(key, at); }
+      else if (COUNTS.includes(key)) { if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) r = bad(key, at); }
       else r = bad('unsupported', at);
       if (r) return r;
     }
     return null;
   };
-  return walk(schema, '', 0);
+  const problem = walk(schema, '', 0);
+  return problem ? { problem } : { schema, problem: null };
 }
 
-const same = (a, b) => {
+const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (!plain(a) || !plain(b)) return false;
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((k) => own(b, k) && same(a[k], b[k]));
 };
 
-const typeOk = (t, v) => t === 'null' ? v === null : t === 'array' ? Array.isArray(v) : t === 'object' ? plain(v)
+const typeOk = (t: string, v: unknown) => t === 'null' ? v === null : t === 'array' ? Array.isArray(v) : t === 'object' ? plain(v)
   : t === 'integer' ? Number.isInteger(v) : t === 'number' ? typeof v === 'number' && Number.isFinite(v) : typeof v === t;
 
 /**
@@ -84,13 +125,13 @@ const typeOk = (t, v) => t === 'null' ? v === null : t === 'array' ? Array.isArr
  * 자기 자신을 가리키며 값을 먹지 않는 스키마($ref가 돌기만 하는 것)와 너무 큰 일은 틀린 것으로 끝낸다(멈추지 않는 검사가 없다).
  * @returns {string | null} 맞으면 null, 틀리면 틀린 자리("/items/0/name" 꼴)
  */
-export function validate(schema, value) {
+export function validate(schema: Schema, value: unknown) {
   let steps = 0;
-  const check = (s, v, path, open) => {
+  const check = (s: Schema, v: unknown, path: string, open: Set<Schema>): string | null => {
     if (++steps > SCHEMA_LIMITS.steps || open.has(s)) return path || '/';
     open.add(s);
     try {
-      if (own(s, '$ref')) { const m = REF.exec(s.$ref); const r = check(schema[m[1]][m[2]], v, path, open); if (r !== null) return r; }
+      if (own(s, '$ref')) { const r = check(resolveRef(schema, s.$ref), v, path, open); if (r !== null) return r; }
       if (own(s, 'type') && !(Array.isArray(s.type) ? s.type : [s.type]).some((t) => typeOk(t, v))) return path || '/';
       if (own(s, 'const') && !same(s.const, v)) return path || '/';
       if (own(s, 'enum') && !s.enum.some((e) => same(e, v))) return path || '/';
@@ -127,24 +168,24 @@ export const SAMPLE_LIMIT = 200_000;
  * 스키마에 맞는 값 하나를 만든다. 언제나 같은 값이다(가짜 드라이버 echo의 답).
  * 만들 수 없는 스키마(끝없이 자기를 품는 것 등)면 던진다. 만든 값이 맞는지는 부른 쪽이 validate로 본다.
  */
-export function sample(schema) {
+export function sample(schema: Schema) {
   // 만드는 값의 개수와 글자 수에 상한을 둔다: 페이지가 준 minItems와 minLength가 메모리를 정하게 두지 않는다.
   let left = SAMPLE_LIMIT;
-  const spend = (n) => { left -= n; if (left < 0) throw new Error('too large'); };
-  const make = (s, depth) => {
+  const spend = (n: number) => { left -= n; if (left < 0) throw new Error('too large'); };
+  const make = (s: Schema, depth: number): unknown => {
     if (depth > 24) throw new Error('too deep');
     spend(1);
-    if (own(s, '$ref')) { const m = REF.exec(s.$ref); return make(schema[m[1]][m[2]], depth + 1); }
+    if (own(s, '$ref')) { return make(resolveRef(schema, s.$ref), depth + 1); }
     if (own(s, 'const')) return s.const;
     if (own(s, 'enum')) return s.enum[0];
-    if (s.anyOf || s.oneOf) return make((s.anyOf ?? s.oneOf)[0], depth + 1);
+    if (s.anyOf || s.oneOf) return make((s.anyOf ?? s.oneOf ?? [])[0], depth + 1);
     if (s.allOf) return make(Object.assign({}, ...s.allOf, { allOf: undefined }), depth + 1);
     const types = own(s, 'type') ? (Array.isArray(s.type) ? s.type : [s.type]) : [s.properties ? 'object' : s.items ? 'array' : 'string'];
     // 깊이 들어가면 null이 되는 쪽을 골라 끝낸다(자기를 품는 스키마).
     const type = depth > 8 && types.includes('null') ? 'null' : types.find((t) => t !== 'null') ?? 'null';
     if (type === 'object') {
       // 이름이 __proto__여도 제 속성이 되게, 원형이 없는 객체에 담는다.
-      const out = Object.create(null);
+      const out: Record<string, unknown> = Object.create(null);
       const props = s.properties ?? {};
       for (const name of Object.keys(props)) if ((s.required ?? []).includes(name) || depth < 4) out[name] = make(props[name], depth + 1);
       return out;
@@ -168,15 +209,15 @@ export function sample(schema) {
 }
 
 /** 제공자가 받지 않는 제약(길이, 범위, 개수, 꼴)을 뺀 스키마. 구조는 그대로다. 받은 답은 원래 스키마로 검사하므로 느슨해지는 것은 보내는 쪽뿐이다. */
-export function withoutConstraints(schema) {
-  const strip = (s) => {
+export function withoutConstraints(schema: Schema) {
+  const strip = (s: unknown): unknown => {
     if (Array.isArray(s)) return s.map(strip);
     if (!plain(s)) return s;
-    const out = {};
+    const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(s)) {
       if (CONSTRAINTS.has(k)) continue;
       // 속성 이름은 낱말이 아니다: properties와 $defs의 한 겹 아래는 이름 그대로 둔다. enum, const, default, examples의 값은 건드리지 않는다.
-      if (k === 'properties' || k === '$defs' || k === 'definitions') out[k] = Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, strip(sub)]));
+      if ((k === 'properties' || k === '$defs' || k === 'definitions') && plain(v)) out[k] = Object.fromEntries(Object.entries(v).map(([name, sub]) => [name, strip(sub)]));
       else out[k] = ['enum', 'const', 'default', 'examples', 'required'].includes(k) ? v : strip(v);
     }
     return out;

@@ -22,9 +22,9 @@ export const HELP = `axioth store <명령>
   한 번만 쓰려면 axioth load --store native. 있는 적재본을 옮기려면 axioth infer --store native(DB를 다시 읽지 않는다).
   읽을 때는 그 적재본을 만든 저장소를 쓴다. 설치 말고는 네트워크를 쓰지 않고, 어떤 포트도 열지 않는다.`;
 
-const mb = (n) => `${(n / 1e6).toFixed(1)}MB`;
+const mb = (n: number) => `${(n / 1e6).toFixed(1)}MB`;
 
-export default async function store(argv) {
+export default async function store(argv: string[]) {
   const [command = 'status', ...rest] = argv;
   if (command === '--help' || command === '-h' || rest.includes('--help') || rest.includes('-h')) { console.log(HELP); return 0; }
   if (command === 'install') {

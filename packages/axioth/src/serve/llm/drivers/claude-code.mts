@@ -1,3 +1,5 @@
+import type { Driver, DriverStatus } from '../driver.mjs';
+import type { CommandResult } from '../process.mjs';
 // Claude Code 드라이버. 사용자가 이 컴퓨터에 깔고 직접 로그인한 claude를 그대로 실행한다(claude -p).
 // Axioth는 로그인 정보를 읽지 않고, 로그인 화면을 띄우지 않고, 그 프로그램을 고치지 않는다. 사용량은 사용자의 Claude 요금제에서 나간다.
 //
@@ -25,7 +27,7 @@ const MAX_SCHEMA_ARG = 100_000;
 export const CLAUDE_NOTICE = '내 컴퓨터에 깔린 Claude Code를 내가 직접 로그인한 계정으로 실행합니다. Axioth는 로그인 정보를 읽거나 보내지 않고, 사용량은 내 Claude 요금제에서 나갑니다.';
 
 /** 실행 결과(표준 출력)에서 답을 읽는다. 출력은 줄마다 JSON이고 마지막 result 줄이 결과다(--output-format json의 한 덩어리도 같은 꼴이다). */
-export function readClaude({ code, stdout }) {
+export function readClaude({ code, stdout }: Pick<CommandResult, 'code' | 'stdout'>) {
   const lines = jsonLines(stdout);
   const result = lines.findLast((l) => l.type === 'result') ?? (lines.length === 1 && 'is_error' in lines[0] ? lines[0] : null);
   if (!result) throw errorFromText(stdout.slice(0, 2000) , undefined);
@@ -34,7 +36,7 @@ export function readClaude({ code, stdout }) {
     const err = errorFromText(result.result, Number.isInteger(result.api_error_status) ? result.api_error_status : undefined);
     // 한도의 상태가 사건으로 함께 온다. 재설정 시각(초)이 있으면 싣는다.
     const reset = lines.findLast((l) => l.type === 'rate_limit_event')?.rate_limit_info?.resetsAt;
-    if (err.code === 'upstream_limit' && Number.isFinite(reset)) err.extra.resetsAt = new Date(reset * 1000).toISOString();
+    if (err.code === 'upstream_limit' && typeof reset === 'number' && Number.isFinite(reset)) err.extra.resetsAt = new Date(reset * 1000).toISOString();
     throw err;
   }
   const u = result.usage ?? {};
@@ -50,23 +52,23 @@ export function readClaude({ code, stdout }) {
  * @param {{ file: string | null, path?: string }} options file: 시작할 때 정한 실행 파일의 절대 경로(없으면 null). path: 그 프로그램에 넘길 PATH(프로젝트의 자리를 뺀 것)
  * @returns {import('../driver.mjs').Driver}
  */
-export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }) {
+export function claudeCodeDriver({ file, path = process.env.PATH ?? '' }: { file: string | null, path?: string }): Driver {
   const env = () => ({ ...pickEnv(ENV), PATH: path });
   return {
     id: 'claude-code', label: 'Claude Code (내 Claude 요금제)', kind: 'cli', notice: CLAUDE_NOTICE, file,
     // 감지 규칙: claude --version이 되면 깔려 있고, claude auth status가 loggedIn: true를 내면 로그인한 것이다.
     async detect({ signal } = {}) {
-      const missing = { installed: false, signedIn: false, models: [], defaultModel: null, reason: 'not_found', detail: 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.' };
+      const missing: DriverStatus = { installed: false, signedIn: false, models: [], defaultModel: null, reason: 'not_found', detail: 'Claude Code를 찾지 못했습니다. 설치하고 터미널에서 claude를 실행해 로그인한 뒤 다시 띄우세요.' };
       if (!file) return missing;
       const [version, auth] = await Promise.all([probe(file, ['--version'], { env: env(), signal }), probe(file, ['auth', 'status'], { env: env(), signal })]);
       if (!version || version.code !== 0) return missing;
-      let state;
+      let state: { loginExpiresAt?: string, loggedIn?: boolean, authMethod?: string } | undefined;
       try { state = JSON.parse(auth?.stdout ?? ''); } catch { /* 로그인 상태를 읽지 못했다 */ }
-      const account = Date.parse(state?.loginExpiresAt) <= Date.now() ? 'expired'
+      const account = Date.parse(state?.loginExpiresAt ?? '') <= Date.now() ? 'expired'
         : state?.loggedIn === false ? 'signed_out'
-          : state?.authMethod === 'claude.ai' && state.loggedIn && auth.code === 0 ? 'ready'
-            : ['api_key', 'api_key_helper', 'third_party', 'oauth_token'].includes(state?.authMethod) ? 'api_key'
-              : /permission denied|EACCES/i.test(auth?.stderr) ? 'permission' : 'failed';
+          : state?.authMethod === 'claude.ai' && state.loggedIn && auth?.code === 0 ? 'ready'
+            : ['api_key', 'api_key_helper', 'third_party', 'oauth_token'].includes(state?.authMethod ?? '') ? 'api_key'
+              : /permission denied|EACCES/i.test(auth?.stderr ?? '') ? 'permission' : 'failed';
       const signedIn = account === 'ready';
       return { installed: true, signedIn, account, models: MODELS, defaultModel: MODELS[0], ...(signedIn ? {} : { detail: 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.' }) };
     },

@@ -1,3 +1,28 @@
+import type { Term as RdfTerm } from '@rdfjs/types';
+import type { Term } from '@axioth/core/r2rml-values';
+import type { Rule, InferenceSettings } from '@axioth/core/inference';
+import type { GraphStore } from './store/graph-store.mjs';
+import type { RulePlan, Derivation } from './store/derive.mjs';
+
+export interface InferenceSummary extends Pick<InferenceSettings, 'profile' | 'rules' | 'exclude'>, Omit<Derivation, 'perRule'> {
+  graph: string | null;
+  maxDerived?: number;
+  ruleSetHash: string | null;
+  ruleCount?: number;
+  sample?: true;
+  perRule: { id: string; rule: Rule['rule']; axiom: string; derived: number }[];
+}
+interface ModelFile { path: string; kind: string; text: string }
+export interface InferenceOptions {
+  files: ModelFile[];
+  settings: InferenceSettings;
+  graphs: { data: string; model: string | null };
+  source: number;
+  out: { derived: string; rules: string };
+  sample?: boolean;
+  limits?: Partial<RulePlan['limits']>;
+}
+
 // 적재 시점 추론: 모델에서 규칙을 만들고(@axioth/core/inference), 저장소에서 실행하고(GraphStore.derive), 파생 사실을 파일로 내려 쓴다.
 // 원본 그래프는 바꾸지 않는다. 파생 사실은 urn:axioth:load:<id>:derived에만 있다.
 import { createHash } from 'node:crypto';
@@ -11,20 +36,17 @@ import { writeOut } from './out-file.mjs';
 import { derivedGraph } from './store/graph-store.mjs';
 
 /** 규칙 하나의 시간 상한. 디스크 저장소는 큰 자료를 맡으므로 원본 사실 100만 개마다 그만큼 늘린다. */
-export const ruleSecondsFor = (store, source) => LIMITS.ruleSeconds * (store.kind === 'native' ? Math.max(1, Math.ceil(source / 1e6)) : 1);
+export const ruleSecondsFor = (store: { kind?: string }, source: number) => LIMITS.ruleSeconds * (store.kind === 'native' ? Math.max(1, Math.ceil(source / 1e6)) : 1);
 /** 파생 총량의 기본 상한. 내장 저장소의 500만은 메모리 때문이다. 디스크 저장소는 원본의 두 배까지 둔다(5,000만을 넘지 않는다). */
-const maxDerivedFor = (store, source) => (store.kind === 'native' ? Math.max(defaultMaxDerived(source), Math.min(LIMITS.derivedFactor * source, 50_000_000)) : defaultMaxDerived(source));
+const maxDerivedFor = (store: { kind?: string }, source: number) => (store.kind === 'native' ? Math.max(defaultMaxDerived(source), Math.min(LIMITS.derivedFactor * source, 50_000_000)) : defaultMaxDerived(source));
 
 /**
  * 적재본에 추론을 실행한다. 그 적재본은 이미 저장소에 들어 있어야 한다(원본과 모델).
- * @param {object} store GraphStore @param {string} id
- * @param {{ files: { path: string, kind: string, text: string }[], settings: ReturnType<typeof import('@axioth/core/inference').inferenceSettings>,
- *   graphs: { data: string, model: string | null }, source: number, out: { derived: string, rules: string }, sample?: boolean, limits?: object }} options
  *   files: 모델 파일과 rules.json. source: 원본 사실의 수(파생 상한의 기준). out: 파생 사실과 규칙을 쓸 파일.
  * @returns {Promise<{ inference: object, warnings: string[] }>} manifest의 inference 블록과 경고
  */
-export async function runInference(store, id, { files, settings, graphs, source, out, sample = false, limits = {} }) {
-  const warnings = [];
+export async function runInference(store: Pick<GraphStore, 'derive' | 'dump'> & { kind?: string }, id: string, { files, settings, graphs, source, out, sample = false, limits = {} }: InferenceOptions): Promise<{ inference: InferenceSummary; warnings: string[] }> {
+  const warnings: string[] = [];
   const base = { profile: settings.profile, rules: settings.rules, exclude: settings.exclude };
   if (settings.profile === 'none' || !Object.values(settings.rules).some(Boolean)) return { inference: { ...base, graph: null, derived: 0, ruleSetHash: null, perRule: [], rounds: 0, seconds: 0, capped: null }, warnings };
 
@@ -48,7 +70,10 @@ export async function runInference(store, id, { files, settings, graphs, source,
   await writeFile(out.rules, JSON.stringify({ rules }, null, 1) + '\n');
 
   if (result.capped) {
-    const why = { maxDerived: `파생 사실이 상한 ${maxDerived.toLocaleString('en')}개를 넘었습니다`, rounds: `규칙을 ${limit.rounds}회차 돌려도 끝나지 않았습니다`, ruleSeconds: `규칙 하나가 ${result.capped.seconds}초 걸려 시간 제한(${limit.ruleSeconds}초)을 넘었습니다` }[result.capped.by];
+    const cap = result.capped;
+    const why = cap.by === 'maxDerived' ? `파생 사실이 상한 ${maxDerived.toLocaleString('en')}개를 넘었습니다`
+      : cap.by === 'rounds' ? `규칙을 ${limit.rounds}회차 돌려도 끝나지 않았습니다`
+      : `규칙 하나가 ${cap.seconds}초 걸려 시간 제한(${limit.ruleSeconds}초)을 넘었습니다`;
     warnings.push(`추론이 상한에 걸려 일부만 되었습니다: ${why}${result.capped.rule ? ` (규칙: ${result.capped.rule})` : ''}. 이 적재본의 답은 틀릴 수 있습니다.`);
   }
   if (sample && result.derived) warnings.push('표본 적재본에서 추론한 결과입니다. 전체에서 추론한 것과 다릅니다(빠진 행의 사실에서 나올 파생이 없습니다).');
@@ -60,29 +85,36 @@ export async function runInference(store, id, { files, settings, graphs, source,
       ...base, graph: result.derived ? graph : null, derived: result.derived, maxDerived,
       ruleSetHash: await ruleSetHash(rules), ruleCount: rules.length,
       // 규칙마다: 어느 공리에서 왔고 몇 개를 만들었나. 아무것도 만들지 않은 규칙은 줄인다.
-      perRule: result.perRule.filter((r) => r.derived).map((r) => ({ id: r.rule, rule: byId.get(r.rule).rule, axiom: byId.get(r.rule).axiom.text, derived: r.derived })),
+      perRule: result.perRule.filter((r) => r.derived).map((r) => {
+        const rule = byId.get(r.rule);
+        if (!rule) throw new Error(`알 수 없는 규칙: ${r.rule}`);
+        return { id: r.rule, rule: rule.rule, axiom: rule.axiom.text, derived: r.derived };
+      }),
       rounds: result.rounds, seconds: result.seconds, capped: result.capped, ...(sample ? { sample: true } : {}),
     },
   };
 }
 
-export const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+export const sha256 = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 /** manifest에 적을 파일들: 경로, 파일 그대로의 해시, 내용 해시(만든 날짜와 줄바꿈을 뺀 것, @axioth/core/content-hash), 프로젝트에서 받은 것이면 from. */
-export const fileHashes = (files) => Promise.all(files.map(async (f) => ({ path: f.path, sha256: sha256(f.text), contentHash: await contentHash(f.text), ...(f.from ? { from: f.from } : {}) })));
+export const fileHashes = (files: { path: string; text: string; from?: string }[]) => Promise.all(files.map(async (f) => ({ path: f.path, sha256: sha256(f.text), contentHash: await contentHash(f.text), ...(f.from ? { from: f.from } : {}) })));
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 
 /** 폴더에서 찾은 파일 가운데 모델을 이루는 것(온톨로지, 정렬, vendor, rules.json)과 그 해시. */
-export function modelPartsOf(found) {
+export function modelPartsOf<T extends ModelFile>(found: T[]) {
   const files = found.filter((f) => ['ontology', 'alignment', 'vendor', 'rules'].includes(f.kind));
   return { files, hash: sha256(files.map((f) => `${f.path}\u0000${sha256(f.text)}\n`).join('')) };
 }
 
 /** 모델 파일(온톨로지, 정렬, vendor)을 한 그래프의 N-Quads로. 읽지 못한 파일은 경고로 남긴다. */
-export async function modelQuads(files, graph, warnings) {
-  const g = { type: 'iri', value: graph };
-  const term = (t, scope) => (t.termType === 'NamedNode' ? { type: 'iri', value: t.value }
+export async function modelQuads(files: { path: string; text: string }[], graph: string, warnings: string[]) {
+  const g: Term = { type: 'iri', value: graph };
+  const term = (t: RdfTerm, scope: number): Term => {
+    if (t.termType !== 'NamedNode' && t.termType !== 'BlankNode' && t.termType !== 'Literal') throw new Error('지원하지 않는 RDF 항입니다.');
+    return (t.termType === 'NamedNode' ? { type: 'iri', value: t.value }
     : t.termType === 'BlankNode' ? { type: 'blank', value: `m${scope}_${t.value.replace(/[^A-Za-z0-9]/g, '_')}` }
     : { type: 'literal', value: t.value, language: t.language || null, datatype: t.language || t.datatype.value === XSD_STRING ? null : t.datatype.value });
+  };
   let text = '', triples = 0;
   for (const [i, f] of files.entries()) {
     try {
@@ -91,7 +123,7 @@ export async function modelQuads(files, graph, warnings) {
       for (const q of quads) text += quadLine({ s: term(q.subject, i), p: term(q.predicate, i), o: term(q.object, i), g });
       triples += quads.length;
     } catch (e) {
-      warnings.push(`모델 파일 ${f.path}을 읽지 못해 뺐습니다: ${String(e.message).split('\n')[0]}`);
+      warnings.push(`모델 파일 ${f.path}을 읽지 못해 뺐습니다: ${String(e instanceof Error ? e.message : e).split('\n')[0]}`);
     }
   }
   return { text, triples };

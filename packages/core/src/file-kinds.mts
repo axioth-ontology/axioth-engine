@@ -12,7 +12,7 @@ export const SKIP = /(^|\/)(\.git|\.venv|venv|node_modules|__pycache__|\.ruff_ca
  * 읽어 볼 만한 글 파일인가: 도구 폴더 밖이고 한도보다 작다.
  * @param {string} path @param {number} size
  */
-export const readable = (path, size) => TEXT.test(path) && !SKIP.test(path) && size <= MAX_FILE;
+export const readable = (path: string, size: number) => TEXT.test(path) && !SKIP.test(path) && size <= MAX_FILE;
 
 /** 모델을 이루는 종류: 폴더나 zip을 올릴 때 남기는 것. 그 밖의 JSON과 글은 뺀다. */
 export const MODEL_KINDS = ['ontology', 'alignment', 'vendor', 'shapes', 'rules', 'manifest', 'query', 'mapping', 'codes', 'data', 'verification'];
@@ -25,19 +25,19 @@ export const TRIPLES_MAP_PROPERTIES = ['logicalTable', 'subjectMap', 'subject', 
  * Turtle 글에 R2RML의 TriplesMap이 있는가. 용어의 이름이 나오는 것으로는 모자라고(주석, 글, R2RML을 설명하는 온톨로지), 술어 자리에 있어야 한다.
  * 파서를 쓰지 않고 낱말로 끊어 본다: 뒤쪽이 깨진 매핑도 매핑으로 알아보고, 이 파일은 의존성 없이 남는다.
  */
-function hasTriplesMap(text) {
+function hasTriplesMap(text: string) {
   if (!text.includes(R2RML) || !TRIPLES_MAP_PROPERTIES.some((p) => text.includes(p))) return false;
   // 글과 주석과 IRI를 한 번에 훑어, 글 안의 것을 낱말로 보지 않는다. 닫히지 않은 글은 줄이나 파일의 끝까지로 본다(같은 자리를 되풀이해 훑지 않는다). R2RML의 IRI는 <> 뒤에 이름을 붙여 남긴다.
   const plain = text.replace(/(?:"""(?:\\[^]|"{0,2}[^"\\])*(?:"""|"{0,2}$)|'''(?:\\[^]|'{0,2}[^'\\])*(?:'''|'{0,2}$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)(?:@[\w-]+|\^\^(?:<[^<>\s]*>|[^\s;,.[\]()]+))?|<([^<>"{}|^`\s]*)>|#[^\n]*/g,
-    (all, iri) => (all[0] === '#' ? ' ' : iri === undefined ? ' "" ' : ` <>${iri.startsWith(R2RML) ? iri.slice(R2RML.length) || '=' : ''} `));
-  const prefixes = new Set();
-  const body = plain.replace(/(?:@prefix|\bprefix)\s+([^\s:]*):\s*(<>\S*)\s*\.?|(?:@base|\bbase)\s+<>\S*\s*\.?/gi, (_, name, iri) => { if (iri === '<>=') prefixes.add(name); return ' . '; });
+    (all, iri: string | undefined) => (all[0] === '#' ? ' ' : iri === undefined ? ' "" ' : ` <>${iri.startsWith(R2RML) ? iri.slice(R2RML.length) || '=' : ''} `));
+  const prefixes = new Set<string>();
+  const body = plain.replace(/(?:@prefix|\bprefix)\s+([^\s:]*):\s*(<>\S*)\s*\.?|(?:@base|\bbase)\s+<>\S*\s*\.?/gi, (_, name: string, iri: string) => { if (iri === '<>=') prefixes.add(name); return ' . '; });
   const words = (body.match(/[;,[\]()]|[^\s;,[\]()]+/g) ?? []).flatMap((w) => (w.length > 1 && w.endsWith('.') ? [w.slice(0, -1), '.'] : [w]));
-  const named = (w) => { const at = w.indexOf(':'); return TRIPLES_MAP_PROPERTIES.includes(w.startsWith('<>') ? w.slice(2) : at >= 0 && prefixes.has(w.slice(0, at)) ? w.slice(at + 1) : ''); };
-  const open = [];
+  const named = (w: string) => { const at = w.indexOf(':'); return TRIPLES_MAP_PROPERTIES.includes(w.startsWith('<>') ? w.slice(2) : at >= 0 && prefixes.has(w.slice(0, at)) ? w.slice(at + 1) : ''); };
+  const open: string[] = [];
   return words.some((w, i) => {
     if (w === '[' || w === '(') open.push(w);
-    else if (w === ']' || w === ')') open.pop();
+    else if (w === ']' || w === ')') open.pop() ?? '';
     if (!named(w) || open.at(-1) === '(') return false;
     // 술어의 자리: ;나 [의 바로 뒤, 아니면 주어의 뒤이면서 목적어의 앞.
     const before = words[i - 1] ?? '.', after = words[i + 1] ?? '.';
@@ -49,9 +49,9 @@ function hasTriplesMap(text) {
  * 경로와 내용으로 파일의 종류를 정한다.
  * @param {string} path @param {string} [text]
  */
-export function kindOf(path, text = '') {
+export function kindOf(path: string, text = '') {
   const lower = path.toLowerCase();
-  const name = lower.split('/').pop();
+  const name = lower.split('/').pop() ?? '';
   if (/(^|\/)vendor\//.test(lower)) return 'vendor';
   if (name === 'manifest.json') return 'manifest';
   if (name === 'rules.json') return 'rules';
@@ -74,4 +74,6 @@ export const KINDS = ['ontology', 'alignment', 'vendor', 'shapes', 'rules', 'man
  * 올리기가 받는 모델 파일인가. 내용을 주지 않으면 경로만으로 판단한다(JSON 판정 보고서는 내용이 있어야 알 수 있다).
  * @param {string} path @param {string} [text]
  */
-export const isModelFile = (path, text = '') => MODEL_KINDS.includes(kindOf(path, text));
+export const isModelFile = (path: string, text = '') => MODEL_KINDS.includes(kindOf(path, text));
+
+export type FileKind = ReturnType<typeof kindOf>;

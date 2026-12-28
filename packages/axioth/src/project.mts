@@ -1,3 +1,16 @@
+import type { InferenceConfig } from '@axioth/core/inference';
+export interface ProjectSettings {
+  base?: string;
+  db?: string;
+  keep?: number;
+  inference?: InferenceConfig;
+  mcp?: { maxRows?: number; mask?: string[]; allowRows?: boolean };
+  dir?: string;
+  link?: { as?: string };
+}
+interface ProjectConfig extends ProjectSettings { project?: string; as?: string }
+export interface ProjectFile { path: string; kind: string; text: string }
+
 // 프로젝트 폴더와 그 설정. 폴더는 .axioth/가 있는 가장 가까운 윗폴더이고, 없으면 지금 폴더다.
 // 설정은 .axioth/project.json에 둔다. 같은 파일에 Workspace 연결(url, project, name, dir …)도 들어 있다:
 // 서로의 항목을 지우지 않도록 읽어서 고친 뒤 다시 쓴다. 비밀값은 여기에 두지 않는다(DB는 연결의 이름만 적는다).
@@ -10,7 +23,7 @@ import { readJson } from './config.mjs';
 import { safe, screen } from './screen.mjs';
 
 /** 로컬 프로그램의 설정 항목: 기준 IRI, DB 연결의 이름, 지난 적재본을 몇 개 남길지, 추론(프로필, 규칙 스위치, 제외할 용어, 파생 상한), MCP(행 값을 내줄지, 행 상한, 가릴 열). */
-export const SETTINGS = ['base', 'db', 'keep', 'inference', 'mcp'];
+export const SETTINGS = ['base', 'db', 'keep', 'inference', 'mcp'] as const;
 
 export async function findRoot(from = process.cwd()) {
   for (let dir = resolve(from); ; dir = dirname(dir)) {
@@ -19,9 +32,9 @@ export async function findRoot(from = process.cwd()) {
   }
 }
 
-const isFolder = (path) => stat(path).then((s) => s.isDirectory(), () => false);
+const isFolder = (path: string) => stat(path).then((s) => s.isDirectory(), () => false);
 /** 홈 폴더인가. 옛 CLI로 홈에서 link를 했으면 홈에도 .axioth가 있고, 그러면 홈 아래 모든 폴더의 윗폴더가 프로젝트가 된다. */
-export const isHome = async (dir) => (await realpath(dir).catch(() => dir)) === (await realpath(homedir()).catch(() => homedir()));
+export const isHome = async (dir: string) => (await realpath(dir).catch(() => dir)) === (await realpath(homedir()).catch(() => homedir()));
 
 /**
  * 명령이 쓸 프로젝트 폴더. findRoot와 같은 폴더를 고르되, 지금 폴더가 아니라 윗폴더의 것이면 어느 폴더인지 표준 오류로 말한다
@@ -33,20 +46,20 @@ export async function projectRoot(from = process.cwd()) {
   return root;
 }
 
-const settingsFile = (root) => join(root, '.axioth', 'project.json');
+const settingsFile = (root: string) => join(root, '.axioth', 'project.json');
 
 /**
  * @returns {Promise<{ base?: string, db?: string, keep?: number, inference?: object, dir?: string, link?: { as?: string } }>}
  *   dir: Workspace에 연결한 폴더(있으면). link: Workspace에 연결되어 있으면 그 연결(as: 올릴 때 경로 앞에 붙이는 말)
  */
-export async function readSettings(root) {
-  const all = (await readJson(settingsFile(root))) ?? {};
+export async function readSettings(root: string): Promise<ProjectSettings> {
+  const all = (await readJson<ProjectConfig>(settingsFile(root))) ?? {};
   const out = Object.fromEntries(SETTINGS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
   // 모델 파일이 있는 폴더: 어느 Workspace 연결에든 적혀 있으면 그것.
   let dir = typeof all.dir === 'string' ? all.dir : undefined;
   let link = typeof all.project === 'string' ? all : null;
   for (const name of ['project.prod.json', 'project.dev.json']) {
-    const other = await readJson(join(root, '.axioth', name));
+    const other = await readJson<ProjectConfig>(join(root, '.axioth', name));
     if (!dir) dir = other?.dir ?? undefined;
     if (!link && typeof other?.project === 'string') link = other;
   }
@@ -57,13 +70,13 @@ export async function readSettings(root) {
  * Workspace에 올릴 때 파일 경로 앞에 붙는 말. axioth push와 같은 규칙이다: 따로 정하지 않았으면 폴더 이름, 연결이 없으면 붙이지 않는다.
  * @param {{ as?: string } | undefined} link @param {string} folder 모델 파일이 있는 폴더
  */
-export function uploadPrefix(link, folder) {
+export function uploadPrefix(link: ProjectSettings['link'], folder: string) {
   if (!link) return '';
   return link.as === undefined ? basename(folder) + '/' : link.as.replace(/^\.?\/?$/, '').replace(/([^/])$/, '$1/');
 }
 
 /** 설정 항목만 고쳐 쓴다. 파일의 다른 항목(Workspace 연결)은 그대로 둔다. */
-export async function writeSettings(root, changes) {
+export async function writeSettings(root: string, changes: ProjectSettings) {
   const file = settingsFile(root);
   const all = (await readJson(file)) ?? {};
   for (const k of SETTINGS) if (changes[k] !== undefined) all[k] = changes[k];
@@ -80,7 +93,7 @@ export async function writeSettings(root, changes) {
  *   db: 이미 적혀 있던 것(kept). parent: 지금 폴더가 아니라 윗폴더에 적었다. home: 적은 곳이 홈 폴더다.
  *   hides: 새로 만들어서 여기서는 더 쓰이지 않게 된 윗폴더의 프로젝트(그 폴더의 파일은 그대로다)
  */
-export async function defaultDb(name, { create = false, from = process.cwd() } = {}) {
+export async function defaultDb(name: string, { create = false, from = process.cwd() } = {}): Promise<{ state: 'written' | 'same' | 'kept' | 'no-project', file: string, root: string, parent: boolean, home: boolean, db?: unknown, hides?: Awaited<ReturnType<typeof projectAt>> }> {
   const here = resolve(from), above = await findRoot(here);
   const root = create ? here : above;
   const file = settingsFile(root);
@@ -96,9 +109,9 @@ export async function defaultDb(name, { create = false, from = process.cwd() } =
 }
 
 /** 한 폴더의 프로젝트가 가진 것: Workspace 연결들과 로컬 설정의 이름. 읽을 수 없는 파일은 없는 것으로 본다(알리는 데만 쓴다). */
-async function projectAt(root) {
+async function projectAt(root: string) {
   const links = [];
-  let settings = [];
+  let settings: string[] = [];
   for (const file of ['project.json', 'project.prod.json', 'project.dev.json']) {
     const all = await readJson(join(root, '.axioth', file)).catch(() => null);
     if (typeof all?.project === 'string' && typeof all.url === 'string') links.push({ name: String(all.name ?? all.project), page: `${all.url.replace(/\/+$/, '')}/projects/${all.project}` });
@@ -113,9 +126,9 @@ async function projectAt(root) {
  * @param {string} dir @param {string[]} kinds 남길 종류
  * @returns {Promise<{ path: string, kind: string, text: string }[]>} path는 폴더 기준, 경로순
  */
-export async function projectFiles(dir, kinds) {
-  const found = [];
-  const walk = async (d) => {
+export async function projectFiles(dir: string, kinds: readonly string[]) {
+  const found: ProjectFile[] = [];
+  const walk = async (d: string) => {
     for (const e of await readdir(d, { withFileTypes: true })) {
       const full = join(d, e.name);
       const path = relative(dir, full).split(sep).join('/');
@@ -133,4 +146,4 @@ export async function projectFiles(dir, kinds) {
 }
 
 /** 폴더에서 매핑과 모델 파일을 찾는다. */
-export const modelFiles = (dir) => projectFiles(dir, ['mapping', 'ontology', 'alignment', 'vendor', 'rules', 'shapes']);
+export const modelFiles = (dir: string) => projectFiles(dir, ['mapping', 'ontology', 'alignment', 'vendor', 'rules', 'shapes']);

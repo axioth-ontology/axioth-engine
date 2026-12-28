@@ -27,9 +27,9 @@ const REASON = {
 };
 const FORMS = ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE'];
 
-const cell = (t) => (!t ? '' : t.type === 'uri' ? `<${t.value}>` : t.type === 'bnode' ? `_:${t.value}` : t.value.replace(/\s+/g, ' '));
+const cell = (t: { type: string, value: string } | undefined) => (!t ? '' : t.type === 'uri' ? `<${t.value}>` : t.type === 'bnode' ? `_:${t.value}` : t.value.replace(/\s+/g, ' '));
 
-export default async function query(argv) {
+export default async function query(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     e: { type: 'string', short: 'e' }, load: { type: 'string' }, scope: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
@@ -50,7 +50,7 @@ export default async function query(argv) {
     await store.put(id, filesOf(dir, id, manifest));
     let result;
     // asserted: 원본과 모델 그래프만 기본 데이터셋으로 삼는다.
-    try { result = await store.query(id, sparql, scope === 'asserted' ? { graphs: graphsOf(manifest).asserted } : {}); } catch (e) { throw new Error(`질의를 실행하지 못했습니다: ${String(e.message ?? e).split('\n')[0]}`); }
+    try { result = await store.query(id, sparql, scope === 'asserted' ? { graphs: graphsOf(manifest).asserted } : {}); } catch (e) { throw new Error(`질의를 실행하지 못했습니다: ${String(e instanceof Error ? e.message : e).split('\n')[0]}`); }
     if (result.form === 'ASK') console.log(values.json ? JSON.stringify({ head: {}, boolean: result.value }) : String(result.value));
     else if (result.form === 'SELECT') {
       if (values.json) console.log(JSON.stringify({ head: { vars: result.variables }, results: { bindings: result.rows } }, null, 2));

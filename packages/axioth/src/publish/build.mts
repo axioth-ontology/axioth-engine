@@ -1,3 +1,27 @@
+type Source = string | string[];
+export type SnapshotSources = Partial<Record<'data' | 'model' | 'derived', Source | null>>;
+interface Fact {
+  text: string;
+  p: string;
+  target: string | null;
+  link: boolean;
+  away: string | null;
+  cost: number;
+  bytes: number;
+}
+interface Candidate {
+  key: string;
+  name: string;
+  types: Set<string>;
+  member: Fact[];
+  raw: Fact[];
+  derived: Fact[];
+  outside: { p: string, derived: boolean }[];
+  seen: Set<string> | null;
+}
+interface Group { iri: string, keys: string[], objects: Candidate[], whole?: boolean }
+interface PropertyStats { property: string, triples: number, dropped: number, link: boolean, away: number, awayExample: string | null }
+
 // 적재본에서 고른 클래스의 객체를 뽑아 스냅샷의 조각(N-Triples)을 만든다. 파일만 읽고, 네트워크도 데이터베이스도 쓰지 않는다.
 //
 // 적재본 파일을 줄 단위로 두 번 훑는다(저장소에 올리지 않는다): 한 번은 어떤 객체가 어느 클래스인지, 한 번은 담을 후보의 사실.
@@ -17,9 +41,9 @@ const ENCODED = 4_000_000;
 const MIN_OBJECT = 50;
 
 /** 글 조각들을 줄로. '\n'만 줄의 끝이다(리터럴에는 U+2028 같은 글자가 그대로 들어 있다). @param {string | string[]} source 파일 경로이거나 글의 목록 */
-export async function eachLine(source, onLine) {
+export async function eachLine(source: Source, onLine: (line: string) => void) {
   let pending = '';
-  const feed = (text) => {
+  const feed = (text: string) => {
     pending += text;
     let from = 0;
     for (let at; (at = pending.indexOf('\n', from)) >= 0; from = at + 1) if (at > from) onLine(pending.slice(from, at));
@@ -31,26 +55,26 @@ export async function eachLine(source, onLine) {
 }
 
 /** 우리가 쓴 N-Quads 한 줄: "주어 술어 목적어 <그래프> ." */
-export function split(line) {
+export function split(line: string) {
   const a = line.indexOf(' '), b = line.indexOf(' ', a + 1), c = line.lastIndexOf(' <');
   return { s: line.slice(0, a), p: line.slice(a + 2, b - 1), o: line.slice(b + 1, c) };
 }
 /** 파서가 만든 조각 글은 큰 글을 붙들고 있다. 오래 들고 있을 글은 따로 떼어 둔다. */
-const own = (text) => Buffer.from(text).toString();
+const own = (text: string) => Buffer.from(text).toString();
 
 /**
  * 적재본에 있는 클래스와 속성, 객체가 어느 클래스인지를 읽는다.
  * @param {{ data: string, model?: string, derived?: string | string[] }} files
  * @param {Buffer} blankKey 빈 노드의 주소를 만드는 비밀(blank-key.mjs)
  */
-export async function survey(files, blankKey) {
+export async function survey(files: SnapshotSources, blankKey: Buffer) {
   const address = addressWith(blankKey);
-  const members = new Map(); // 클래스 → 객체 열쇠의 집합
-  const properties = new Set(); // 자료와 파생에 나오는 속성
-  const present = new Set(); // 적재본의 객체: 자료에 주어로 나오거나, 추론으로 타입을 얻은 것
+  const members = new Map<string, Set<string>>(); // 클래스 → 객체 열쇠의 집합
+  const properties = new Set<string>(); // 자료와 파생에 나오는 속성
+  const present = new Set<string>(); // 적재본의 객체: 자료에 주어로 나오거나, 추론으로 타입을 얻은 것
   for (const [part, source] of Object.entries(files)) {
     if (!source) continue;
-    let last = null, key = null;
+    let last: string | null = null, key: string;
     await eachLine(source, (line) => {
       const { s, p, o } = split(line);
       if (s !== last) { last = s; key = keyOf(address(s)); if (part === 'data') present.add(key); }
@@ -62,8 +86,9 @@ export async function survey(files, blankKey) {
         if (/#Class$/.test(type) && s.startsWith('<') && !members.has(s.slice(1, -1))) members.set(own(s.slice(1, -1)), new Set());
         return;
       }
-      if (!members.has(type)) members.set(own(type), new Set());
-      members.get(type).add(key);
+      let keys = members.get(type);
+      if (!keys) members.set(own(type), keys = new Set<string>());
+      keys.add(key);
       if (part === 'derived') present.add(key);
     });
   }
@@ -90,14 +115,14 @@ export async function survey(files, blankKey) {
  *   found.present에는 원래 적재본의 객체가 다 들어 있어야 한다: 속성을 빼고 다시 추론한 사실로만 보면, 타입을 잃은 객체의 주소가 "바깥의 값"으로 나간다.
  * @param {{ classes: string[], allows: (property: string) => boolean, budget?: number }} options
  */
-export async function buildSnapshot(files, found, { classes, allows, budget = SNAPSHOT_LIMITS.bytes }) {
+export async function buildSnapshot(files: SnapshotSources, found: Awaited<ReturnType<typeof survey>>, { classes, allows, budget = SNAPSHOT_LIMITS.bytes }: { classes: string[], allows: (iri: string) => boolean, budget?: number }) {
   const { address } = found;
   // 1. 객체마다 임자 클래스 하나(먼저 적은 클래스).
   const chosen = new Set(classes);
-  const isMember = (key) => classes.some((c) => found.members.get(c)?.has(key));
+  const isMember = (key: string) => classes.some((c) => found.members.get(c)?.has(key));
   const most = Math.ceil(budget / MIN_OBJECT);
-  const taken = new Set();
-  const groups = classes.map((iri) => {
+  const taken = new Set<string>();
+  const groups: Group[] = classes.map((iri) => {
     const keys = [...(found.members.get(iri) ?? [])].filter((k) => !taken.has(k)).sort((a, b) => (a < b ? -1 : 1));
     for (const k of keys) taken.add(k);
     return { iri, keys, objects: [] };
@@ -105,16 +130,16 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
   taken.clear();
 
   // 2. 후보의 사실을 모은다.
-  const cost = (line) => { const bytes = Buffer.byteLength(line); return { bytes, cost: Math.max(bytes, (Buffer.byteLength(JSON.stringify(line)) - 2) * (SNAPSHOT_LIMITS.bytes / ENCODED)) }; };
-  const sum = (facts) => facts.reduce((total, f) => total + f.cost, 0);
-  const gather = async (candidates) => {
-    for (const part of candidates.size ? ['data', 'model', 'derived'] : []) {
+  const cost = (line: string) => { const bytes = Buffer.byteLength(line); return { bytes, cost: Math.max(bytes, (Buffer.byteLength(JSON.stringify(line)) - 2) * (SNAPSHOT_LIMITS.bytes / ENCODED)) }; };
+  const sum = (facts: Fact[]) => facts.reduce((total, f) => total + f.cost, 0);
+  const gather = async (candidates: Map<string, Candidate>) => {
+    for (const part of candidates.size ? (['data', 'model', 'derived'] as const) : []) {
       if (!files[part]) continue;
-      let last = null, object = null;
+      let last: string | null = null, object: Candidate | null = null;
       await eachLine(files[part], (raw) => {
         const { s, p, o } = split(raw);
         if (s !== last) { last = s; const name = address(s); object = candidates.get(keyOf(name)) ?? null; if (object && !object.name) object.name = own(name); }
-        if (!object) return;
+        if (!object?.seen) return;
         const isType = p === TYPE;
         if (isType ? !chosen.has(o.slice(1, -1)) : !allows(p)) return;
         let target = null, away = false;
@@ -138,30 +163,30 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
     }
     for (const o of candidates.values()) o.seen = null;
   };
-  const blank = (key) => ({ key, name: '', types: new Set(), member: [], raw: [], derived: [], outside: [], seen: new Set() });
+  const blank = (key: string): Candidate => ({ key, name: '', types: new Set(), member: [], raw: [], derived: [], outside: [], seen: new Set() });
   // 예산에 다 들어갈 수 없는 큰 클래스는 뒤에, 무엇과 이어지는지 안 다음에 읽는다.
   for (const g of groups) { g.whole = g.keys.length <= most; if (g.whole) g.objects = g.keys.map(blank); }
   await gather(new Map(groups.flatMap((g) => g.objects.map((o) => [o.key, o]))));
 
   // 3. 예산을 나눈다. 관계는 양쪽 객체를 다 담았을 때만 나가므로, 뒤에 담는 쪽의 값으로 센다: 셈한 크기가 곧 나가는 크기다.
-  const included = new Map(); // 열쇠 → 객체
-  const withDerived = new Set(); // 파생 사실까지 담는 객체
-  const waiting = new Map(); // 아직 담지 않은 객체의 열쇠 → 담은 객체에서 그것을 가리키는 사실들의 크기
+  const included = new Map<string, Candidate>(); // 열쇠 → 객체
+  const withDerived = new Set<string>(); // 파생 사실까지 담는 객체
+  const waiting = new Map<string, number>(); // 아직 담지 않은 객체의 열쇠 → 담은 객체에서 그것을 가리키는 사실들의 크기
   let room = budget;
-  const none = new Set();
+  const none = new Set<string>();
   /** 이 사실들이 지금 나간다면의 크기. together: 함께 담을 객체들 */
-  const now = (facts, together = none) => sum(facts.filter((f) => !f.target || included.has(f.target) || together.has(f.target)));
-  const settle = (facts) => { for (const f of facts) if (f.target && !included.has(f.target)) waiting.set(f.target, (waiting.get(f.target) ?? 0) + f.cost); };
-  const base = (o) => [...o.raw, ...o.member];
+  const now = (facts: Fact[], together = none) => sum(facts.filter((f) => !f.target || included.has(f.target) || together.has(f.target)));
+  const settle = (facts: Fact[]) => { for (const f of facts) if (f.target && !included.has(f.target)) waiting.set(f.target, (waiting.get(f.target) ?? 0) + f.cost); };
+  const base = (o: Candidate) => [...o.raw, ...o.member];
   /** 클래스 하나를 통째로 담는다. extra: 파생 사실에 쓸 수 있는 크기. 객체 하나의 파생 사실은 통째로 담거나 뺀다. @returns 쓴 크기 */
-  const takeAll = (g, extra) => {
+  const takeAll = (g: Group, extra: number) => {
     let spent = 0;
     for (const o of g.objects) { spent += waiting.get(o.key) ?? 0; waiting.delete(o.key); included.set(o.key, o); }
     for (const o of g.objects) { spent += now(base(o)); settle(base(o)); }
     for (const o of g.objects) { const cost = now(o.derived); if (cost > extra) break; extra -= cost; spent += cost; withDerived.add(o.key); settle(o.derived); }
     room -= spent;
   };
-  const sizeOf = (g, derived) => { const keys = new Set(g.objects.map((o) => o.key)); return g.objects.reduce((n, o) => n + (waiting.get(o.key) ?? 0) + now(derived ? [...base(o), ...o.derived] : base(o), keys), 0); };
+  const sizeOf = (g: Group, derived: boolean) => { const keys = new Set(g.objects.map((o) => o.key)); return g.objects.reduce((n, o) => n + (waiting.get(o.key) ?? 0) + now(derived ? [...base(o), ...o.derived] : base(o), keys), 0); };
   let open = groups;
   for (const derived of [true, false]) {
     for (let again = true; again; ) {
@@ -185,7 +210,7 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
       g.objects = [...new Set([...[...linked].slice(0, most), ...g.keys.slice(0, most)])].map(blank);
       await gather(new Map(g.objects.map((o) => [o.key, o])));
     }
-    const place = (o) => (!i ? 0 : linked.has(o.key) ? 0 : [...o.raw, ...o.derived].some((f) => included.has(f.target)) ? 1 : 2);
+    const place = (o: Candidate) => (!i ? 0 : linked.has(o.key) ? 0 : [...o.raw, ...o.derived].some((f) => f.target && included.has(f.target)) ? 1 : 2);
     const order = g.objects.map((o) => ({ o, at: place(o) })).sort((a, b) => a.at - b.at || (a.o.key < b.o.key ? -1 : 1)).map((x) => x.o);
     const all = room / (sampled - i);
     let share = all;
@@ -204,36 +229,41 @@ export async function buildSnapshot(files, found, { classes, allows, budget = SN
   }
 
   // 4. 담은 객체의 사실에서 끊긴 관계를 빼고, 조각으로 나눠 쓴다.
-  const properties = new Map();
-  const note = (p) => { if (!properties.has(p)) properties.set(p, { property: p, triples: 0, dropped: 0, link: false, away: 0, awayExample: null }); return properties.get(p); };
-  const texts = new Map(), derivedText = [];
+  const properties = new Map<string, PropertyStats>();
+  const note = (p: string) => {
+    let stats = properties.get(p);
+    if (!stats) properties.set(p, stats = { property: p, triples: 0, dropped: 0, link: false, away: 0, awayExample: null });
+    return stats;
+  };
+  const texts = new Map<string, { lines: string[], classes: string[] }>(), derivedText: string[] = [];
   const derived = { total: 0, included: 0 };
-  const examples = new Map(), addresses = new Set(); // 클래스 → 나가는 주소 하나, 나가는 주소 전부
-  const keep = (facts, out, count = true) => facts.filter((f) => {
+  const examples = new Map<string, string>(), addresses = new Set<string>(); // 클래스 → 나가는 주소 하나, 나가는 주소 전부
+  const keep = (facts: Fact[], out: string[] | null, count = true) => facts.filter((f) => {
     if (f.target && !included.has(f.target)) { if (count) note(f.p).dropped++; return false; }
     if (out) { out.push(f.text); if (f.p !== TYPE) { const n = note(f.p); n.triples++; n.link ||= f.link; if (f.away) { n.away++; n.awayExample ??= f.away; addresses.add(f.away); } } }
     return true;
   }).length;
-  const partOf = (i) => `${SNAPSHOT_DIR}part-${Math.min(i, SNAPSHOT_LIMITS.parts - 2) + 1}.nt`;
+  const partOf = (i: number) => `${SNAPSHOT_DIR}part-${Math.min(i, SNAPSHOT_LIMITS.parts - 2) + 1}.nt`;
   groups.forEach((g, i) => {
     const path = partOf(i);
-    if (!texts.has(path)) texts.set(path, { lines: [], classes: [] });
-    texts.get(path).classes.push(g.iri);
+    let part = texts.get(path);
+    if (!part) texts.set(path, part = { lines: [], classes: [] });
+    part.classes.push(g.iri);
     for (const o of g.objects.sort((a, b) => (a.key < b.key ? -1 : 1))) {
       if (!included.has(o.key)) continue;
       addresses.add(o.name);
       for (const c of o.types) if (!examples.has(c)) examples.set(c, o.name);
-      const lines = [], more = [];
+      const lines: string[] = [], more: string[] = [];
       keep(o.raw, lines);
       for (const x of o.outside) note(x.p).dropped++;
       const inside = withDerived.has(o.key);
       derived.total += keep(o.member, more) + keep(o.derived, inside ? more : null, inside);
       derived.included += more.length;
-      texts.get(path).lines.push(...lines.sort());
+      part.lines.push(...lines.sort());
       derivedText.push(...more.sort());
     }
   });
-  const parts = [...texts].map(([path, { lines, classes: of }]) => ({ path, classes: of, derived: false, lines }));
+  const parts: { path: string, classes?: string[], derived: boolean, lines: string[] }[] = [...texts].map(([path, { lines, classes: of }]) => ({ path, classes: of, derived: false, lines }));
   parts.push({ path: SNAPSHOT_DERIVED, derived: true, lines: derivedText });
   return {
     parts: parts.filter((p) => p.lines.length).map(({ lines, ...p }) => { const text = lines.join(''); return { ...p, text, bytes: Buffer.byteLength(text), sha256: hash('sha256', text), triples: lines.length }; }),

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-export function loadPage(parentOrigin = null) {
+export function loadPage(parentOrigin: string | null = null) {
   const nonce = randomBytes(18).toString('base64');
   return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>내 컴퓨터에서 적재 승인 · Axioth</title>

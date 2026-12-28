@@ -246,5 +246,7 @@ export const TEXT = {
   },
 };
 
-export const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
-export const problemText = (t, p) => `${p.id ? p.id + ': ' : ''}${fill(t.problem[p.code] || p.code, { detail: p.detail })}`;
+export type Language = keyof typeof TEXT;
+export type BoardText = typeof TEXT[Language];
+export const fill = (s: string, vars: Record<string, string | number | null | undefined>) => s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? ''));
+export const problemText = (t: BoardText, p: { code: keyof BoardText['problem']; id?: string; detail?: string }) => `${p.id ? p.id + ': ' : ''}${fill(t.problem[p.code] || p.code, { detail: p.detail })}`;

@@ -6,10 +6,10 @@ import { boardDocument } from '@axioth/core/cq/board-html.mjs';
 import { BUILD } from '../build-info.mjs';
 
 // 배포물에서는 묶은 코드 옆에 놓는다(scripts/build/cli-dist.mjs).
-const asset = (name) => fileURLToPath(BUILD ? new URL(name, import.meta.url) : import.meta.resolve('@axioth/core/cq/' + name));
+const asset = (name: string) => fileURLToPath(BUILD ? new URL(name, import.meta.url) : import.meta.resolve('@axioth/core/cq/' + name));
 
 /** @param {Parameters<typeof boardDocument>[0]} result @param {Omit<Parameters<typeof boardDocument>[1], 'css' | 'client'>} [options] */
-export async function boardHtml(result, options = {}) {
+export async function boardHtml(result: Parameters<typeof boardDocument>[0], options: Omit<NonNullable<Parameters<typeof boardDocument>[1]>, 'css' | 'client'> = {}) {
   const [tokens, css, client] = await Promise.all(['board-tokens.css', 'board.css', 'board-client.js'].map((f) => readFile(asset(f), 'utf8')));
   return boardDocument(result, { ...options, css: tokens + css, client });
 }

@@ -7,13 +7,14 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { checkOrigin, DEFAULT_ORIGINS } from '../serve/security.mjs';
+import type { LlmOptions } from '../serve/llm/runner.mjs';
 import { startServer } from './serve.mjs';
 
 const execute = promisify(execFile);
 const DEFAULT = 'https://workspace.axioth.com';
 const invalid = () => new Error('Invalid Axioth launch request.');
 
-export async function openDesktop(raw, { origin = DEFAULT, approveLogin, approve = confirmDesktop } = {}) {
+export async function openDesktop(raw: unknown, { origin = DEFAULT, approveLogin, approve = confirmDesktop }: { origin?: string; approveLogin?: LlmOptions['approve']; approve?: (message: string) => boolean | Promise<boolean> } = {}) {
   if (typeof raw !== 'string' || raw.length > 1024 || !/^axioth:\/\/(connect|db)\/?\?/.test(raw)) throw invalid();
   let url;
   try { url = new URL(raw); } catch { throw invalid(); }
@@ -32,7 +33,7 @@ Only allow if Workspace shows this request: ${client.slice(0, 8)}`);
   return startServer({ root: homedir(), desktop: { origin, client, secret, until, remember: remember === '1', cancelled: !approved }, llm: { approveLogin } });
 }
 
-export default async function desktop(args) {
+export default async function desktop(args: string[]) {
   const [action, option, value] = args;
   if (action === 'background' && process.platform === 'win32' && args.length === 3) {
     return runBackground(checkOrigin(option), value);
@@ -134,7 +135,7 @@ export async function installedLauncher(home = homedir(), script = process.argv[
 
 // Never interpolate the URI into cmd.exe or PowerShell. Resolve the version
 // from the installer's strict launcher format, including after a rollback.
-export function windowsLauncher(origin, entry) {
+export function windowsLauncher(origin: string, entry: string | null) {
   return `const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { spawn } = require('node:child_process');
@@ -145,7 +146,7 @@ ${resolveWindowsEntry(entry)}spawn(process.execPath, [entry, 'desktop', 'open', 
 `;
 }
 
-function resolveWindowsEntry(entry) {
+function resolveWindowsEntry(entry: string | null) {
   return `let entry = ${JSON.stringify(entry)};
 if (!entry) {
   const cmd = readFileSync(join(__dirname, 'axioth.cmd'), 'utf8').trim();
@@ -156,8 +157,14 @@ if (!entry) {
 `;
 }
 
+function windowsPath(key: 'APPDATA' | 'LOCALAPPDATA' | 'SystemRoot') {
+  const path = process.env[key];
+  if (path === undefined) throw invalid();
+  return path;
+}
+
 async function verifyInstaller() {
-  const dir = join(process.env.LOCALAPPDATA, 'axioth');
+  const dir = join(windowsPath('LOCALAPPDATA'), 'axioth');
   const script = process.argv[1];
   const version = basename(dirname(dirname(script)));
   if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version) ||
@@ -165,10 +172,10 @@ async function verifyInstaller() {
       (await readFile(join(dir, 'axioth.cmd'), 'utf8')).trim() !== `@node "%~dp0versions\\${version}\\bin\\axioth.mjs" %*`) throw invalid();
 }
 
-const startupLink = () => join(process.env.APPDATA, 'Microsoft/Windows/Start Menu/Programs/Startup/Axioth Database.lnk');
-const backgroundFile = () => join(process.env.LOCALAPPDATA, 'axioth/database.cjs');
+const startupLink = () => join(windowsPath('APPDATA'), 'Microsoft/Windows/Start Menu/Programs/Startup/Axioth Database.lnk');
+const backgroundFile = () => join(windowsPath('LOCALAPPDATA'), 'axioth/database.cjs');
 
-async function configureBackground(origin, enabled) {
+async function configureBackground(origin: string, enabled: boolean) {
   const file = backgroundFile(), link = startupLink();
   const id = randomUUID();
   const launcher = `// ${id}
@@ -188,7 +195,7 @@ require('node:child_process').spawn(process.execPath,
   if (enabled) {
     await mkdir(dirname(link), { recursive: true });
     // Fixed arguments only. No workspace URL or user input in shell source.
-    await execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    await execute(join(windowsPath('SystemRoot'), 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop'
 $s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AX_LINK)
 $s.TargetPath=$env:AX_NODE
@@ -203,7 +210,7 @@ $s.Save()`], {
       });
   }
   const child = spawn(process.execPath, [file], { cwd: dirname(file), windowsHide: true, stdio: 'ignore' });
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', code => code === 0 ? resolve() : reject(invalid()));
   });
@@ -212,14 +219,14 @@ $s.Save()`], {
 }
 
 // Reconfiguration retires only our previous helper, never an AI or WSL server.
-async function runBackground(origin, id) {
+async function runBackground(origin: string, id: string) {
   const current = async () => (await readFile(backgroundFile(), 'utf8').catch(() => '')).startsWith('// ' + id + '\n');
   if (!/^[a-f0-9-]{36}$/.test(id) || !await current()) throw invalid();
   // A shortcut opened twice must not consume another discovery port.
   const lock = createServer(socket => socket.destroy());
   lock.unref();
-  const acquired = await new Promise((resolve, reject) => {
-    lock.once('error', e => e.code === 'EADDRINUSE' ? resolve(false) : reject(e));
+  const acquired = await new Promise<boolean>((resolve, reject) => {
+    lock.once('error', (e: NodeJS.ErrnoException) => e.code === 'EADDRINUSE' ? resolve(false) : reject(e));
     lock.listen('\\\\.\\pipe\\axioth-db-' + id, () => resolve(true));
   });
   if (!acquired) return 0;
@@ -234,8 +241,8 @@ async function runBackground(origin, id) {
   return 0;
 }
 
-async function registerWindows(origin, action) {
-  const dir = join(process.env.LOCALAPPDATA, 'axioth');
+async function registerWindows(origin: string, action: string) {
+  const dir = join(windowsPath('LOCALAPPDATA'), 'axioth');
   const file = join(dir, 'desktop.cjs');
   const script = process.argv[1];
   const launcher = windowsLauncher(origin, action === 'setup' ? null : script);
@@ -251,7 +258,7 @@ if ((Test-Path $choice) -and (Get-Item $choice).GetValue('ProgId') -ne 'axioth')
 $value=(Get-Item "$base\shell\open\command").GetValue('')
 if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\axioth\shell\open\command').GetValue('') -cne $value) {exit 1}
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))`;
-    const current = await execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    const current = await execute(join(windowsPath('SystemRoot'), 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', probe], { timeout: 10000, windowsHide: true }).catch(() => null);
     if (current?.stdout.trim() === Buffer.from(command).toString('base64')) return 0;
   }
@@ -266,7 +273,7 @@ if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\axioth\shell\open\command').GetValue(
     await rename(tmp, file);
   } finally { await rm(tmp, { force: true }); }
   const key = 'HKCU\\Software\\Classes\\axioth';
-  const reg = (...args) => execute(join(process.env.SystemRoot, 'System32/reg.exe'), ['add', ...args, '/f'], { windowsHide: true });
+  const reg = (...args: string[]) => execute(join(windowsPath('SystemRoot'), 'System32/reg.exe'), ['add', ...args, '/f'], { windowsHide: true });
   await reg(key, '/ve', '/d', 'URL:Axioth Workspace');
   await reg(key, '/v', 'URL Protocol', '/d', '');
   await reg(key + '\\shell\\open\\command', '/ve', '/d', command);

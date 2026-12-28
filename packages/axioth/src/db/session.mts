@@ -1,3 +1,6 @@
+import type { Connection } from './connections.mjs';
+
+export type ReadOnlySession = Awaited<ReturnType<typeof openReadOnly>>;
 // 읽기 전용 세션. 데이터베이스에 하는 모든 일은 여기서 연 세션의 읽기 전용 트랜잭션 안에서 한다.
 // 겹겹이 막는다:
 //   1. 연결한 역할의 권한을 살펴 쓰기 권한이 있으면 알리고, SELECT만 가진 역할을 만드는 SQL을 보여 준다(inspect, readerRoleSql).
@@ -13,13 +16,9 @@ import { ident, literal } from '@axioth/core/db-schema';
 /** 시간 제한(초). */
 export const TIMEOUTS = { connect: 10, statement: 30, lock: 5, idle: 60 };
 
-const sslOption = (mode) => (mode === 'disable' ? false : mode === 'require' ? { rejectUnauthorized: false } : { rejectUnauthorized: true });
+const sslOption = (mode: string) => (mode === 'disable' ? false : mode === 'require' ? { rejectUnauthorized: false } : { rejectUnauthorized: true });
 
-/**
- * @param {{ host: string, port: number, database: string, user: string, password?: string, ssl: string }} conn
- * @param {{ timeouts?: Partial<typeof TIMEOUTS> }} [options]
- */
-export async function openReadOnly(conn, { timeouts = {} } = {}) {
+export async function openReadOnly(conn: Connection, { timeouts = {} }: { timeouts?: Partial<typeof TIMEOUTS> } = {}) {
   const limit = { ...TIMEOUTS, ...timeouts };
   const { default: pg } = await import('pg');
   const client = new pg.Client({
@@ -31,7 +30,9 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
   // 접속에 실패하면 소켓을 닫아야 프로세스가 바로 끝난다.
   await client.connect().catch(async (e) => { await client.end().catch(() => {}); throw e; });
   // 한 문장씩, 확장 프로토콜로.
-  const send = (text, values = []) => client.query({ text, values, queryMode: 'extended', rowMode: 'array' });
+  const extended = { queryMode: 'extended', rowMode: 'array' } as const;
+  const send = <Row extends unknown[],>(text: string, values: unknown[] = []) =>
+    client.query<Row>({ text, values, ...extended });
   try {
     const guard = () => send(
       `SELECT set_config('default_transaction_read_only', 'on', false), set_config('statement_timeout', $1, false),
@@ -41,7 +42,7 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
     await guard();
     await send('BEGIN TRANSACTION READ ONLY ISOLATION LEVEL REPEATABLE READ');
     // 첫 질의가 스냅샷을 잡는다. 이 뒤로는 트랜잭션을 읽기·쓰기로 바꿀 수 없다.
-    const { rows: [[asOf, user, database, version, readOnly]] } = await send(
+    const { rows: [[asOf, user, database, version, readOnly]] } = await send<[string, string, string, string, string]>(
       `SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), current_user::text, current_database()::text,
               current_setting('server_version'), current_setting('transaction_read_only')`,
     );
@@ -49,16 +50,16 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
     return {
       asOf, user, database, version, timeouts: limit,
       /** 한 문장을 실행한다. 행은 열 순서의 배열이다. */
-      async query(text, values) {
-        const r = await send(text, values);
+      async query<Row extends unknown[] = unknown[]>(text: string, values?: unknown[]) {
+        const r = await send<Row>(text, values);
         return { rows: r.rows, fields: r.fields.map((f) => f.name) };
       },
       /**
        * 한 문장을 실행하되 값을 바꾸지 않고 데이터베이스가 준 글 그대로 받는다(char(n)의 채움 공백, 수의 표기가 그대로다).
        * fields에는 열마다의 타입 OID가 있다. 값의 뜻을 우리가 정해야 하는 R2RML 실행이 쓴다.
        */
-      async queryText(text, values = []) {
-        const r = await client.query({ text, values, queryMode: 'extended', rowMode: 'array', types: { getTypeParser: () => (v) => v } });
+      async queryText(text: string, values: unknown[] = []) {
+        const r = await client.query<(string | null)[]>({ text, values, ...extended, types: { getTypeParser: () => <T,>(v: T) => v } });
         return { rows: r.rows, fields: (r.fields ?? []).map((f) => ({ name: f.name, type: f.dataTypeID })) };
       },
       /**
@@ -79,20 +80,19 @@ export async function openReadOnly(conn, { timeouts = {} } = {}) {
 
 /**
  * 연결한 역할이 할 수 있는 일을 살핀다. 쓰기 권한이 있으면 warnings에 적는다.
- * @param {Awaited<ReturnType<typeof openReadOnly>>} session
  */
-export async function inspect(session) {
-  const { rows: [[superuser, createRole, createDb, bypassRls, replica, createInDb]] } = await session.query(
+export async function inspect(session: Pick<ReadOnlySession, 'query'>) {
+  const { rows: [[superuser, createRole, createDb, bypassRls, replica, createInDb]] } = await session.query<[boolean, boolean, boolean, boolean, boolean, boolean]>(
     `SELECT r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, pg_is_in_recovery(), has_database_privilege(current_database(), 'CREATE')
      FROM pg_roles r WHERE r.rolname = current_user`,
   );
-  const { rows: writable } = await session.query(
+  const { rows: writable } = await session.query<[string, string]>(
     `SELECT n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE c.relkind IN ('r', 'p') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
        AND (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE'))
      ORDER BY 1, 2`,
   );
-  const { rows: creatable } = await session.query(
+  const { rows: creatable } = await session.query<[string]>(
     `SELECT n.nspname::text FROM pg_namespace n
      WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' AND has_schema_privilege(n.oid, 'CREATE') ORDER BY 1`,
   );
@@ -106,9 +106,8 @@ export async function inspect(session) {
 
 /**
  * SELECT만 가진 전용 역할을 만드는 SQL. DB 관리자가 실행한다. 비밀번호는 자리만 둔다.
- * @param {{ database: string, schemas: string[], role?: string }} target
  */
-export function readerRoleSql({ database, schemas, role = 'axioth_reader' }) {
+export function readerRoleSql({ database, schemas, role = 'axioth_reader' }: { database: string; schemas: string[]; role?: string }) {
   const r = ident(role);
   return [
     `CREATE ROLE ${r} LOGIN PASSWORD ${literal('<비밀번호를 여기에>')};`,

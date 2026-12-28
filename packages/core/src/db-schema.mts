@@ -2,14 +2,11 @@
 // 내는 DDL은 ddl.ts의 parseDdl이 읽는 꼴이다: CREATE TABLE(열, PRIMARY KEY, FOREIGN KEY, UNIQUE, CHECK … IN)과 COMMENT ON.
 // 순수 함수다. 데이터베이스에 접속하는 일은 axioth CLI의 db 명령이 한다.
 
-/**
- * @typedef {{ name: string, type: string, nullable: boolean, comment: string | null, enumValues?: string[], enumType?: string }} DbColumn
- *   enumValues: 값 목록이 정해진 열(enum 타입, CHECK … IN). enumType: 그 목록이 enum 타입에서 왔을 때 타입 이름.
- * @typedef {{ columns: string[], schema: string, table: string, refColumns: string[] }} DbForeignKey
- * @typedef {{ schema: string, name: string, comment: string | null, estimatedRows: number | null, columns: DbColumn[],
- *   primaryKey: string[], foreignKeys: DbForeignKey[], uniques: string[][] }} DbTable
- * @typedef {{ format: 'axioth.schema/1', database: string, schemas: string[], readAt: string, tables: DbTable[], warnings: string[] }} DbSchema
- */
+export type DbColumn = { name: string, type: string, nullable: boolean, comment: string | null, enumValues?: string[], enumType?: string };
+export type DbForeignKey = { columns: string[], schema: string, table: string, refColumns: string[] };
+export type DbTable = { schema: string, name: string, comment: string | null, estimatedRows: number | null, columns: DbColumn[], primaryKey: string[], foreignKeys: DbForeignKey[], uniques: string[][] };
+export type DbSchema = { format: 'axioth.schema/1', database: string, schemas: string[], readAt: string, tables: DbTable[], warnings: string[] };
+export type SchemaProblem = { kind: 'items' | 'chars', count: number, limit: number } | { kind: 'names', tables: string[][] };
 
 /** Workspace의 표 구조 화면이 받는 한도: DDL 글자 수와, 열과 외래 키를 합친 개수. */
 export const LIMITS = { chars: 100_000, items: 1_500 };
@@ -25,23 +22,23 @@ const RESERVED = new Set(('all analyse analyze and any array as asc asymmetric a
   + 'window with index key exclude fulltext spatial comment').split(' '));
 
 /** 식별자 하나를 SQL에 쓸 수 있게: 필요할 때만 큰따옴표. */
-export const ident = (name) => (/^[a-z_][a-z0-9_]*$/.test(name) && !RESERVED.has(name) ? name : '"' + String(name).replace(/"/g, '""') + '"');
+export const ident = (name: string) => (/^[a-z_][a-z0-9_]*$/.test(name) && !RESERVED.has(name) ? name : '"' + String(name).replace(/"/g, '""') + '"');
 /** 글자 값 하나를 SQL 리터럴로. */
-export const literal = (text) => "'" + String(text).replace(/'/g, "''") + "'";
+export const literal = (text: string) => "'" + String(text).replace(/'/g, "''") + "'";
 
 // 파서는 타입의 첫 낱말(과 바로 붙은 괄호)을 읽는다. 여러 낱말로 된 PostgreSQL 타입 이름을 한 낱말짜리 같은 이름으로 바꾼다.
-const TYPE_NAMES = [
+const TYPE_NAMES: [RegExp, string][] = [
   [/^character varying/, 'varchar'], [/^character/, 'char'], [/^double precision/, 'float8'], [/^bit varying/, 'varbit'],
   [/^timestamp(\(\d+\))? with time zone/, 'timestamptz$1'], [/^timestamp(\(\d+\))? without time zone/, 'timestamp$1'],
   [/^time(\(\d+\))? with time zone/, 'timetz$1'], [/^time(\(\d+\))? without time zone/, 'time$1'], [/^interval .*/, 'interval'],
 ];
 /** format_type()이 내는 타입 이름을 DDL에 쓸 한 낱말짜리 이름으로. */
-export function shortType(type) {
+export function shortType(type: string) {
   for (const [from, to] of TYPE_NAMES) if (from.test(type)) return type.replace(from, to);
   return type;
 }
 
-const qualified = (schema, t) => (schema.schemas.length > 1 || t.schema !== 'public' ? ident(t.schema) + '.' : '') + ident(t.name);
+const qualified = (schema: DbSchema, t: DbTable) => (schema.schemas.length > 1 || t.schema !== 'public' ? ident(t.schema) + '.' : '') + ident(t.name);
 
 /**
  * 스키마를 DDL 글로. 테이블마다 CREATE TABLE 하나와 그 주석을 낸다. 기본값, 색인, 그 밖의 CHECK는 내지 않는다.
@@ -49,16 +46,16 @@ const qualified = (schema, t) => (schema.schemas.length > 1 || t.schema !== 'pub
  * public이 아닌 스키마와 enum 타입을 먼저 만든다(파서는 그 문장들을 건너뛴다).
  * @param {DbSchema} schema
  */
-export function schemaDdl(schema) {
+export function schemaDdl(schema: DbSchema) {
   const out = [`-- ${schema.database}: 테이블 ${schema.tables.length}개 (${schema.schemas.join(', ')}). axioth db schema가 ${schema.readAt}에 읽었다.`];
   const extra = schema.schemas.filter((s) => s !== 'public');
   if (extra.length) out.push('', ...extra.map((s) => `CREATE SCHEMA IF NOT EXISTS ${ident(s)};`));
-  const enums = new Map();
+  const enums = new Map<string, string[]>();
   for (const t of schema.tables) for (const c of t.columns) if (c.enumType && c.enumValues) enums.set(c.enumType, c.enumValues);
   if (enums.size) out.push('', ...[...enums].map(([type, values]) => `CREATE TYPE ${type} AS ENUM (${values.map(literal).join(', ')});`));
 
-  const key = (s, n) => s + '\u0000' + n;
-  const made = new Set();
+  const key = (s: string, n: string) => s + '\u0000' + n;
+  const made = new Set<string>();
   const later = [];
   for (const t of schema.tables) {
     const name = qualified(schema, t);
@@ -86,13 +83,13 @@ export function schemaDdl(schema) {
  * 한도에 견준다. 넘은 것과, 파서가 구분하지 못하는 것을 글로 돌려준다(없으면 빈 배열).
  * @param {DbSchema} schema @param {string} [ddl] 이미 만든 DDL 글. 없으면 만든다.
  */
-export function schemaProblems(schema, ddl = schemaDdl(schema)) {
-  const problems = [];
+export function schemaProblems(schema: DbSchema, ddl = schemaDdl(schema)) {
+  const problems: SchemaProblem[] = [];
   const size = schemaSize(schema);
   if (size.items > LIMITS.items) problems.push({ kind: 'items', count: size.items, limit: LIMITS.items });
   if (ddl.length > LIMITS.chars) problems.push({ kind: 'chars', count: ddl.length, limit: LIMITS.chars });
   // 파서는 스키마 이름을 떼고 테이블의 짧은 이름으로 구분한다.
-  const seen = new Map();
+  const seen = new Map<string, string[]>();
   for (const t of schema.tables) seen.set(t.name.toLowerCase(), [...(seen.get(t.name.toLowerCase()) || []), t.schema + '.' + t.name]);
   const same = [...seen.values()].filter((v) => v.length > 1);
   if (same.length) problems.push({ kind: 'names', tables: same });
@@ -100,14 +97,14 @@ export function schemaProblems(schema, ddl = schemaDdl(schema)) {
 }
 
 /** @param {DbSchema} schema */
-export function schemaSize(schema) {
+export function schemaSize(schema: DbSchema) {
   const columns = schema.tables.reduce((n, t) => n + t.columns.length, 0);
   const foreignKeys = schema.tables.reduce((n, t) => n + t.foreignKeys.length, 0);
   return { tables: schema.tables.length, columns, foreignKeys, items: columns + foreignKeys };
 }
 
 /** 스키마별 크기: 한도를 넘었을 때 무엇을 고를지 보여 준다. @param {DbSchema} schema */
-export function sizeBySchema(schema) {
+export function sizeBySchema(schema: DbSchema) {
   return schema.schemas.map((name) => ({ schema: name, ...schemaSize({ ...schema, tables: schema.tables.filter((t) => t.schema === name) }) }));
 }
 
@@ -117,9 +114,9 @@ export function sizeBySchema(schema) {
  * @param {{ name: string, kind: 'number' | 'boolean' | 'text' }[]} columns
  * @param {(string | null)[][]} rows
  */
-export function rowsInsert(table, columns, rows) {
+export function rowsInsert(table: string, columns: { name: string, kind: string }[], rows: (string | null)[][]) {
   if (!rows.length) return `-- ${table}: 행이 없다.\n`;
-  const value = (v, kind) => (v === null ? 'NULL' : kind === 'boolean' ? (v === 't' || v === 'true' ? 'TRUE' : 'FALSE') : kind === 'number' && /^-?\d+(\.\d+)?$/.test(v) ? v : literal(v));
+  const value = (v: string | null, kind: string) => (v === null ? 'NULL' : kind === 'boolean' ? (v === 't' || v === 'true' ? 'TRUE' : 'FALSE') : kind === 'number' && /^-?\d+(\.\d+)?$/.test(v) ? v : literal(v));
   const lines = rows.map((r) => '  (' + r.map((v, i) => value(v, columns[i].kind)).join(', ') + ')');
   return `INSERT INTO ${table} (${columns.map((c) => ident(c.name)).join(', ')}) VALUES\n${lines.join(',\n')};\n`;
 }

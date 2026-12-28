@@ -3,14 +3,14 @@ import { startServer } from './serve.mjs';
 import { checkOrigin } from '../serve/security.mjs';
 import { dockerVault } from '../serve/docker-vault.mjs';
 
-export default async function dockerDb(args) {
+export default async function dockerDb(args: string[]) {
   try {
     const port = Number(process.env.AXIOTH_DB_PORT);
-    const origin = checkOrigin(process.env.AXIOTH_WORKSPACE_ORIGIN);
+    const origin = checkOrigin(process.env.AXIOTH_WORKSPACE_ORIGIN ?? '');
     const localHost = process.env.AXIOTH_LOCAL_DB_HOST;
     // TMPFS_MAGIC. Plain working files must disappear with the container.
     if (statfsSync('/tmp').type !== 0x01021994 || process.env.AXIOTH_DATA_DIR !== '/tmp/data' ||
-        args.length || !existsSync('/.dockerenv') || process.getuid() === 0 ||
+        args.length || !existsSync('/.dockerenv') || !process.getuid || process.getuid() === 0 ||
         !Number.isInteger(port) || port < 17880 || port > 17900 || origin === 'http://127.0.0.1:' + port ||
         !localHost || !/^[a-zA-Z0-9.-]{1,253}$/.test(localHost)) throw Error();
     process.umask(0o077);

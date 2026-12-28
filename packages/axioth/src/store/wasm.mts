@@ -1,3 +1,11 @@
+import type { Store } from 'oxigraph';
+import type { Term } from '@rdfjs/types';
+import type { GraphStore, StoreView, SelectJSON, AskJSON } from './graph-store.mjs';
+interface WasmStore extends GraphStore {
+  kind: 'wasm';
+  view(id: string, options?: { graphs?: string[] }): StoreView;
+}
+
 // 내장 WASM Oxigraph로 만든 GraphStore. 설치할 것이 없지만 메모리에만 있다:
 // 적재본은 N-Quads 파일로 두고(loads.mjs), 쓸 때마다 그 파일을 다시 읽어 들인다. 적재본마다 Store 하나를 둔다.
 // 32비트 WASM의 메모리 한계 안에서만 쓸 수 있다. 큰 데이터는 디스크 저장소가 맡는다(native.mjs).
@@ -18,19 +26,20 @@ const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
  * 같은 빈 노드가 갈라진다. 그래서 빈 노드가 든 줄은 따로 읽어 이름을 지킨 채 하나씩 넣는다(add는 준 이름을 그대로 쓴다).
  * 파일에 적힌 이름이 곧 저장소 안의 이름이므로, 파생 사실을 내려 쓴 파일을 다시 읽어도 원본의 빈 노드와 이어진다.
  */
-async function loadFile(store, path, size = CHUNK) {
+async function loadFile(store: Store, path: string, size = CHUNK) {
   const options = { format: 'application/n-quads', no_transaction: true };
-  const node = (t) => (t.termType === 'NamedNode' ? oxigraph.namedNode(t.value) : t.termType === 'BlankNode' ? oxigraph.blankNode(t.value)
-    : t.language ? oxigraph.literal(t.value, t.language) : oxigraph.literal(t.value, oxigraph.namedNode(t.datatype?.value ?? XSD_STRING)));
-  const named = (lines) => {
+  const resource = (t: Term) => t.termType === 'NamedNode' ? oxigraph.namedNode(t.value) : oxigraph.blankNode(t.value);
+  const node = (t: Term) => t.termType !== 'Literal' ? resource(t)
+    : t.language ? oxigraph.literal(t.value, t.language) : oxigraph.literal(t.value, oxigraph.namedNode(t.datatype?.value ?? XSD_STRING));
+  const named = (lines: string[]) => {
     // 빈 노드의 이름을 바꾸지 않고 읽는다.
-    for (const q of new Parser({ format: 'N-Quads', blankNodePrefix: '' }).parse(lines.join('\n'))) store.add(oxigraph.quad(node(q.subject), node(q.predicate), node(q.object), q.graph.termType === 'DefaultGraph' ? oxigraph.defaultGraph() : node(q.graph)));
+    for (const q of new Parser({ format: 'N-Quads', blankNodePrefix: '' }).parse(lines.join('\n'))) store.add(oxigraph.quad(resource(q.subject), oxigraph.namedNode(q.predicate.value), node(q.object), q.graph.termType === 'DefaultGraph' ? oxigraph.defaultGraph() : resource(q.graph)));
   };
-  const flush = (text) => {
+  const flush = (text: string) => {
     if (!text) return;
     if (!text.includes('_:')) return store.load(text, options);
     // 리터럴 안의 "_:"도 걸리지만, 그 줄이 하나씩 넣는 쪽으로 갈 뿐 결과는 같다.
-    const plain = [], blank = [];
+    const plain: string[] = [], blank: string[] = [];
     for (const line of text.split('\n')) (line.includes('_:') ? blank : plain).push(line);
     store.load(plain.join('\n'), options);
     named(blank);
@@ -47,11 +56,35 @@ async function loadFile(store, path, size = CHUNK) {
 }
 
 /** WASM의 메모리가 바닥나면 엔진이 뜻 모를 말(unreachable)로 멈춘다. 무슨 일인지와 할 수 있는 일을 말해 준다. */
-function outOfMemory(e) {
-  if (!(e instanceof WebAssembly.RuntimeError) && !/^unreachable$|out of memory|memory access out of bounds|Invalid string length|Array buffer allocation failed/i.test(String(e?.message))) return e;
+function outOfMemory(e: unknown) {
+  if (!(e instanceof WebAssembly.RuntimeError) && !/^unreachable$|out of memory|memory access out of bounds|Invalid string length|Array buffer allocation failed/i.test(String(e instanceof Error ? e.message : e))) return e;
   return new Error('내장 저장소의 메모리 한계(32비트 WASM, 4GB)를 넘었습니다. 자료를 줄이거나(--only, --limit-rows), 추론의 범위를 줄이세요(--inference rdfs 또는 none, 설정의 inference.exclude와 maxDerived), 디스크 저장소를 쓰세요: axioth store install 뒤에 axioth load --store native.');
 }
-const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, f]) => [name, typeof f !== 'function' || name === 'has' || name === 'view' ? f : async (...args) => { try { return await f(...args); } catch (e) { throw outOfMemory(e); } }]));
+function guarded(store: WasmStore): WasmStore {
+  const guard = <A extends unknown[], R>(f: (...args: A) => Promise<R>) => async (...args: A) => {
+    try { return await f(...args); } catch (e) { throw outOfMemory(e); }
+  };
+  return {
+    ...store, put: guard(store.put), count: guard(store.count), query: guard(store.query),
+    derive: guard(store.derive), dump: guard(store.dump), seal: guard(store.seal),
+    remove: guard(store.remove), close: guard(store.close),
+  };
+}
+
+function serialized(result: ReturnType<Store['query']>) {
+  if (typeof result !== 'string') throw new Error('질의 결과가 문자열이 아닙니다.');
+  return result;
+}
+
+function column(store: Store, query: string, key: string) {
+  const rows = store.query(query);
+  if (!Array.isArray(rows)) throw new Error('SELECT 결과가 아닙니다.');
+  return rows.map((row) => {
+    const term = row instanceof Map && row.get(key);
+    if (!term) throw new Error(`질의 결과에 ${key} 열이 없습니다.`);
+    return term.value;
+  });
+}
 
 /**
  * 질의가 볼 데이터셋을 저장소 쪽에서 못박는다: 기본 그래프는 graphs의 합(안 주면 이 적재본의 모든 그래프의 합)이고, GRAPH로 이름을 불러 읽을 수 있는 것도 그 그래프들뿐이다.
@@ -60,24 +93,23 @@ const guarded = (store) => Object.fromEntries(Object.entries(store).map(([name, 
  */
 /** 질의가 내는 열의 차례를 물어볼 빈 저장소. */
 const EMPTY = new oxigraph.Store();
-const graphNames = new WeakMap(); // Store → 그 안의 그래프 이름들(한 번 세어 둔다. 파생 그래프가 생기면 다시 센다)
-function dataset(store, graphs) {
-  if (!graphs && !graphNames.has(store)) graphNames.set(store, store.query('SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }').map((row) => row.get('g').value));
-  const names = graphs ?? graphNames.get(store);
+const graphNames = new WeakMap<Store, string[]>(); // Store → 그 안의 그래프 이름들(한 번 세어 둔다. 파생 그래프가 생기면 다시 센다)
+function dataset(store: Store, graphs?: string[]) {
+  if (!graphs && !graphNames.has(store)) graphNames.set(store, column(store, 'SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }', 'g'));
+  const names = graphs ?? graphNames.get(store) ?? [];
   const nodes = names.map((g) => oxigraph.namedNode(g));
   return { default_graph: nodes, named_graphs: nodes };
 }
 
-/** @param {{ chunk?: number }} [options] chunk: 한 번에 파서에 넘기는 글의 크기(시험용) */
-export function wasmStore(options = {}) {
+/** paramchunk: 한 번에 파서에 넘기는 글의 크기(시험용) */
+export function wasmStore(options: { chunk?: number } = {}) {
   return guarded(rawStore(options));
 }
 
-function rawStore({ chunk } = {}) {
-  /** @type {Map<string, InstanceType<typeof oxigraph.Store>>} */
-  const loads = new Map();
-  const get = (id) => { const s = loads.get(id); if (!s) throw new Error(`적재본 ${id}가 저장소에 없습니다.`); return s; };
-  const countOf = (store, graph) => Number(store.query(`SELECT (COUNT(*) AS ?n) WHERE { GRAPH <${graph}> { ?s ?p ?o } }`)[0].get('n').value);
+function rawStore({ chunk }: { chunk?: number } = {}): WasmStore {
+  const loads = new Map<string, Store>();
+  const get = (id: string) => { const s = loads.get(id); if (!s) throw new Error(`적재본 ${id}가 저장소에 없습니다.`); return s; };
+  const countOf = (store: Store, graph: string) => Number(column(store, `SELECT (COUNT(*) AS ?n) WHERE { GRAPH <${graph}> { ?s ?p ?o } }`, 'n')[0]);
   return {
     kind: 'wasm',
     engine: 'oxigraph (wasm)',
@@ -90,34 +122,40 @@ function rawStore({ chunk } = {}) {
     async count(id, graph) { return countOf(get(id), graph); },
     async query(id, sparql, { graphs, maxRows } = {}) {
       const form = queryForm(sparql);
-      if (!form) throw new Error('SELECT, ASK, CONSTRUCT, DESCRIBE 질의가 아닙니다.');
+      if (form !== 'SELECT' && form !== 'ASK' && form !== 'CONSTRUCT' && form !== 'DESCRIBE') throw new Error('SELECT, ASK, CONSTRUCT, DESCRIBE 질의가 아닙니다.');
       const options = dataset(get(id), graphs);
       if (maxRows && form === 'SELECT') {
         // 행 상한을 엔진 안에서 건다: 상한보다 하나 더까지만 만들게 감싸서 실행한다. 열의 차례는 빈 저장소에 원래 질의를 물어 얻는다.
         // 감싼 질의가 문법에 맞지 않으면(감쌀 수 없는 꼴이면) 아래에서 원래 질의를 그대로 실행한다.
         try {
-          const variables = JSON.parse(EMPTY.query(sparql, { results_format: 'json' })).head.vars;
+          const header: SelectJSON = JSON.parse(serialized(EMPTY.query(sparql, { results_format: 'json' })));
+          const variables = header.head.vars;
           const wrapped = cappedSelect(sparql, maxRows + 1, variables);
           if (wrapped) {
-            const json = JSON.parse(get(id).query(wrapped, { ...options, results_format: 'json' }));
+            const json: SelectJSON = JSON.parse(serialized(get(id).query(wrapped, { ...options, results_format: 'json' })));
             const rows = json.results.bindings;
             return { form, variables, rows: rows.slice(0, maxRows), truncated: rows.length > maxRows };
           }
         } catch (e) {
-          if (!/^error at \d+:\d+/.test(String(e?.message))) throw e;
+          if (!/^error at \d+:\d+/.test(String(e instanceof Error ? e.message : e))) throw e;
         }
       }
-      if (form === 'CONSTRUCT' || form === 'DESCRIBE') return { form, ntriples: get(id).query(sparql, { ...options, results_format: 'application/n-triples' }) };
-      const json = JSON.parse(get(id).query(sparql, { ...options, results_format: 'json' }));
-      return form === 'ASK' ? { form, value: json.boolean } : { form, variables: json.head.vars, rows: json.results.bindings };
+      if (form === 'CONSTRUCT' || form === 'DESCRIBE') return { form, ntriples: serialized(get(id).query(sparql, { ...options, results_format: 'application/n-triples' })) };
+      const text = serialized(get(id).query(sparql, { ...options, results_format: 'json' }));
+      if (form === 'ASK') {
+        const json: AskJSON = JSON.parse(text);
+        return { form, value: json.boolean };
+      }
+      const json: SelectJSON = JSON.parse(text);
+      return { form, variables: json.head.vars, rows: json.results.bindings };
     },
     /** 규칙을 실행해 파생 사실을 파생 그래프에 쓴다. 원본과 모델 그래프는 읽기만 한다. 차례와 상한은 derive.mjs에 있다. */
     async derive(id, { rules, loop, graphs, limits }) {
       const store = get(id);
-      const sources = [graphs.data, graphs.model, graphs.derived].filter(Boolean);
+      const sources = [graphs.data, graphs.model, graphs.derived].filter((g): g is string => Boolean(g));
       const union = { default_graph: sources.map((g) => oxigraph.namedNode(g)) };
       const result = await runRules({ rules, loop, limits }, {
-        more: (rule) => store.query(ruleAsk(rule), union),
+        more: (rule) => Boolean(store.query(ruleAsk(rule), union)),
         apply(rule, room) {
           const before = store.size;
           store.update(ruleUpdate(rule, { derived: graphs.derived, sources, limit: room }));
@@ -135,11 +173,11 @@ function rawStore({ chunk } = {}) {
       const store = get(id);
       // 볼 그래프는 query와 같은 방식으로 저장소가 못박는다(dataset).
       const options = dataset(store, graphs);
-      const safely = (f) => { try { return f(); } catch (e) { throw outOfMemory(e); } };
+      const safely = <T,>(f: () => T) => { try { return f(); } catch (e) { throw outOfMemory(e); } };
       return {
         query: (sparql) => safely(() => store.query(sparql, options)),
         /** 이 창이 보는 사실 전부를 N-Triples 글로(SHACL 검증기에 넘길 때). 큰 적재본에서는 메모리를 많이 쓴다. */
-        dump: () => safely(() => store.query('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', { ...options, results_format: 'application/n-triples' })),
+        dump: () => safely(() => serialized(store.query('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', { ...options, results_format: 'application/n-triples' }))),
       };
     },
     /**
@@ -148,10 +186,10 @@ function rawStore({ chunk } = {}) {
      */
     async dump(id, graph, write) {
       const store = get(id);
-      const predicates = store.query(`SELECT DISTINCT ?p WHERE { GRAPH <${graph}> { ?s ?p ?o } }`).map((row) => row.get('p').value).sort();
+      const predicates = column(store, `SELECT DISTINCT ?p WHERE { GRAPH <${graph}> { ?s ?p ?o } }`, 'p').sort();
       let lines = 0;
       for (const p of predicates) {
-        const text = store.query(`CONSTRUCT { ?s <${p}> ?o } WHERE { GRAPH <${graph}> { ?s <${p}> ?o } }`, { results_format: 'application/n-triples' });
+        const text = serialized(store.query(`CONSTRUCT { ?s <${p}> ?o } WHERE { GRAPH <${graph}> { ?s <${p}> ?o } }`, { results_format: 'application/n-triples' }));
         // N-Triples의 줄 끝(" .")에 그래프를 끼워 N-Quads로. 리터럴 안의 줄바꿈은 이스케이프되어 있어 줄 끝은 이것뿐이다.
         const quads = text.replace(/ \.\n/g, ` <${graph}> .\n`);
         lines += text.length ? text.split('\n').length - 1 : 0;

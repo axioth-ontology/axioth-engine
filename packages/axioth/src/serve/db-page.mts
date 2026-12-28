@@ -1,12 +1,16 @@
 import { randomBytes } from 'node:crypto';
 
 // Self-contained browser code, also embedded in the single CLI distribution.
-function helperClient(origins, project) {
-  const peer = project ? window.parent : window.opener;
+function helperClient(origins: string[], project: string | null) {
+  const peer: Window = project ? window.parent : window.opener;
   if (!peer || (project && (peer === window || peer !== window.top))) return;
-  const el = id => document.getElementById(id);
-  const say = text => { el('notice').textContent = text; };
-  const errors = {
+  function el(id: 'source'): HTMLSelectElement;
+  function el(id: 'controls'): HTMLFieldSetElement;
+  function el(id: 'host' | 'password' | 'save' | 'sample'): HTMLInputElement;
+  function el(id: string): HTMLElement;
+  function el(id: string) { return document.getElementById(id)!; }
+  const say = (text: string) => { el('notice').textContent = text; };
+  const errors: Record<string, string> = {
     role: '쓰기 또는 관리 권한이 있습니다. SELECT만 허용한 계정으로 다시 시도하세요.',
     password: '사용자 이름과 비밀번호를 확인하세요.',
     database: '데이터베이스 이름을 확인하세요.',
@@ -15,25 +19,31 @@ function helperClient(origins, project) {
     connection: '호스트, 포트, TLS 인증서와 접근 권한을 확인하세요. TLS 끄기는 로컬 DB만 가능합니다.',
     busy: '다른 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.',
   };
-  async function open(event) {
+  async function open(event: MessageEvent<{ type?: unknown; projectId?: unknown; scopes?: unknown }>) {
     if (event.source !== peer || !origins.includes(event.origin) || event.data?.type !== 'axioth.db.open' ||
         typeof event.data.projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(event.data.projectId) ||
         (project && event.data.projectId !== project) || !Array.isArray(event.data.scopes) ||
         !event.data.scopes.includes('db:schema') || event.data.scopes.some(s => !['db:schema', 'db:sample'].includes(s))) return;
     window.removeEventListener('message', open);
     const { origin, data: { projectId, scopes } } = event;
-    const request = async (action, fields = {}) => {
+    type Replies = {
+      options: { saved?: string; secure: boolean; cli?: string; locked: boolean; platform: 'docker' | 'windows' | 'wsl' | 'mac' | 'linux'; localHost?: string };
+      forget: object;
+      test: { ticket: string; target: string };
+      approve: { token: string; scopes: string[]; expiresAt: string };
+    };
+    const request = async <A extends keyof Replies,>(action: A, fields = {}): Promise<Replies[A]> => {
       const response = await fetch('/db-helper', {
         method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ origin, projectId, action, ...fields }),
       });
-      const result = await response.json();
+      const result: Replies[A] & { error: string } = await response.json();
       if (!response.ok) throw new Error(errors[result.error] || 'Workspace 출처와 프로젝트를 확인하고 다시 여세요.');
       return result;
     };
     const source = el('source');
     const editor = el('editor');
-    let ticket;
+    let ticket: string | null;
     function edit() {
       ticket = null;
       editor.hidden = source.value !== 'new';
@@ -41,11 +51,11 @@ function helperClient(origins, project) {
       el('test').hidden = false;
       say('');
     }
-    const run = async fn => {
+    const run = async (fn: () => Promise<void>) => {
       el('controls').disabled = true;
       try { await fn(); } catch (e) {
         edit();
-        say(e instanceof TypeError ? '도우미를 다시 열어 주세요.' : e.message);
+        say(e instanceof TypeError ? '도우미를 다시 열어 주세요.' : e instanceof Error ? e.message : String(e));
       } finally { el('controls').disabled = false; }
     };
     await run(async () => {
@@ -72,11 +82,11 @@ function helperClient(origins, project) {
       say('저장한 연결을 삭제했습니다.');
     });
     el('test').onclick = () => {
-      const fields = { source: source.value };
+      const fields: Record<string, string | number> = { source: source.value };
       if (source.value === 'new') {
-        for (const field of editor.querySelectorAll('input,select[id]')) {
+        for (const field of editor.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input,select[id]')) {
           if (!field.reportValidity()) return;
-          fields[field.id] = field.type === 'number' ? field.valueAsNumber : field.value;
+          fields[field.id] = field.type === 'number' && 'valueAsNumber' in field ? field.valueAsNumber : field.value;
         }
         el('password').value = '';
       }
@@ -105,7 +115,7 @@ function helperClient(origins, project) {
   window.addEventListener('pagehide', () => { el('password').value = ''; });
 }
 
-export function helperPage(origins, project = null) {
+export function helperPage(origins: string[], project: string | null = null) {
   const nonce = randomBytes(24).toString('base64');
   return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Axioth · 로컬 연결 도우미</title>

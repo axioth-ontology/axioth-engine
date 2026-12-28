@@ -1,5 +1,5 @@
 // axioth loads: 적재본 목록, 지금 쓸 적재본 고르기, 되돌리기, 지우기. 모두 포인터와 파일만 다루고 데이터베이스에는 접속하지 않는다.
-import { listLoads, readCurrent, removeLoad, rollback, setCurrent, storeDir } from '../loads.mjs';
+import { type LoadManifest, listLoads, readCurrent, removeLoad, rollback, setCurrent, storeDir } from '../loads.mjs';
 import { projectRoot } from '../project.mjs';
 
 export const HELP = `axioth loads <명령>
@@ -11,9 +11,9 @@ export const HELP = `axioth loads <명령>
 
 적재본은 바뀌지 않는다. 바꾸고 되돌리는 것은 "지금 쓰는 것"을 가리키는 포인터 하나다.`;
 
-const line = (m) => `사실 ${m.triples.distinct.toLocaleString('en')}개${m.inference?.derived ? ` + 추론 ${m.inference.derived.toLocaleString('en')}개` : ''}, 기준 시각 ${m.asOf}`;
+const line = (m: LoadManifest) => `사실 ${m.triples.distinct.toLocaleString('en')}개${m.inference?.derived ? ` + 추론 ${m.inference.derived.toLocaleString('en')}개` : ''}, 기준 시각 ${m.asOf}`;
 
-export default async function loads(argv) {
+export default async function loads(argv: string[]) {
   const [command = 'list', ...rest] = argv;
   if (command === '--help' || command === '-h' || rest.includes('--help')) { console.log(HELP); return 0; }
   const dir = await storeDir(await projectRoot());
@@ -35,6 +35,7 @@ export default async function loads(argv) {
   if (command === 'rollback') {
     const now = await rollback(dir);
     const m = (await listLoads(dir)).find((x) => x.id === now.id);
+    if (!m) throw new Error(`${now.id}가 없습니다.`);
     console.log(`되돌렸습니다. 지금 쓰는 적재본: ${now.id} (${line(m)})`);
     return 0;
   }

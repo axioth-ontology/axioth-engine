@@ -4,11 +4,11 @@
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu;
 
 /** 밖에서 온 값 하나. 줄을 바꾸지 못하고, 길면 자른다(긴 이름이 줄을 넘겨 가짜 줄처럼 보이지 않게). */
-export function safe(value, max = 300) {
+export function safe(value: unknown, max = 300) {
   const text = [...String(value).replace(HIDDEN, '?')];
   return text.length > max ? text.slice(0, max - 1).join('') + '…' : text.join('');
 }
 /** 이미 짜 놓은 여러 줄의 글. 우리가 넣은 줄바꿈과 탭만 남긴다. */
-export const wash = (text) => String(text).replace(HIDDEN, (ch) => (ch === '\n' || ch === '\t' ? ch : '?'));
+export const wash = (text: unknown) => String(text).replace(HIDDEN, (ch) => (ch === '\n' || ch === '\t' ? ch : '?'));
 /** console 대신 쓴다. */
 export const screen = { log: (text = '') => console.log(wash(text)), error: (text = '') => console.error(wash(text)) };

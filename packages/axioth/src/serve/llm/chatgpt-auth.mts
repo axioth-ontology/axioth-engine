@@ -1,3 +1,39 @@
+type SigningKey = import('node:crypto').webcrypto.JsonWebKey & { kid?: string };
+export interface ChatgptSession {
+  clientId: string;
+  accessToken: string;
+  refreshToken: string;
+  scopes: string[];
+  expiresAt: number;
+  models: string[];
+  modelsAt: number;
+  rejectedAt?: number;
+}
+export interface ChatgptAccount { clientId: string, subject: string, email: string | null }
+export interface ChatgptState {
+  hostId: string | null;
+  accounts: ChatgptAccount[];
+  session: ChatgptSession | null;
+  pendingClient: string | null;
+}
+export interface ChatgptOptions {
+  endpoints?: Partial<typeof CHATGPT_ENDPOINTS>;
+  limits?: Partial<typeof AUTH_LIMITS>;
+  fetch?: typeof fetch;
+  now?: () => number;
+  onLoose?: (message: string) => void;
+}
+interface TokenBody {
+  error?: string | { code?: string };
+  code?: string;
+  access_token?: unknown;
+  refresh_token?: unknown;
+  id_token?: unknown;
+  token_type?: unknown;
+  expires_in?: unknown;
+  scope?: unknown;
+}
+
 // ChatGPT 로그인(Sign in with ChatGPT의 오픈소스 앱용 길). 로그인, 토큰의 보관과 갱신, 로그아웃(해지)을 맡는다. 모델을 부르는 일은 drivers/chatgpt.mjs가 한다.
 // 근거: https://developers.openai.com/siwc/token-sharing-open-source (2026-12-24에 읽음)
 //
@@ -39,31 +75,31 @@ export const AUTH_LIMITS = { loginMs: 600_000, requestMs: 20_000, catalogMs: 300
 /** 갱신 토큰을 더 쓸 수 없다는 뜻의 오류 이름(문서의 Refresh errors). */
 const DEAD = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']);
 
-const text = (v) => (typeof v === 'string' && v ? v : null);
-const b64url = (n) => randomBytes(n).toString('base64url');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const same = (a, b) => { const x = createHash('sha256').update(String(a)).digest(), y = createHash('sha256').update(String(b)).digest(); return timingSafeEqual(x, y); };
-const scopesOf = (value) => (typeof value === 'string' ? value.split(' ').filter(Boolean) : null);
-export const planAllowed = (session) => Boolean(session?.scopes.includes(PLAN_SCOPE));
+const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+const b64url = (n: number) => randomBytes(n).toString('base64url');
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const same = (a: unknown, b: unknown) => { const x = createHash('sha256').update(String(a)).digest(), y = createHash('sha256').update(String(b)).digest(); return timingSafeEqual(x, y); };
+const scopesOf = (value: unknown) => (typeof value === 'string' ? value.split(' ').filter(Boolean) : null);
+export const planAllowed = (session?: Pick<ChatgptSession, 'scopes'> | null) => Boolean(session?.scopes.includes(PLAN_SCOPE));
 /** 다시 로그인해도 되는 세션인가: 요금제를 허락하지 않았거나, 갱신한 뒤에도 거절된 적이 있다. */
-export const needsLogin = (session) => !planAllowed(session) || Boolean(session.rejectedAt);
+export const needsLogin = (session: ChatgptSession | null) => !planAllowed(session) || Boolean(session?.rejectedAt);
 
 /** 되돌리지 못한 파일은 읽을 때마다가 아니라 한 번만 알린다. */
-const told = new Set();
+const told = new Set<string>();
 /** 권한이 넓혀져 있던 것을 사람에게 알릴 한 줄. */
-const looseText = (file, stuck) => `주의: ChatGPT 로그인 파일 ${file}이 다른 사용자도 읽을 수 있게 열려 있${stuck ? '는데 권한을 되돌리지 못했습니다. 직접 나만 읽게 바꾸세요(0600).' : '어 권한을 되돌렸습니다(0600).'} 그동안 읽혔을 수 있으면 axioth llm logout chatgpt로 해지하고 다시 로그인하세요.`;
+const looseText = (file: string, stuck: boolean) => `주의: ChatGPT 로그인 파일 ${file}이 다른 사용자도 읽을 수 있게 열려 있${stuck ? '는데 권한을 되돌리지 못했습니다. 직접 나만 읽게 바꾸세요(0600).' : '어 권한을 되돌렸습니다(0600).'} 그동안 읽혔을 수 있으면 axioth llm logout chatgpt로 해지하고 다시 로그인하세요.`;
 
 /**
  * 저장된 것을 꼴이 맞는 만큼만 읽는다. 깨진 파일의 오류 글에는 내용이 섞일 수 있어 우리 글로 바꾼다.
  * 권한이 넓혀져 있으면 되돌리고 알린다(mcp/token.mjs와 같다. 깨진 파일에도 토큰이 남아 있을 수 있어 읽기 전에 한다).
  * @param {{ onLoose?: (line: string) => void }} [options]
  */
-export async function readChatgpt({ onLoose = () => {} } = {}) {
+export async function readChatgpt({ onLoose = () => {} }: Pick<ChatgptOptions, 'onLoose'> = {}): Promise<ChatgptState> {
   const file = chatgptFile(), mode = await tightenSecret(file);
   if (mode === 'tightened' || (mode === 'stuck' && !told.has(file))) onLoose(looseText(file, mode === 'stuck'));
   if (mode === 'stuck') told.add(file);
   let raw;
-  try { raw = (await readJson(chatgptFile())) ?? {}; } catch { throw new Error(`${chatgptFile()}을 읽을 수 없습니다. 지우고 axioth llm login chatgpt로 다시 로그인하세요.`); }
+  try { raw = (await readJson<Partial<ChatgptState>>(chatgptFile())) ?? {}; } catch { throw new Error(`${chatgptFile()}을 읽을 수 없습니다. 지우고 axioth llm login chatgpt로 다시 로그인하세요.`); }
   const accounts = (Array.isArray(raw.accounts) ? raw.accounts : []).filter((a) => text(a?.clientId) && text(a?.subject)).map((a) => ({ clientId: a.clientId, subject: a.subject, email: text(a.email) }));
   const s = raw.session;
   const session = s && text(s.clientId) && text(s.accessToken) && text(s.refreshToken) && accounts.some((a) => a.clientId === s.clientId)
@@ -73,22 +109,22 @@ export async function readChatgpt({ onLoose = () => {} } = {}) {
 }
 
 /** 갱신 토큰을 바꾸는 중인 일들. 서버가 옛것을 무효로 만든 뒤 새것을 저장하기 전에 프로그램이 끝나면 로그인을 잃는다. @type {Set<Promise<unknown>>} */
-const renewing = new Set();
+const renewing = new Set<Promise<ChatgptSession>>();
 /** 바꾸는 중인 일이 있는가. */
 export const isRenewing = () => renewing.size > 0;
 /** 프로그램을 끝내기 전에 기다린다. 요청의 시간 제한(requestMs)이 있어 오래 걸리지 않는다. */
 export const renewed = () => Promise.allSettled(renewing);
 
 /** 이 컴퓨터의 모든 axioth 가운데 하나만 work를 돌린다. */
-const locked = (work, limits) => withLock(LOCK, work, { waitMs: limits.lockWaitMs, staleMs: limits.lockStaleMs, busy: () => new LlmError('upstream_error', { detail: 'login_busy' }) });
+const locked = <T,>(work: () => Promise<T>, limits: typeof AUTH_LIMITS) => withLock(LOCK, work, { waitMs: limits.lockWaitMs, staleMs: limits.lockStaleMs, busy: () => new LlmError('upstream_error', { detail: 'login_busy' }) });
 
 /**
  * ID 토큰을 확인한다: 서명(RS256, OpenAI가 공개한 열쇠), 발급자, 받는 쪽, 만료, nonce.
  * @returns {{ subject: string, email: string | null }}
  */
-export function checkIdToken(token, { keys, clientId, nonce, now = Date.now() }) {
-  const bad = (why) => new Error(`ChatGPT가 보낸 로그인 정보를 확인하지 못했습니다(${why}).`);
-  let header, claims;
+export function checkIdToken(token: unknown, { keys, clientId, nonce, now = Date.now() }: { keys: SigningKey[], clientId: string, nonce: string, now?: number }) {
+  const bad = (why: string) => new Error(`ChatGPT가 보낸 로그인 정보를 확인하지 못했습니다(${why}).`);
+  let header: { alg: string, kid: string }, claims: { iss: string, aud: string | string[], azp?: string, exp: number, iat: number, nonce: string, sub: string, email?: string };
   const parts = String(token).split('.');
   try { [header, claims] = parts.slice(0, 2).map((p) => JSON.parse(Buffer.from(p, 'base64url').toString('utf8'))); } catch { throw bad('format'); }
   if (parts.length !== 3 || header?.alg !== 'RS256' || !text(header.kid) || !claims || typeof claims !== 'object') throw bad('format');
@@ -102,7 +138,7 @@ export function checkIdToken(token, { keys, clientId, nonce, now = Date.now() })
   if (!aud.includes(clientId) || ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== clientId)) throw bad('audience');
   if (!Number.isFinite(claims.exp) || !Number.isFinite(claims.iat)) throw bad('time');
   // 방금 받은 토큰이므로, 시각이 맞지 않으면 거의 언제나 이 컴퓨터의 시계가 틀린 것이다. 허용하는 차이(5초)는 공식 예제와 같다.
-  const clock = (state) => new Error(`${bad('time').message} 이 컴퓨터의 시계가 실제보다 ${state} 것 같습니다. 운영체제의 설정에서 시각을 자동으로 맞춘 뒤 다시 로그인하세요.`);
+  const clock = (state: string) => new Error(`${bad('time').message} 이 컴퓨터의 시계가 실제보다 ${state} 것 같습니다. 운영체제의 설정에서 시각을 자동으로 맞춘 뒤 다시 로그인하세요.`);
   if (claims.iat - 5 > seconds) throw clock(`${Math.round(claims.iat - seconds)}초쯤 늦은`);
   if (claims.exp + 5 < seconds) throw clock('빠른');
   if (!text(claims.nonce) || !same(claims.nonce, nonce)) throw bad('nonce');
@@ -110,23 +146,24 @@ export function checkIdToken(token, { keys, clientId, nonce, now = Date.now() })
   return { subject: claims.sub, email: text(claims.email) };
 }
 
-const PAGE = (message) => `<!doctype html><html lang="ko"><meta charset="utf-8"><title>Axioth</title><body style="font:16px/1.6 sans-serif;margin:15vh auto;max-width:32rem;padding:0 1rem"><p>${message}</p></body></html>`;
+const PAGE = (message: string) => `<!doctype html><html lang="ko"><meta charset="utf-8"><title>Axioth</title><body style="font:16px/1.6 sans-serif;margin:15vh auto;max-width:32rem;padding:0 1rem"><p>${message}</p></body></html>`;
 
 /**
  * 브라우저가 돌아올 자리를 127.0.0.1의 빈 포트에 연다. state가 맞는 첫 콜백 하나만 받는다.
  * 로그인할 주소로 넘겨주는 자리(startUrl)도 여기 있다. 브라우저를 여는 명령의 인자는 같은 컴퓨터의 다른 사용자도 볼 수 있어(프로세스 목록), 거기에는 state와 nonce가 든 진짜 주소 대신 이것을 넣는다.
  *   처음 연 브라우저에만 넘겨준다(쿠키로 알아본다. 새로 고쳐도 된다). 다른 곳에서 또 열면 둘 가운데 하나는 내 브라우저가 아니므로, 넘겨주지 않고 이 로그인을 버린다.
  */
-async function callbackServer(state) {
+async function callbackServer(state: string) {
   const ticket = b64url(32), START = '/start', COOKIE = 'axioth_login';
-  let settle, target = '', owner = null, watched = false;
-  const arrived = new Promise((resolve) => { settle = resolve; });
+  let settle: (result: URLSearchParams | null) => void, target = '', owner: string | null = null, watched = false;
+  const arrived = new Promise<URLSearchParams | null>((resolve) => { settle = resolve; });
   const server = createServer((req, res) => {
-    const answer = (status, message, headers = {}) => {
+    const answer = (status: number, message: string, headers: Record<string, string> = {}) => {
       res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", 'x-content-type-options': 'nosniff', connection: 'close', ...headers });
       res.end(PAGE(message));
     };
-    const host = `127.0.0.1:${server.address()?.port}`;
+    const addr = server.address();
+    const host = `127.0.0.1:${typeof addr === 'string' ? undefined : addr?.port}`;
     if (req.headers.host !== host) return answer(421, '이 주소로는 받지 않습니다.');
     let url;
     try { url = new URL(req.url ?? '/', `http://${host}`); } catch { return answer(400, '읽을 수 없는 주소입니다.'); }
@@ -148,8 +185,10 @@ async function callbackServer(state) {
     settle(q);
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(undefined)); });
-  const base = `http://127.0.0.1:${server.address().port}`;
-  return { redirect: `${base}${CALLBACK_PATH}`, arrived, /** 이 주소로 넘겨주는 자리를 연다. */ startUrl: (to) => { target = to; return `${base}${START}?t=${ticket}`; },
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing callback address');
+  const base = `http://127.0.0.1:${address.port}`;
+  return { redirect: `${base}${CALLBACK_PATH}`, arrived, /** 이 주소로 넘겨주는 자리를 연다. */ startUrl: (to: string) => { target = to; return `${base}${START}?t=${ticket}`; },
     watched: () => watched,
     /** 다른 곳에서도 열렸으면 던진다. 콜백을 받은 뒤에도, 저장하기 직전까지 본다. */
     check() { if (watched) throw new Error('로그인 주소가 두 곳에서 열려 로그인을 멈췄습니다. 저장한 것은 없습니다. 이 컴퓨터를 다른 사람과 함께 쓰면 axioth llm login chatgpt --no-browser로 다시 하세요.'); }, close: () => { server.close(); server.closeAllConnections(); } };
@@ -159,24 +198,24 @@ async function callbackServer(state) {
  * @param {{ endpoints?: Partial<typeof CHATGPT_ENDPOINTS>, limits?: Partial<typeof AUTH_LIMITS>, fetch?: typeof fetch, now?: () => number, onLoose?: (line: string) => void }} [options]
  *   onLoose: 로그인 파일의 권한이 넓혀져 있던 것을 알린다. 나머지는 시험용
  */
-export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, now = Date.now, onLoose } = {}) {
+export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, now = Date.now, onLoose }: ChatgptOptions = {}) {
   const read = () => readChatgpt({ onLoose });
   const at = { ...CHATGPT_ENDPOINTS, ...endpoints }, limits = { ...AUTH_LIMITS, ...some };
 
   /** 인증 서버에 폼을 보낸다. 서버가 보낸 오류 글은 버리고 오류의 이름만 가져온다. */
-  async function post(url, form) {
+  async function post(url: string, form: Record<string, string>): Promise<{ status: number, body: TokenBody, code: string | null }> {
     let r, raw;
     try {
       r = await fetchFn(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(limits.requestMs), headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form).toString() });
       raw = await readLimited(r, limits.body);
     } catch { return { status: 0, body: {}, code: null }; }
-    let body = null;
+    let body: TokenBody | null = null;
     try { body = JSON.parse(raw); } catch { /* 해지의 성공은 빈 본문이다 */ }
     body = body && typeof body === 'object' ? body : {};
-    return { status: r.status, body, code: text(body.error) ?? text(body.error?.code) ?? text(body.code) };
+    return { status: r.status, body, code: text(body.error) ?? text(typeof body.error === 'object' ? body.error?.code : undefined) ?? text(body.code) };
   }
 
-  const revoke = async (clientId, refreshToken) => {
+  const revoke = async (clientId: string, refreshToken: string) => {
     for (let i = 0; i < limits.revokeTries; i++) {
       if (i) await sleep(limits.retryMs * 2 ** (i - 1));
       const { status } = await post(at.revoke, { token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId });
@@ -187,31 +226,31 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
   };
 
   /** 이 계정이 쓸 수 있는 모델(서버가 준 순서, 보이는 것만). 받지 못하면 null. */
-  async function catalog(accessToken, signal) {
+  async function catalog(accessToken: string, signal?: AbortSignal): Promise<string[] | null> {
     try {
       const limit = AbortSignal.timeout(limits.catalogMs);
       const r = await fetchFn(at.models, { redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit, headers: { authorization: `Bearer ${accessToken}` } });
       if (!r.ok) { await r.body?.cancel(); return null; }
-      const { models } = JSON.parse(await readLimited(r, 4 * limits.body));
+      const { models }: { models?: { visibility: string, slug: string }[] } = JSON.parse(await readLimited(r, 4 * limits.body));
       return Array.isArray(models) ? models.filter((m) => m?.visibility === 'list').map((m) => m.slug).filter((m) => typeof m === 'string' && MODEL_NAME.test(m)).slice(0, 200) : null;
     } catch { return null; }
   }
 
   /** 토큰 응답을 저장할 꼴로. 갱신의 응답에 없는 것은 옛것(before)을 잇는다. 꼴이 틀리면 null. */
-  const sessionOf = (body, clientId, before) => {
+  const sessionOf = (body: TokenBody, clientId: string, before: ChatgptSession | null): ChatgptSession | null => {
     const accessToken = text(body.access_token), refreshToken = text(body.refresh_token) ?? before?.refreshToken;
     if (!accessToken || !refreshToken || (body.token_type !== undefined && String(body.token_type).toLowerCase() !== 'bearer')) return null;
     return { clientId, accessToken, refreshToken, scopes: scopesOf(body.scope) ?? before?.scopes ?? [], expiresAt: now() + (Number(body.expires_in) > 0 ? Number(body.expires_in) : 3600) * 1000, models: before?.models ?? [], modelsAt: before?.modelsAt ?? 0 };
   };
 
   const signedOut = () => new LlmError('signed_out', { detail: 'axioth llm login chatgpt로 ChatGPT에 로그인하세요.' });
-  const usable = (s, stale) => s.expiresAt - now() > limits.earlyMs && s.accessToken !== stale;
+  const usable = (s: ChatgptSession, stale?: string) => s.expiresAt - now() > limits.earlyMs && s.accessToken !== stale;
   /** @type {Promise<object> | null} */
-  let refreshing = null;
+  let refreshing: Promise<ChatgptSession> | null = null;
 
   // 갱신은 부른 쪽이 취소해도 끊지 않는다: 서버가 이미 새 토큰을 내줬는데 받지 않으면 로그인이 풀린다. 제 시간 제한(requestMs)은 있다.
   // 프로그램을 끝내는 쪽도 renewed()로 이것을 기다린다.
-  const refresh = (stale) => locked(async () => {
+  const refresh = (stale?: string) => locked(async () => {
     const state = await read(), s = state.session;
     if (!s) throw signedOut();
     if (usable(s, stale)) return s; // 기다리는 동안 다른 프로세스가 갱신했다
@@ -219,10 +258,10 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
     renewing.add(work);
     try { return await work; } finally { renewing.delete(work); }
   }, limits);
-  async function renew(state, s) {
+  async function renew(state: ChatgptState, s: ChatgptSession) {
     const { status, body, code } = await post(at.token, { grant_type: 'refresh_token', client_id: s.clientId, refresh_token: s.refreshToken, resource: RESOURCE });
     if (status !== 200) {
-      if (status >= 400 && status < 500 && DEAD.has(code)) {
+      if (status >= 400 && status < 500 && code && DEAD.has(code)) {
         await replaceSecret(FILE, { ...state, session: null });
         throw signedOut();
       }
@@ -239,7 +278,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
      * 쓸 수 있는 접근 토큰이 든 세션. 만료가 가까우면 갱신한다.
      * @param {{ stale?: string }} [options] stale: 서버가 거절한 접근 토큰. 이것이 아직 저장된 것이면 만료 전이라도 갱신한다
      */
-    async session({ stale } = {}) {
+    async session({ stale }: { stale?: string } = {}) {
       const { session } = await read();
       if (!session) throw signedOut();
       if (usable(session, stale)) return session;
@@ -247,7 +286,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
     },
 
     /** 모델 목록을 새로 받아 저장한다. 받지 못하면 저장된 것을 그대로 둔다. */
-    async updateModels(session, signal) {
+    async updateModels(session: ChatgptSession, signal?: AbortSignal) {
       const models = await catalog(session.accessToken, signal);
       if (!models?.length) return session.models;
       await locked(async () => {
@@ -261,7 +300,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
      * 추론이 이 접근 토큰을 갱신한 뒤에도 거절했다(true), 또는 다시 받아 줬다(false). 토큰은 지우지 않는다: 서버의 일시적인 문제였을 수 있고, 해지할 때도 필요하다.
      * 그 사이 다른 프로세스가 토큰을 바꿨으면 옛 토큰의 거절은 아무 뜻이 없으므로 적지 않는다.
      */
-    async rejected(accessToken, yes) {
+    async rejected(accessToken: string, yes: boolean) {
       await locked(async () => {
         const state = await read();
         if (state.session?.accessToken !== accessToken || (!yes && !state.session.rejectedAt)) return;
@@ -276,7 +315,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
      *   이미 있던, 요금제를 허락하지 않았거나 거절된 세션은 새 허락을 받기 전에 해지한다(oldRevoked: 그 해지를 확인했는가).
      *   open: 로그인할 주소(url)를 사용자에게 보인다. 프로그램의 인자로 넘길 때는 startUrl을 쓴다(다른 사용자가 봐도 로그인에 끼어들 값이 없다). account: 다시 로그인할 계정. 없으면 새로 등록한다. consent: 허락을 다시 묻는다(전에 요금제 사용을 허락하지 않았을 때)
      */
-    async login({ open, account = null, consent = false }) {
+    async login({ open, account = null, consent = false }: { open: (url: string, startUrl: string) => unknown, account?: ChatgptAccount | null, consent?: boolean }) {
       // 이 컴퓨터의 이름표는 첫 로그인 전에 정해 저장하고 계속 쓴다. 아무 뜻이 없는 난수다.
       const { hostId, known, oldRevoked } = await locked(async () => {
         const state = await read(), hostId = state.hostId ?? `urn:uuid:${randomUUID()}`;
@@ -297,8 +336,9 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
           state, nonce, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), ...(consent ? { prompt: 'consent' } : {}),
         })) url.searchParams.set(k, v);
         await open(url.href, back.startUrl(url.href));
-        const q = await Promise.race([back.arrived, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('시간 안에 로그인이 끝나지 않았습니다. 다시 실행하세요.')), limits.loginMs); })]);
+        const q = await Promise.race([back.arrived, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('시간 안에 로그인이 끝나지 않았습니다. 다시 실행하세요.')), limits.loginMs); })]);
         back.check();
+        if (!q) throw new Error('Missing login response');
         if (q.get('iss') !== null && q.get('iss') !== ISSUER) throw new Error('OpenAI가 보낸 응답이 아닙니다.');
         if (q.get('error')) throw new Error(q.get('error') === 'access_denied' ? 'ChatGPT에서 허락하지 않아 로그인하지 않았습니다.' : 'ChatGPT가 로그인을 끝내지 못했습니다. 다시 실행하세요.');
         const code = text(q.get('code')), issued = text(q.get('client_id'));
@@ -313,7 +353,7 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
         try {
           const session = sessionOf(body, clientId, null);
           if (!session) throw new Error('토큰 응답의 꼴이 다릅니다. 다시 실행하세요.');
-          let keys;
+          let keys: SigningKey[];
           try {
             const r = await fetchFn(at.jwks, { redirect: 'error', signal: AbortSignal.timeout(limits.requestMs) });
             keys = JSON.parse(await readLimited(r, limits.body)).keys;
@@ -333,7 +373,8 @@ export function chatgptAuth({ endpoints, limits: some, fetch: fetchFn = fetch, n
           return { email: who.email, plan: planAllowed(session), models: session.models, oldRevoked };
         } catch (e) {
           // 받았지만 쓰지 않을 토큰은 살려 두지 않는다.
-          if (text(body.refresh_token)) await revoke(clientId, body.refresh_token);
+          const refreshToken = text(body.refresh_token);
+          if (refreshToken) await revoke(clientId, refreshToken);
           throw e;
         }
       } catch (e) {

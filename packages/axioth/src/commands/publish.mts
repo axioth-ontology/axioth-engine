@@ -1,3 +1,5 @@
+type Flags = { env?: string, url?: string };
+type DestinationOptions = { yes?: boolean, project?: string };
 // axioth publish: 지금 쓰는 적재본에서 고른 클래스의 객체를 데이터 스냅샷으로 만들어 Workspace 프로젝트에 올린다.
 // 화면에 내는 글은 모두 src/screen.mjs를 거친다(밖에서 온 이름은 safe, 줄 전체는 screen).
 // 데이터베이스에서 읽은 자료가 이 프로그램을 거쳐 컴퓨터 밖으로 나가는 유일한 명령이다(axioth mcp의 행 값은 에이전트가 가져가는 것이라 따로 켠다).
@@ -49,18 +51,18 @@ export const HELP = `axioth publish --class <클래스> [옵션]
 
 올라가는 파일은 ${SNAPSHOT_MANIFEST}과 ${SNAPSHOT_DIR} 아래의 N-Triples이고, 다시 발행하면 통째로 바뀐다.`;
 
-const n = (v) => v.toLocaleString('en');
-const names = (iris) => `${iris.slice(0, 10).map((p) => safe(short(p), NAME)).join(', ')}${iris.length > 10 ? ` 그 밖에 ${n(iris.length - 10)}개` : ''}`;
+const n = (v: number) => v.toLocaleString('en');
+const names = (iris: string[]) => `${iris.slice(0, 10).map((p) => safe(short(p), NAME)).join(', ')}${iris.length > 10 ? ` 그 밖에 ${n(iris.length - 10)}개` : ''}`;
 const say = screen.log;
 const IRI = 200, NAME = 60; // 화면에 내는 주소와 이름의 길이
-const size = (bytes) => (bytes >= MB ? `${(bytes / MB).toFixed(2)}MB` : `${(bytes / 1000).toFixed(1)}KB`);
-const table = (rows) => { const wide = (s) => [...s].reduce((w, ch) => w + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]/.test(ch) ? 2 : 1), 0); const w = rows[0]?.map((_, i) => Math.max(...rows.map((r) => wide(r[i])))) ?? []; return rows.map((r) => '  ' + r.map((c, i) => c + ' '.repeat(w[i] - wide(c))).join('  ').trimEnd()); };
-const REASON = {
+const size = (bytes: number) => (bytes >= MB ? `${(bytes / MB).toFixed(2)}MB` : `${(bytes / 1000).toFixed(1)}KB`);
+const table = (rows: string[][]) => { const wide = (s: string) => [...s].reduce((w, ch) => w + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]/.test(ch) ? 2 : 1), 0); const w = rows[0]?.map((_, i) => Math.max(...rows.map((r) => wide(r[i])))) ?? []; return rows.map((r) => '  ' + r.map((c, i) => c + ' '.repeat(w[i] - wide(c))).join('  ').trimEnd()); };
+const REASON: Record<string, (m: { limitRows?: number }) => string> = {
   budget: () => '크기 한도로 골라 담음', excluded: () => '뺀 속성으로만 이 클래스인 객체는 빠짐',
-  limitRows: (m) => `적재본이 테이블마다 앞의 ${n(m.limitRows)}행만 읽음`, only: () => '적재본이 매핑의 일부만 실행함', inferenceCapped: () => '적재본의 추론이 일부만 됨',
+  limitRows: (m: { limitRows?: number }) => `적재본이 테이블마다 앞의 ${n(m.limitRows ?? 0)}행만 읽음`, only: () => '적재본이 매핑의 일부만 실행함', inferenceCapped: () => '적재본의 추론이 일부만 됨',
 };
 
-const SERVER = {
+const SERVER: Record<string, string> = {
   unauthorized: '로그인이 통하지 않습니다. `axioth login`을 다시 하세요.', forbidden: '이 프로젝트에 쓸 권한이 없습니다(보기 권한이거나 읽기 전용 키).',
   missing: '이 계정으로 프로젝트를 열 수 없습니다. `axioth link`로 다시 고르세요.', tooMany: '프로젝트의 파일 수 한도를 넘습니다. 프로젝트의 파일을 줄이세요.',
   tooLarge: 'Workspace가 크기 때문에 받지 않았습니다(요청 하나 또는 프로젝트의 한도). --budget을 줄이거나 프로젝트의 파일을 줄이세요.', storage_off: 'Workspace의 파일 저장소가 꺼져 있습니다.',
@@ -71,14 +73,20 @@ const FOLLOWS_REPO = `이 프로젝트는 저장소(Git)를 따라가므로 여�
   - 프로젝트 설정에서 저장소 연결을 끊고, 모델은 axioth push로 올린다
   - 보내지 않고 파일만 만든다: axioth publish … --dry-run
 데이터 파일을 저장소에 커밋해 올리는 것은 권하지 않습니다. 저장소의 기록에 자료가 남습니다.`;
-const explain = (e) => (e?.code === 'repoConnected' ? FOLLOWS_REPO : Object.hasOwn(SERVER, e?.code ?? '') ? SERVER[e.code] : safe(e?.message ?? e));
+const explain = (issue: unknown) => {
+  const e = {
+    code: issue && typeof issue === 'object' && 'code' in issue ? String(issue.code) : '',
+    message: issue && typeof issue === 'object' && 'message' in issue ? issue.message : issue,
+  };
+  return (e.code === 'repoConnected' ? FOLLOWS_REPO : Object.hasOwn(SERVER, e?.code ?? '') ? SERVER[e.code] : safe(e.message ?? issue));
+};
 
 /**
  * 보낼 곳: 로그인, 프로젝트, 그 프로젝트가 올린 파일을 받는지, 지금 있는 파일.
  * 연결(.axioth/project.json)은 프로젝트의 파일을 고칠 수 있는 사람이나 에이전트가 바꿀 수 있다. 그래서 묻지 않고 보낼 때는(--yes) 받을 프로젝트를
  * 명령줄이나 환경에도 적게 하고, 연결과 다르면 멈춘다. 주소가 연결에서 온 것이면 환경의 토큰은 가지 않는다(resolveContext).
  */
-async function destination(flags, { yes, project }) {
+async function destination(flags: Flags, { yes, project }: DestinationOptions) {
   const ctx = await resolveContext(flags);
   const pinned = project ?? (process.env.AXIOTH_PROJECT || (flags.env ? undefined : parseDsn(process.env.AXIOTH_DSN)?.project));
   const linked = ctx.link?.project;
@@ -106,10 +114,10 @@ async function destination(flags, { yes, project }) {
 }
 
 /** 사람의 답. 터미널이 아니면 여기까지 오지 않는다(--yes가 없으면 앞에서 멈춘다). */
-const agreed = async (question) => (await ask(question, { fresh: true })).toLowerCase() === 'yes';
+const agreed = async (question: string) => (await ask(question, { fresh: true })).toLowerCase() === 'yes';
 
 /** 아직 없는 폴더까지, 심볼릭 링크를 푼 경로. */
-async function realOf(path) {
+async function realOf(path: string) {
   let there = resolve(path), rest = '';
   for (;;) {
     const real = await realpath(there).catch(() => null);
@@ -123,7 +131,7 @@ async function realOf(path) {
  * --dry-run이 쓸 폴더. 프로젝트 폴더나 Workspace에 연결한 폴더(프로젝트 밖일 수 있다) 안이면 거절한다: 자료가 저장소에 커밋되거나 axioth push로 묻지 않고 나갈 수 있다.
  * 자료 폴더 안의 기본 자리도 같이 본다: AXIOTH_DATA_DIR이 프로젝트 안일 수 있다.
  */
-async function outFolder(out, root, dir) {
+async function outFolder(out: string | undefined, root: string, dir: string) {
   const full = out ? resolve(out) : join(dir, 'snapshot');
   const there = await realOf(full);
   const folders = [root];
@@ -140,14 +148,14 @@ async function outFolder(out, root, dir) {
   return full;
 }
 
-async function writeOut(folder, files) {
+async function writeOut(folder: string, files: { path: string, text: string }[]) {
   await mkdir(join(folder, SNAPSHOT_DIR), { recursive: true, mode: 0o700 });
   // 지난번에 만든 조각을 치운다. 이 명령이 짓는 이름만 지운다.
   for (const name of await readdir(join(folder, SNAPSHOT_DIR))) if (/^(part-\d+|derived)\.nt$/.test(name)) await rm(join(folder, SNAPSHOT_DIR, name));
   for (const f of files) { const file = join(folder, f.path); await writeFile(file, f.text, { mode: 0o600 }); await chmod(file, 0o600); }
 }
 
-async function remove(values, flags) {
+async function remove(values: DestinationOptions, flags: Flags) {
   if (!values.yes && !tty()) throw new Error('터미널이 아니어서 물을 수 없습니다. 내리려면 --yes를 주세요. 아무것도 바꾸지 않았습니다.');
   const to = await destination(flags, values);
   const there = to.files.filter((f) => isSnapshotPath(f.path));
@@ -161,7 +169,7 @@ async function remove(values, flags) {
   return 0;
 }
 
-export default async function publish(argv) {
+export default async function publish(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: {
     class: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true }, property: { type: 'string', multiple: true }, budget: { type: 'string' },
     'dry-run': { type: 'boolean' }, out: { type: 'string' }, yes: { type: 'boolean' }, 'allow-unlabelled': { type: 'boolean' }, 'no-version': { type: 'boolean' }, remove: { type: 'boolean' },
@@ -200,7 +208,7 @@ export default async function publish(argv) {
   const to = values['dry-run'] ? null : await destination(flags, values);
 
   // 만든다. 담지 않는 속성(뺀 것과 --property로 고르지 않은 것)이 추론에 쓰였으면 그 속성 없이 다시 추론한 사실로 만든다.
-  const leftOut = (p) => p !== RDF_TYPE && (excluded.includes(p) || Boolean(only && !only.has(p)));
+  const leftOut = (p: string) => p !== RDF_TYPE && (excluded.includes(p) || Boolean(only && !only.has(p)));
   const inferred = await derivedFacts(dir, load, files, leftOut);
   const parts = { data: files.data, model: files.model, derived: inferred.derived };
   const found = inferred.without.length ? await survey(parts, key) : whole;
@@ -208,11 +216,11 @@ export default async function publish(argv) {
   if (found !== whole) for (const k of whole.present) found.present.add(k);
   const made = await buildSnapshot(parts, found, { classes, budget, allows: (p) => !leftOut(p) });
   if (!made.parts.length && classes.some((c) => found.members.get(c)?.size)) throw new Error('--budget이 작아 객체를 하나도 담지 못했습니다. 아무것도 보내지 않았습니다.');
-  if (!made.parts.length) throw new Error(`고른 클래스에 담을 객체가 없습니다(${classes.map((c) => `${safe(short(c))} ${n(whole.members.get(c).size)}건`).join(', ')}). 아무것도 보내지 않았습니다.`);
+  if (!made.parts.length) throw new Error(`고른 클래스에 담을 객체가 없습니다(${classes.map((c) => `${safe(short(c))} ${n(whole.members.get(c)?.size ?? 0)}건`).join(', ')}). 아무것도 보내지 않았습니다.`);
 
   const fromLoad = [...(load.limitRows ? ['limitRows'] : []), ...(load.only?.length ? ['only'] : []), ...(inferred.capped ? ['inferenceCapped'] : [])];
   const coverage = made.coverage.map((c) => {
-    const total = whole.members.get(c.class).size, usable = found.members.get(c.class)?.size ?? 0;
+    const total = whole.members.get(c.class)?.size ?? 0, usable = found.members.get(c.class)?.size ?? 0;
     const reasons = [...(c.included < usable ? ['budget'] : []), ...(usable < total ? ['excluded'] : []), ...fromLoad];
     return { class: c.class, total, included: c.included, complete: c.included === total && !reasons.length, reasons };
   });
@@ -220,8 +228,8 @@ export default async function publish(argv) {
   const folder = resolve(root, settings.dir ?? '.');
   const prefix = uploadPrefix(settings.link, folder);
   // 경로는 프로젝트 안의 것만 적는다. 절대 경로나 밖을 가리키는 경로가 적재본에 적혀 있으면 파일 이름만 남긴다(이 컴퓨터의 폴더 구조를 보내지 않는다).
-  const inside = (path) => (/^([/\\]|[A-Za-z]:)|(^|[/\\])\.\.([/\\]|$)/.test(path) ? path.split(/[/\\]/).pop() : path);
-  const hashes = (list) => (list ?? []).map((f) => ({ path: (f.from === 'project' ? '' : prefix) + inside(f.path), sha256: f.sha256, ...(f.contentHash ? { contentHash: f.contentHash } : {}) }));
+  const inside = (path: string) => (/^([/\\]|[A-Za-z]:)|(^|[/\\])\.\.([/\\]|$)/.test(path) ? path.split(/[/\\]/).pop() : path);
+  const hashes = (list: typeof load.mappings) => (list ?? []).map((f) => ({ path: (f.from === 'project' ? '' : prefix) + inside(f.path), sha256: f.sha256, ...(f.contentHash ? { contentHash: f.contentHash } : {}) }));
   const manifest = {
     format: SNAPSHOT_FORMAT, kind: 'data', loadId: id, asOf: load.asOf, publishedAt: new Date().toISOString(), publisher: { client: 'axioth ' + (await version()) },
     source: { ...(load.source ? { kind: load.source.kind } : {}), ...(load.limitRows ? { limitRows: load.limitRows } : {}), ...(load.only?.length ? { only: load.only } : {}) },
@@ -231,7 +239,7 @@ export default async function publish(argv) {
     properties: made.properties.map(({ property, triples, dropped }) => ({ property, triples, dropped })), excludedProperties: excluded,
     parts: made.parts.map(({ path, sha256, bytes, triples, derived, classes: of }) => ({ path, sha256, bytes, triples, derived, ...(of ? { classes: of } : {}) })),
   };
-  const unsendable = [['클래스', classes], ['속성', [...new Set([...made.properties.map((p) => p.property), ...excluded, ...inferred.without])]]].flatMap(([what, iris]) => iris.filter((i) => !isSnapshotIri(i)).map((i) => [what, i]));
+  const unsendable = ([['클래스', classes], ['속성', [...new Set([...made.properties.map((p) => p.property), ...excluded, ...inferred.without])]]] satisfies [string, string[]][]).flatMap(([what, iris]) => iris.filter((i) => !isSnapshotIri(i)).map((i) => [what, i]));
   if (unsendable.length) {
     throw new Error(`스냅샷에 적을 수 없는 주소(IRI)가 있어 멈췄습니다. 아무것도 보내지 않았습니다.
 ${unsendable.slice(0, 10).map(([what, i]) => `  ${what} ${safe(short(i), NAME)}  ${safe(i, IRI)}`).join('\n')}${unsendable.length > 10 ? `\n  … 그 밖에 ${n(unsendable.length - 10)}개` : ''}
@@ -284,6 +292,7 @@ http(s), urn, tag로 시작하고, 보이지 않는 글자가 없고, 2,000자�
   say();
 
   if (!to) {
+    if (out === null) throw new Error('저장 폴더가 없습니다.');
     await writeOut(out, upload);
     say(`파일을 만들었습니다. 보내지 않았습니다: ${safe(out, IRI)}`);
     for (const f of upload) say(`  ${f.path}`);
@@ -297,11 +306,11 @@ http(s), urn, tag로 시작하고, 보이지 않는 글자가 없고, 2,000자�
   if (!labelled && !values['allow-unlabelled'] && !(coverage.every((c) => c.complete) && made.derived.complete)) {
     throw new Error('이 Workspace는 아직 스냅샷의 범위를 읽지 못해, 표본이나 일부만 담은 자료가 전체처럼 보일 수 있습니다. 자료는 보내지 않았습니다.\n전체가 들어가는 클래스만 고르거나, 보는 사람에게 따로 알릴 수 있으면 --allow-unlabelled를 주세요.');
   }
-  const result = await sendSnapshot(to.ws, to.id, upload).catch((e) => ({ outcome: 'unchanged', error: e }));
+  const result = await sendSnapshot(to.ws, to.id, upload).catch((e: unknown) => ({ outcome: 'unchanged' as const, error: e }));
   if (result.outcome !== 'published') {
     const state = {
       unchanged: '프로젝트의 스냅샷은 발행하기 전 그대로입니다.',
-      removed: `올리다 만 스냅샷을 내렸습니다. 지금 프로젝트에는 스냅샷이 없습니다${result.previous ? '(전에 올린 것도 내렸습니다. 섞인 채로 보이지 않게 하려는 것입니다)' : ''}. 다시 실행하세요.`,
+      removed: `올리다 만 스냅샷을 내렸습니다. 지금 프로젝트에는 스냅샷이 없습니다${'previous' in result && result.previous ? '(전에 올린 것도 내렸습니다. 섞인 채로 보이지 않게 하려는 것입니다)' : ''}. 다시 실행하세요.`,
       other: '그 사이 다른 사람이 프로젝트의 스냅샷을 바꿨습니다. 그것은 건드리지 않았습니다. 프로젝트를 확인하고, 필요하면 다시 발행하세요.',
       unknown: '프로젝트의 상태를 확인하지 못했습니다. 옛 자료와 새 자료가 섞여 있을 수 있습니다. 연결을 확인하고 바로 다시 발행하거나 `axioth publish --remove`로 내리세요.',
     }[result.outcome];

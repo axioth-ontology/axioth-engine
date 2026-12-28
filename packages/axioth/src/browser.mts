@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import { release } from 'node:os';
 
 /** Open a page in the user's browser; false when no opener worked (the address is printed anyway). */
-export async function openBrowser(url) {
+export async function openBrowser(url: string) {
   const wsl = process.platform === 'linux' && /microsoft/i.test(release());
-  const tries =
+  const tries: [string, string[]][] =
     process.platform === 'darwin'
       ? [['open', [url]]]
       : process.platform === 'win32'
@@ -14,7 +14,7 @@ export async function openBrowser(url) {
           ? [['wslview', [url]], ['rundll32.exe', ['url.dll,FileProtocolHandler', url]]]
           : [['xdg-open', [url]]];
   for (const [cmd, args] of tries) {
-    const ok = await new Promise((resolve) => {
+    const ok = await new Promise<boolean>((resolve) => {
       const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
       child.on('error', () => resolve(false));
       child.on('spawn', () => {

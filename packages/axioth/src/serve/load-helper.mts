@@ -1,3 +1,12 @@
+import type { ReadOnlySession } from '../db/session.mjs';
+import type { HelperOptions } from './db-helper.mjs';
+import type { DatabaseVault, Connection } from './db-vault.mjs';
+import type { Gate, LocalLoad } from './security.mjs';
+
+interface Plan {
+  key: string; projectId: string; prepared: ReturnType<typeof prepareLoad>;
+  conn: Connection; emptyAsNull: boolean; until: number;
+}
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,32 +21,32 @@ import { graphHost } from './graph-host.mjs';
 import { checkStatements } from './load-policy.mjs';
 import { loadPage } from './load-page.mjs';
 
-const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const fail = (error, status = 400) => reply({ error }, status);
-const allowed = (gate, origin, projectId) => typeof origin === 'string' && gate.originAllowed(origin) &&
+const reply = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const fail = (error: string, status = 400) => reply({ error }, status);
+const allowed = (gate: Gate, origin: unknown, projectId: unknown) => typeof origin === 'string' && gate.originAllowed(origin) &&
   typeof projectId === 'string' && /^[\w.:-]{1,200}$/.test(projectId);
 
-async function checkRole(session) {
+async function checkRole(session: ReadOnlySession) {
   if ((await inspect(session)).warnings.length) throw new Error('role');
   await session.query('SET LOCAL standard_conforming_strings = on');
 }
 
 // Only the local page can create a ticket. No paths or SQL are accepted by the
 // bearer routes. Keep the checked bytes and connection fixed across approval.
-export function loadHelper({ gate, port, db, vault }) {
+export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: DatabaseVault }) {
   const local = 'http://127.0.0.1:' + port;
-  const tickets = new Map();
+  const tickets = new Map<string, Plan>();
   let checking = false;
-  return async request => {
+  return async (request: Request) => {
     if (request.method === 'GET') {
       const params = new URL(request.url).searchParams;
       return allowed(gate, params.get('origin'), params.get('projectId')) ? loadPage(vault.localHost && params.get('inline') === '1' ? params.get('origin') : null) : fail('origin', 403);
     }
     if (request.method !== 'POST' || request.headers.get('origin') !== local ||
         request.headers.get('content-type') !== 'application/json') return fail('origin', 403);
-    const input = await request.json().catch(() => null) ?? {};
+    const input: Record<string, unknown> = await request.json().catch(() => null) ?? {};
     const { origin, projectId, action, ticket, files, base, sample, emptyAsNull } = input;
-    if (!allowed(gate, origin, projectId)) return fail('origin', 403);
+    if (typeof origin !== "string" || typeof projectId !== "string" || !allowed(gate, origin, projectId)) return fail('origin', 403);
     const fields = action === 'approve' ? ['ticket'] : ['files', 'base', 'sample', 'emptyAsNull'];
     if (Object.keys(input).some(k => !['origin', 'projectId', 'action', ...fields].includes(k))) return fail('input');
     const key = createHash('sha256').update(JSON.stringify([origin, projectId])).digest('hex');
@@ -56,6 +65,7 @@ export function loadHelper({ gate, port, db, vault }) {
       }
     }
     if (action === 'approve') {
+      if (typeof ticket !== 'string') return fail('expired', 403);
       const plan = tickets.get(ticket);
       if (plan?.key !== key || plan.until <= Date.now()) return fail('expired', 403);
       tickets.delete(ticket);
@@ -67,19 +77,19 @@ export function loadHelper({ gate, port, db, vault }) {
     checking = true;
     let error = 'mapping';
     try {
-      const snapshot = files.map(({ path, kind, text }) => {
+      const snapshot = files.map(({ path, kind, text }: Record<string, unknown>) => {
         if (typeof path === 'string' && /^(?:[\w.-]+\/)*rules\.json$/.test(path) && !path.includes('..') && typeof text === 'string' && kind === 'ontology') {
           JSON.parse(text);
           return { path, text, kind: 'rules' };
         }
-        if (!['mapping', 'ontology', 'alignment', 'vendor'].includes(kind) || typeof text !== 'string' ||
+        if (typeof kind !== 'string' || !['mapping', 'ontology', 'alignment', 'vendor'].includes(kind) || typeof text !== 'string' ||
             typeof path !== 'string' || !/^[\w.가-힣 /-]{1,512}\.(ttl|owl|rdf|nt)$/i.test(path) ||
             path.startsWith('/') || path.split('/').includes('..')) throw Error();
         return { path, kind, text };
       });
       const mappings = snapshot.filter(f => f.kind === 'mapping');
       const model = snapshot.filter(f => !['rules', 'mapping'].includes(f.kind));
-      const warnings = [];
+      const warnings: string[] = [];
       await modelQuads(model, 'urn:axioth:check', warnings);
       if (warnings.length || !mappings.length) return fail('mapping');
       const prepared = prepareLoad({ found: snapshot, mappings, base, limitRows: sample === true ? 100 : undefined });
@@ -99,7 +109,7 @@ export function loadHelper({ gate, port, db, vault }) {
         await checkPlan(session, steps);
       } finally { await session.close(); }
       const id = randomBytes(32).toString('base64url');
-      if (tickets.size >= 8) tickets.delete(tickets.keys().next().value);
+      if (tickets.size >= 8) tickets.delete(tickets.keys().next().value!);
       tickets.set(id, { key, projectId, prepared, conn, emptyAsNull: emptyAsNull === true, until: Date.now() + 120000 });
       setTimeout(() => tickets.delete(id), 120000).unref();
       return reply({ ticket: id, target: describe(conn), steps: steps.length, tables: prepared.tables, queries: prepared.queries });
@@ -108,21 +118,22 @@ export function loadHelper({ gate, port, db, vault }) {
   };
 }
 
-function newJob(plan, vault) {
+function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
+  if (!plan) throw Error('missing');
   const { projectId, key } = plan;
   const dir = join(dataDir(), 'workspace', vault.snapshot ? randomBytes(16).toString('hex') : key);
   const controller = new AbortController();
-  const report = { stage: 'ready' };
+  const report: { stage: string; switched?: boolean; id?: string; triples?: unknown } = { stage: 'ready' };
   const until = Date.now() + 120000;
-  let status = 'ready', error, graph, running;
+  let status = 'ready', error: string | undefined, graph: ReturnType<typeof graphHost> | undefined, running: Promise<void> | undefined;
   async function execute() {
     try {
       report.stage = 'lock';
       await mkdir(join(dir, 'loads'), { recursive: true, mode: 0o700 });
       await materialize({
-        dir, conn: plan.conn, prepared: plan.prepared, inferring: inferenceSettings(), values: { store: 'wasm' },
+        dir, conn: plan!.conn, prepared: plan!.prepared, inferring: inferenceSettings(), values: { store: 'wasm' },
         job: {
-          report, local: { snapshot: vault.snapshot && (id => vault.snapshot(key, dir, id)), emptyAsNull: plan.emptyAsNull, signal: controller.signal },
+          report, local: { snapshot: vault.snapshot && (id => vault.snapshot!(key, dir, id)), emptyAsNull: plan!.emptyAsNull, signal: controller.signal },
           async connect(open) {
             const session = await open();
             try { await checkRole(session); return session; }
@@ -131,7 +142,7 @@ function newJob(plan, vault) {
         },
       });
     } catch {
-      if (!report.switched && !controller.signal.aborted) error ??= ({ lock: 'busy', connect: 'connection' })[report.stage] ?? report.stage;
+      if (!report.switched && !controller.signal.aborted) error ??= report.stage === 'lock' ? 'busy' : report.stage === 'connect' ? 'connection' : report.stage;
     } finally {
       plan = null;
       if (report.switched) {

@@ -1,3 +1,5 @@
+import type { Driver } from '../serve/llm/driver.mjs';
+
 // axioth llm: axioth serve --llm이 실행할 "내 AI"의 설정. 무엇이 준비됐는지 보고, API 키를 이 컴퓨터에 넣고, 먼저 쓸 것을 고르고, 한 번 불러 본다.
 // 키는 설정 폴더의 llm.json(나만 읽는 파일)에만 둔다. 이 명령은 Workspace를 부르지 않는다.
 import { parseArgs } from 'node:util';
@@ -13,6 +15,12 @@ import { checkModels, llmFile, readLlmSettings, removeKey, saveDefault, saveKey 
 import { findRoot } from '../project.mjs';
 import { MODEL_NAME, TERMINAL } from '../serve/llm/driver.mjs';
 
+type LoginOptions = {
+  auth?: Pick<ReturnType<typeof chatgptAuth>, 'login' | 'logout'>;
+  open?: (url: string) => Promise<boolean>;
+};
+
+const isProvider = (name: string): name is keyof typeof PROVIDERS => Object.hasOwn(PROVIDERS, name);
 const PROVIDER_NAMES = Object.keys(PROVIDERS).join(', ');
 
 export const HELP = `axioth llm <명령> [옵션]
@@ -41,12 +49,12 @@ export const HELP = `axioth llm <명령> [옵션]
 키와 설정은 이 컴퓨터의 설정 폴더(llm.json, ChatGPT 로그인은 chatgpt.json. 나만 읽는 파일)에 둔다. 브라우저에도 Axioth의 서버에도 가지 않는다.
 페이지가 이 AI를 쓰게 하려면 axioth serve --llm으로 띄운다. 켜지 않으면 페이지는 AI에 닿지 못한다.`;
 
-const stateText = (d) => (d.ready ? '준비됨' : !d.installed ? '없음' : !d.signedIn ? (d.kind === 'api-key' ? '키 없음' : '로그인 안 됨') : '모델 없음');
+const stateText = (d: { ready: boolean; installed: boolean; signedIn: boolean; kind: string }) => (d.ready ? '준비됨' : !d.installed ? '없음' : !d.signedIn ? (d.kind === 'api-key' ? '키 없음' : '로그인 안 됨') : '모델 없음');
 
 /** 로그인 파일의 권한을 되돌렸다고 알린다. */
-const onLoose = (line) => console.error(line);
+const onLoose = (line: string) => console.error(line);
 
-async function status(drivers) {
+async function status(drivers: Driver[]) {
   const llm = createLlm({ drivers, preferred: async () => (await readLlmSettings()).default });
   const info = await llm.describe();
   for (const d of info.drivers) {
@@ -67,7 +75,7 @@ async function status(drivers) {
 }
 
 /** axioth llm login|logout chatgpt. 토큰은 화면에 내지 않는다. */
-async function chatgptLogin(command, values, { auth = chatgptAuth({ onLoose }), open = openBrowser } = {}) {
+async function chatgptLogin(command: string, values: { new?: boolean; account?: string; 'no-browser'?: boolean }, { auth = chatgptAuth({ onLoose }), open = openBrowser }: LoginOptions = {}) {
   if (command === 'logout') {
     const done = await auth.logout();
     if (done === 'none') console.log('ChatGPT에 로그인돼 있지 않습니다.');
@@ -88,7 +96,7 @@ async function chatgptLogin(command, values, { auth = chatgptAuth({ onLoose }), 
   }
   console.log('Continue with ChatGPT');
   console.log('Axioth의 AI 기능이 내 ChatGPT 요금제를 쓰도록 허락합니다. 비밀번호는 ChatGPT의 화면에만 입력합니다.');
-  const who = await auth.login({ account, consent: Boolean(session), open: async (url, startUrl) => {
+  const who = await auth.login({ account, consent: Boolean(session), open: async (url: string, startUrl: string) => {
     // 브라우저를 여는 명령의 인자는 다른 사용자도 볼 수 있다: 진짜 주소는 이 터미널에만 보인다.
     const opened = !values['no-browser'] && (await open(startUrl));
     console.log(`${opened ? '브라우저를 열었습니다. 열리지 않았으면' : '이 컴퓨터의 브라우저에서'} 이 주소를 여세요:\n\n${url}\n\n기다리는 중입니다. 그만두려면 Ctrl+C.`);
@@ -102,9 +110,9 @@ async function chatgptLogin(command, values, { auth = chatgptAuth({ onLoose }), 
 }
 
 /** axioth llm browsers [forget <이름>|--all] */
-async function browsers([action, ...names], all) {
-  const memories = createMemories({ onNotice: (line) => console.error(line) });
-  const day = (t) => new Date(t).toLocaleString('sv-SE').slice(0, 16);
+async function browsers([action, ...names]: string[], all: boolean) {
+  const memories = createMemories({ onNotice: (line: string) => console.error(line) });
+  const day = (t: number) => new Date(t).toLocaleString('sv-SE').slice(0, 16);
   if (action === undefined && !all) {
     const list = await memories.list();
     if (!list.length) { console.log('기억된 브라우저가 없습니다.'); return 0; }
@@ -129,8 +137,8 @@ async function browsers([action, ...names], all) {
   return 0;
 }
 
-/** @param {string[]} argv @param {{ auth?: ReturnType<typeof chatgptAuth>, open?: (url: string) => Promise<boolean> }} [chatgpt] 시험용 */
-export default async function llm(argv, chatgpt) {
+/** @param chatgpt 시험용 */
+export default async function llm(argv: string[], chatgpt?: LoginOptions) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     model: { type: 'string', multiple: true }, driver: { type: 'string' }, echo: { type: 'boolean' }, all: { type: 'boolean' }, new: { type: 'boolean' }, account: { type: 'string' }, 'no-browser': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
@@ -158,7 +166,7 @@ export default async function llm(argv, chatgpt) {
 
   if (command === 'key') {
     const [action, provider] = rest;
-    if (!['set', 'remove'].includes(action) || !Object.hasOwn(PROVIDERS, provider ?? '')) throw new Error(`axioth llm key set|remove <제공자>. 제공자: ${PROVIDER_NAMES}`);
+    if (!['set', 'remove'].includes(action) || !isProvider(provider)) throw new Error(`axioth llm key set|remove <제공자>. 제공자: ${PROVIDER_NAMES}`);
     if (action === 'remove') {
       console.log((await removeKey(provider)) ? `${provider}의 키를 지웠습니다.` : `${provider}의 키가 없습니다.`);
       return 0;
@@ -197,7 +205,9 @@ export default async function llm(argv, chatgpt) {
       schema: { type: 'object', properties: { color: { type: 'string' }, reason: { type: 'string' } }, required: ['color', 'reason'], additionalProperties: false },
     }, { origin: TERMINAL, signal: stop.signal });
     if (!r.body.ok) {
-      console.error(`실패: ${r.body.error}${r.body.detail ? ` (${r.body.detail})` : ''}${r.body.upstreamStatus ? ` HTTP ${r.body.upstreamStatus}` : ''} · ${driver}`);
+      const detail = 'detail' in r.body && r.body.detail;
+      const upstreamStatus = 'upstreamStatus' in r.body && r.body.upstreamStatus;
+      console.error(`실패: ${r.body.error}${detail ? ` (${detail})` : ''}${upstreamStatus ? ` HTTP ${upstreamStatus}` : ''} · ${driver}`);
       return 1;
     }
     console.log(`${r.body.driver}${r.body.model ? ` · ${r.body.model}` : ''} · ${r.body.ms}ms${r.body.usage ? ` · 입력 ${r.body.usage.inputTokens ?? '?'} 출력 ${r.body.usage.outputTokens ?? '?'} 토큰` : ''}`);

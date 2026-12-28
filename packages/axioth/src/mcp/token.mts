@@ -12,10 +12,10 @@ export const tokenPath = () => join(configDir(), TOKEN_FILE);
 const SHAPE = new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
 /** 파일에 적힌 토큰. 없거나 꼴이 다르면 null. 권한이 넓혀져 있으면 다시 좁히고 그랬다고 알린다(tightened). */
-async function read(file) {
+async function read(file: string) {
   let text;
   try { text = await readFile(file, 'utf8'); } catch { return null; }
-  let token = null;
+  let token: unknown = null;
   try { token = JSON.parse(text).token; } catch {}
   if (typeof token !== 'string' || !SHAPE.test(token)) return null;
   let tightened = false;
@@ -48,7 +48,7 @@ export async function localToken({ rotate = false } = {}) {
     const handle = await open(file, 'wx', 0o600);
     try { await handle.writeFile(body()); created = true; } finally { await handle.close(); }
   } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
+    if (!(e instanceof Error && 'code' in e) || e.code !== 'EEXIST') throw e;
   }
   for (let i = 0; i < 100; i++) {
     const now = await read(file);
@@ -65,7 +65,7 @@ export async function localToken({ rotate = false } = {}) {
  * @param {{ onTightened?: (file: string) => void }} [options]
  * @returns {() => Promise<string | null>}
  */
-export function tokenWatcher({ onTightened = () => {} } = {}) {
+export function tokenWatcher({ onTightened = () => {} }: { onTightened?: (file: string) => void } = {}) {
   const file = tokenPath();
   return async () => {
     const now = await read(file).catch(() => null);
@@ -74,9 +74,9 @@ export function tokenWatcher({ onTightened = () => {} } = {}) {
   };
 }
 
-const digest = (text) => createHash('sha256').update(text).digest();
+const digest = (text: string) => createHash('sha256').update(text).digest();
 /** Authorization 머리가 이 토큰을 든 Bearer인가. 일정한 시간에 견준다. 토큰이 없으면(null) 아무것도 맞지 않는다. */
-export function bearerMatches(authorization, token) {
+export function bearerMatches(authorization: string | undefined | null, token: string | null | undefined) {
   const m = /^Bearer (\S{1,300})$/.exec(authorization ?? '');
   return timingSafeEqual(digest(m ? m[1] : ''), digest(token ?? '\u0000no token')) && Boolean(m) && typeof token === 'string';
 }

@@ -1,18 +1,45 @@
 import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { graphMapCount, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
-import { quadLine } from '@axioth/core/r2rml-values';
+import { quadLine, type Term } from '@axioth/core/r2rml-values';
 import { version } from '../build-info.mjs';
-import { describe, scrub } from '../db/connections.mjs';
-import { openReadOnly } from '../db/session.mjs';
+import { describe, scrub, type Connection, type ResolvedConnection } from '../db/connections.mjs';
+import { openReadOnly, type ReadOnlySession as Session } from '../db/session.mjs';
 import { FORMAT, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent } from '../loads.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { writeOut } from '../out-file.mjs';
-import { runPlan, skippedWarnings } from './execute.mjs';
+import { type PlanCount, runPlan, skippedWarnings } from './execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
+import type { inferenceSettings } from '@axioth/core/inference';
+
+interface LoadValues { only?: string[]; store?: string; 'allow-partial'?: boolean }
+export interface PrepareOptions {
+  found: Parameters<typeof modelPartsOf>[0];
+  mappings: Parameters<typeof fileHashes>[0];
+  base: string;
+  limitRows?: number;
+  values?: LoadValues;
+}
+interface LoadReport { stage?: string; attempts?: number }
+export interface MaterializeOptions {
+  prepared: ReturnType<typeof prepareLoad>;
+  conn: Connection & Partial<Pick<ResolvedConnection, 'name' | 'source'>>;
+  dir: string;
+  inferring: ReturnType<typeof inferenceSettings>;
+  values?: LoadValues;
+  timeout?: number;
+  keep?: number;
+  job?: {
+    report?: LoadReport;
+    local?: { signal: AbortSignal; emptyAsNull?: boolean; snapshot?: (id: string) => unknown };
+    connect(open: () => Promise<Session>): Promise<Session>;
+  } | null;
+  console?: { log(message: string): void; error(message: string): void };
+}
+
 // Execution has no dependency on Workspace credentials, publishing or file discovery.
-export function prepareLoad({ found, mappings, base, limitRows, values = {} }) {
+export function prepareLoad({ found, mappings, base, limitRows, values = {} }: PrepareOptions) {
   const { files: modelFiles_, hash: modelHash } = modelPartsOf(found);
 
   const mapping = readR2rml(mappings);
@@ -27,12 +54,12 @@ export function prepareLoad({ found, mappings, base, limitRows, values = {} }) {
   if (!modelFiles_.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 적재했습니다.');
 
   const logical = mapping.maps.map(m => m.logical);
-  const tables = [...new Set(logical.map(l => l.table).filter(Boolean))];
-  const queries = new Set(logical.map(l => l.sql).filter(Boolean)).size;
+  const tables = [...new Set(logical.filter(l => 'table' in l).map(l => l.table).filter(Boolean))];
+  const queries = new Set(logical.filter(l => 'sql' in l).map(l => l.sql).filter(Boolean)).size;
   return { mappings, base, limitRows, steps, warnings, modelFiles_, modelHash, tables, queries };
 }
 
-export async function materialize({ prepared, conn, dir, inferring, values = {}, timeout, keep, job, console = { log() {}, error() {} } }) {
+export async function materialize({ prepared, conn, dir, inferring, values = {}, timeout, keep, job, console = { log() {}, error() {} } }: MaterializeOptions) {
   const report = job?.report ?? {};
   const local = job?.local;
   const { mappings, base, limitRows, steps, warnings, modelFiles_, modelHash } = prepared;
@@ -42,7 +69,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
   const store = await openStore(kind);
   report.stage = 'lock';
   const unlock = await lock(dir);
-  let made = null, session = null, id = null;
+  let made = null, session: Session | null = null, id = null;
   try {
     const stale = await cleanCandidates(dir);
     if (stale) console.error(`지난번에 만들다 만 적재본 ${stale}개를 치웠습니다.`);
@@ -59,22 +86,23 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       session = job ? await job.connect(open) : await open();
       report.stage = 'read';
     } catch (e) {
-      throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e.message}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
+      throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e instanceof Error ? e.message : String(e)}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
     }
 
     // 1. 원본 사실: 실행기가 낸 쿼드를 이 적재본의 그래프로 옮겨 쓴다. 빈 노드 이름에는 적재본 ID를 붙여 다른 적재본과 겹치지 않게 한다.
-    const graph = { type: 'iri', value: dataGraph(id) };
+    const graph: Term = { type: 'iri', value: dataGraph(id) };
     const scope = id.replace(/[^A-Za-z0-9]/g, '') + '_';
-    const scoped = (t) => (t.type === 'blank' ? { type: 'blank', value: scope + t.value } : t);
+    const scoped = (t: Term): Term => (t.type === 'blank' ? { type: 'blank', value: scope + t.value } : t);
     const hash = createHash('sha256');
     let bytes = 0;
     const started = Date.now();
     let counts;
     try {
-      counts = await writeOut(made.data, (write) => runPlan(session, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, { signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
+      const active = session;
+      counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, { signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
     } catch (e) {
-      if (e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 적재하세요.`);
-      throw new Error(scrub(e.message, conn.password));
+      if (e instanceof Error && 'code' in e && e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 적재하세요.`);
+      throw new Error(scrub(e instanceof Error ? e.message : String(e), conn.password));
     }
     const asOf = session.asOf;
     await session.close();
@@ -108,7 +136,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
     warnings.push(...inferred.warnings);
 
     // TriplesMap마다: 행 수는 그 맵의 논리 테이블에서 읽은 것, 쿼드 수는 조인 단계까지 합친 것.
-    const maps = [];
+    const maps: PlanCount[] = [];
     for (const c of counts) { const m = maps.find((x) => x.map === c.map); if (m) m.quads += c.quads; else maps.push({ ...c }); }
     const manifest = {
       format: FORMAT, id, asOf, createdAt: new Date().toISOString(),
@@ -125,8 +153,8 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       data: { bytes, sha256: hash.digest('hex') },
       seconds: Math.round((Date.now() - started) / 100) / 10,
       warnings,
+      ...(local?.emptyAsNull ? { emptyAsNull: true } : {}),
     };
-    if (local?.emptyAsNull) manifest.emptyAsNull = true;
     local?.signal.throwIfAborted();
     if (local && inferred.inference.capped) throw new Error('partial');
     await made.commit(manifest);

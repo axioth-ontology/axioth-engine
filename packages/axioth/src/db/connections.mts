@@ -3,21 +3,32 @@
 import { join } from 'node:path';
 import { configDir, readJson, writeSecret } from '../config.mjs';
 
+export interface Connection {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  ssl: string;
+  password?: string;
+}
+export type SavedConnection = Connection & { savedAt: string };
+export type ResolvedConnection = Connection & { name: string | null; source: string; passwordFrom: string };
+
 const FILE = 'connections.json';
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1']);
 export const SSL_MODES = ['disable', 'require', 'verify'];
 
-export function checkName(name) {
+export function checkName(name: string) {
   if (!NAME.test(name ?? '')) throw new Error('연결 이름은 영문자, 숫자, -, _ 로 40자까지 적습니다. 예: axioth db add main');
   return name;
 }
 
 /** 암호화를 적지 않았을 때: 내 컴퓨터면 끄고, 그 밖에는 인증서까지 확인한다. */
-export const defaultSsl = (host) => (LOOPBACK.has(host) ? 'disable' : 'verify');
+export const defaultSsl = (host: string) => (LOOPBACK.has(host) ? 'disable' : 'verify');
 
 /** postgres://사용자:비밀번호@호스트:포트/DB?sslmode=… 를 항목으로 나눈다. */
-export function fromUrl(value) {
+export function fromUrl(value: string) {
   let u;
   try { u = new URL(String(value).trim()); } catch { u = null; }
   if (!u || !/^postgres(ql)?:$/.test(u.protocol) || !u.hostname) throw new Error('연결 주소는 postgres://사용자@호스트:포트/DB 꼴이어야 합니다.');
@@ -33,16 +44,15 @@ export function fromUrl(value) {
   };
 }
 
-/** @returns {Promise<Record<string, { host: string, port: number, database: string, user: string, ssl: string, password?: string, savedAt: string }>>} */
-export async function loadConnections() {
-  return (await readJson(join(configDir(), FILE))) ?? {};
+export async function loadConnections(): Promise<Record<string, SavedConnection>> {
+  return (await readJson<Record<string, SavedConnection>>(join(configDir(), FILE))) ?? {};
 }
-export async function saveConnection(name, conn) {
+export async function saveConnection(name: string, conn: Connection) {
   const all = await loadConnections();
   all[checkName(name)] = { ...conn, savedAt: new Date().toISOString() };
   return writeSecret(FILE, all);
 }
-export async function removeConnection(name) {
+export async function removeConnection(name: string) {
   const all = await loadConnections();
   if (!Object.hasOwn(all, name)) return false;
   delete all[name];
@@ -53,14 +63,13 @@ export async function removeConnection(name) {
 /**
  * 쓸 연결을 정한다. 이름을 주면 저장한 연결, 안 주면 AXIOTH_PG_URL, 그것도 없으면 하나뿐인 저장 연결이다.
  * 저장한 비밀번호가 없으면 PGPASSWORD를 쓴다(그것도 없으면 드라이버가 ~/.pgpass를 찾는다).
- * @returns {Promise<{ name: string | null, source: string, host: string, port: number, database: string, user: string, ssl: string, password?: string, passwordFrom: string }>}
  */
-export async function resolveConnection(name, env = process.env) {
+export async function resolveConnection(name?: string | null, env: NodeJS.ProcessEnv = process.env): Promise<ResolvedConnection> {
   let conn, source;
   if (!name && env.AXIOTH_PG_URL) {
     const u = fromUrl(env.AXIOTH_PG_URL);
     if (!u.database || !u.user) throw new Error('AXIOTH_PG_URL에 사용자와 DB 이름이 있어야 합니다.');
-    conn = { ...u, ssl: u.ssl ?? defaultSsl(u.host) };
+    conn = { ...u, user: u.user, database: u.database, ssl: u.ssl ?? defaultSsl(u.host) };
     source = 'AXIOTH_PG_URL';
   } else {
     const all = await loadConnections();
@@ -79,7 +88,7 @@ export async function resolveConnection(name, env = process.env) {
 }
 
 /** 사람에게 보여 줄 접속 대상. 비밀번호는 넣지 않는다. */
-export const describe = (c) => `${c.user}@${c.host}:${c.port}/${c.database}`;
+export const describe = (c: Pick<Connection, 'user' | 'host' | 'port' | 'database'>) => `${c.user}@${c.host}:${c.port}/${c.database}`;
 
 /** 오류 글에 비밀번호가 섞여 나가지 않게 가린다(드라이버는 넣지 않지만 한 번 더 막는다). */
-export const scrub = (text, password) => (password ? String(text).split(password).join('***') : String(text));
+export const scrub = (text: unknown, password?: string) => (password ? String(text).split(password).join('***') : String(text));

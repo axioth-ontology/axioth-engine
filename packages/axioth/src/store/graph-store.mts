@@ -1,3 +1,34 @@
+import type { RulePlan, Derivation } from './derive.mjs';
+import type { Term } from '@axioth/core/inference';
+import type { Quad } from 'oxigraph';
+
+export type Binding = Record<string, Term>;
+export interface AskJSON { boolean: boolean }
+export interface SelectJSON { head: { vars: string[] }; results: { bindings: Binding[] } }
+export type QueryResult =
+  | { form: 'SELECT'; variables: string[]; rows: Binding[]; truncated?: boolean }
+  | { form: 'ASK'; value: boolean }
+  | { form: 'CONSTRUCT' | 'DESCRIBE'; ntriples: string };
+export interface StoreFiles { data: string; model?: string | null; derived?: string | null }
+export interface StoreView {
+  query(sparql: string): boolean | string | Quad[] | Map<string, { termType: string; value: string }>[];
+  dump(): string;
+}
+export interface GraphStore {
+  kind: 'native' | 'wasm';
+  engine: string;
+  put(id: string, files: StoreFiles, options?: { index?: string | null }): Promise<void>;
+  seal(id: string): Promise<void>;
+  has(id: string): boolean;
+  count(id: string, graph: string): Promise<number>;
+  query(id: string, sparql: string, options?: { graphs?: string[]; maxRows?: number }): Promise<QueryResult>;
+  derive(id: string, plan: RulePlan & { graphs: { data: string; model: string | null; derived: string } }): Promise<Derivation>;
+  view(id: string, options?: { graphs?: string[] }): StoreView | Promise<StoreView>;
+  dump(id: string, graph: string, write: (text: string) => void | Promise<void>): Promise<number>;
+  remove(id: string): Promise<void>;
+  close(): Promise<void>;
+}
+
 // GraphStore: 적재본을 넣고, 질의하고, 지우고, 세는 저장소의 약속. 뒤에 어떤 엔진이 있든 명령은 이 약속만 쓴다.
 //
 //   put(id, files, { index? })  적재본 하나를 넣는다. files: { data, model?, derived? } (N-Quads 파일 경로)
@@ -30,43 +61,43 @@ import { join } from 'node:path';
 import { readJson } from '../config.mjs';
 
 /** 적재본의 그래프 이름. */
-export const dataGraph = (id) => `urn:axioth:load:${id}:data`;
-export const modelGraph = (hash) => `urn:axioth:model:${hash}`;
-export const derivedGraph = (id) => `urn:axioth:load:${id}:derived`;
+export const dataGraph = (id: string) => `urn:axioth:load:${id}:data`;
+export const modelGraph = (hash: string) => `urn:axioth:model:${hash}`;
+export const derivedGraph = (id: string) => `urn:axioth:load:${id}:derived`;
 /** SHACL 검증에만 쓰는 임시 그래프: 계층 규칙만으로 얻은 사실. 파일로 남기지 않는다. */
-export const shaclGraph = (id) => `urn:axioth:load:${id}:shacl`;
+export const shaclGraph = (id: string) => `urn:axioth:load:${id}:shacl`;
 
 export const KINDS = ['wasm', 'native'];
 
-/** @param {string} [kind] @param {{ scratch?: string }} [options] scratch: 디스크 저장소가 잠깐 쓰는 폴더의 이름에 넣을 말. 이 저장소를 닫지 못하고 끝낼 수 있는 쪽이 정해 두고 dropScratch로 치운다 */
-export async function openStore(kind = 'wasm', { scratch } = {}) {
+/** paramscratch: 디스크 저장소가 잠깐 쓰는 폴더의 이름에 넣을 말. 이 저장소를 닫지 못하고 끝낼 수 있는 쪽이 정해 두고 dropScratch로 치운다 */
+export async function openStore(kind = 'wasm', { scratch }: { scratch?: string } = {}): Promise<GraphStore> {
   if (kind === 'wasm') return (await import('./wasm.mjs')).wasmStore();
   if (kind === 'native') return (await import('./native.mjs')).nativeStore({ tag: scratch });
   throw new Error(`저장소의 종류는 ${KINDS.join('이나 ')}입니다: ${kind}`);
 }
 
-/** 그 말로 만든 폴더를 치운다. @param {string} dir 적재본 보관 폴더 @param {string} scratch */
-export async function dropScratch(dir, scratch) {
+/** 그 말로 만든 폴더를 치운다. @param dir 적재본 보관 폴더 @param scratch */
+export async function dropScratch(dir: string, scratch: string) {
   const loads = join(dir, 'loads');
   for (const name of await readdir(loads).catch(() => [])) if (name.startsWith(`.scratch-${process.pid}-${scratch}-`)) await rm(join(loads, name), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 }
 
 /** 이 적재본을 만든 저장소의 종류. */
-export const kindOf = (manifest) => (/\(native\)$/.test(manifest?.store ?? '') ? 'native' : 'wasm');
+export const kindOf = (manifest: { store?: string } | null | undefined) => (/\(native\)$/.test(manifest?.store ?? '') ? 'native' : 'wasm');
 
 const CHOICE = 'store.json';
-/** 이 프로젝트의 새 적재본을 만들 저장소(axioth store use). 이 컴퓨터의 자료 폴더에 적는다: 실행 파일은 컴퓨터마다 따로 설치하므로 팀이 나누는 설정이 아니다. @returns {Promise<string | null>} */
-export async function storeChoice(dir) {
-  const kind = (await readJson(join(dir, CHOICE)).catch(() => null))?.use;
-  return KINDS.includes(kind) ? kind : null;
+/** 이 프로젝트의 새 적재본을 만들 저장소(axioth store use). 이 컴퓨터의 자료 폴더에 적는다: 실행 파일은 컴퓨터마다 따로 설치하므로 팀이 나누는 설정이 아니다. */
+export async function storeChoice(dir: string): Promise<string | null> {
+  const kind = (await readJson<{ use?: string }>(join(dir, CHOICE)).catch(() => null))?.use;
+  return kind && KINDS.includes(kind) ? kind : null;
 }
-export async function setStoreChoice(dir, use) {
+export async function setStoreChoice(dir: string, use: string) {
   const tmp = join(dir, `${CHOICE}.${process.pid}.tmp`);
   await writeFile(tmp, JSON.stringify({ use }, null, 2) + '\n');
   await rename(tmp, join(dir, CHOICE));
 }
 /** 새 적재본에 쓸 저장소: 명령에 적은 것, 이 프로젝트에 정해 둔 것, 그다음은 fallback. */
-export async function chooseStore(dir, given, fallback = 'wasm') {
+export async function chooseStore(dir: string, given?: string, fallback = 'wasm') {
   if (given !== undefined && !KINDS.includes(given)) throw new Error(`--store는 ${KINDS.join('이나 ')}입니다.`);
   return given ?? await storeChoice(dir) ?? fallback;
 }
@@ -75,8 +106,8 @@ export async function chooseStore(dir, given, fallback = 'wasm') {
  * 내장 저장소로 이만큼을 넘는 사실(원본과 파생)을 담으면 디스크 저장소를 알려 준다. 실측에서 정한 수다(docs/adr/0036): 이 크기부터 질의 하나마다 다시 읽는 데 몇 초와 메모리 1GB 가까이가 든다.
  */
 export const LARGE = 1_000_000;
-/** 큰 적재를 만났을 때의 한 줄. 스스로 바꾸거나 내려받지 않는다. @param {string} command 디스크 저장소로 만드는 명령 */
-export async function largeHint(kind, facts, command) {
+/** 큰 적재를 만났을 때의 한 줄. 스스로 바꾸거나 내려받지 않는다. @param command 디스크 저장소로 만드는 명령 */
+export async function largeHint(kind: string, facts: number, command: string) {
   if (kind !== 'wasm' || facts < LARGE) return null;
   const { engineState } = await import('./engine.mjs');
   const installed = await engineState().then((s) => s.state === 'ok', () => false);

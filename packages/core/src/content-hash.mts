@@ -16,14 +16,14 @@ const CREATED = /^(<[^<>\s]*> a owl:Ontology ;\n(?:[ \t][^\n]* ;\n)*?[ \t]+dcter
  * 해시를 세는 글: 맨 앞의 BOM을 떼고, CRLF를 LF로 바꾸고, 온톨로지 머리의 만든 날짜를 빈 글("")로 바꾼다.
  * @param {string} text 파일의 글(UTF-8로 읽은 것)
  */
-export const contentText = (text) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(CREATED, '$1""');
+export const contentText = (text: string) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(CREATED, '$1""');
 
 /**
  * 내용 해시: "axioth-content/1:" 뒤에 contentText의 UTF-8 바이트의 SHA-256(소문자 16진수).
  * 앞의 규칙 이름이 다른 두 값은 견줄 수 없다(다르다는 뜻이 아니다).
  * @param {string} text @returns {Promise<string>}
  */
-export async function contentHash(text) {
+export async function contentHash(text: string) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(contentText(text)));
   return `${CONTENT_RULE}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }

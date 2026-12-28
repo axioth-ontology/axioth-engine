@@ -14,7 +14,7 @@ export const BWRAP = ['/usr/bin/bwrap', '/bin/bwrap'].find((p) => process.platfo
  *   read: 읽기만 되게 붙일 것, write: 쓰기도 되게 붙일 것(바깥의 자리, 안의 자리). dirs: 안에 만들 빈 폴더.
  * @returns {string[]} bwrap의 인자
  */
-export function isolated({ read, write = [], dirs = [], env, cwd, command }) {
+export function isolated({ read, write = [], dirs = [], env, cwd, command }: { read: string[][], write?: string[][], dirs?: string[], env: Record<string, string>, cwd: string, command: string[] }) {
   return ['--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--clearenv', ...Object.entries(env).flatMap(([k, v]) => ['--setenv', k, v]),
     '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--perms', '1777', '--dir', '/tmp', ...dirs.flatMap((d) => ['--dir', d]),

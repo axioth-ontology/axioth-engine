@@ -1,3 +1,31 @@
+import type { GraphHost } from '../serve/graph-host.mjs';
+import type { ProjectFile, ProjectSettings } from '../project.mjs';
+import type { ReportRow, RunReport } from '@axioth/core/cq/run.mjs';
+import type { TriplesMap } from '@axioth/core/r2rml-plan';
+import type { Term } from '@axioth/core/inference';
+
+interface ToolOptions {
+  root: string;
+  dir: string;
+  graph: Pick<GraphHost, 'ask' | 'current'>;
+  version?: string;
+  transport?: string;
+  allowRows?: boolean;
+  now?: () => Date;
+}
+export interface ToolReply {
+  content: { type: 'text', text: string }[];
+  structuredContent: { notice: string, guidance: string[], data: unknown };
+  isError?: boolean;
+}
+type Report = RunReport & Record<string, unknown>;
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((m: unknown) => typeof m === 'string');
+const errorText = (e: unknown) => String(record(e) ? e.message ?? e : e);
+function loadFrom(loaded: unknown) {
+  return record(loaded) && record(loaded.load) ? loaded.load : null;
+}
+
 // MCP 도구: 에이전트(사용자가 자기 구독으로 쓰는 LLM)가 이 컴퓨터의 모델과 그래프를 읽는 길. 모두 읽기다.
 //
 //   행 값을 돌려주는 도구(axioth_query, axioth_get_entity, axioth_explain, axioth_db_sample)와 판정의 값은 기본으로 꺼져 있다.
@@ -53,7 +81,7 @@ Every answer has three parts: "notice", "guidance" (written by axioth) and "data
 
 Caveats to carry into your answers: a load marked "sample" holds only the first rows of each table, so counts and joins are incomplete; a load marked "partial" has incomplete inference; counts include inferred facts unless you query with scope "asserted". All tools are read-only: you cannot load, publish or delete anything.`;
 
-const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const str = (description: string, extra = {}) => ({ type: 'string', description, ...extra });
 const TERM_SCHEMA = { type: 'object', description: 'An RDF term in SPARQL JSON form.', properties: { type: { type: 'string', enum: ['uri', 'literal'] }, value: { type: 'string' }, datatype: { type: 'string' }, 'xml:lang': { type: 'string' } }, required: ['type', 'value'], additionalProperties: false };
 const ROWS_NOTE = ' Returns values from the data, so it is disabled unless the user enabled row values.';
 
@@ -72,7 +100,7 @@ const metricActions = {
 };
 const metricTools = Object.entries(metricActions).map(([name, [action, title, text]]) => {
   const rows = ['calculate', 'explain'].includes(action);
-  const properties = action === 'list' ? {} : { id: str('Confirmed metric ID'), version: { type: 'integer', minimum: 1 } };
+  const properties: Record<string, object> = action === 'list' ? {} : { id: str('Confirmed metric ID'), version: { type: 'integer', minimum: 1 } };
   if (rows) properties.dimensions = { type: 'object', additionalProperties: { type: 'string' } };
   if (rows) properties.period = {
     type: 'object', description: 'Required only for ratio formulas. Inclusive calendar dates, up to 366 days. Use dimensions {} when none are declared.',
@@ -125,19 +153,21 @@ export const TOOLS = [
 /** 도구가 스스로 설명할 수 있는 잘못(틀린 인자, 적재본 없음 …). 글은 우리가 쓴 것만 담는다. */
 class ToolProblem extends Error {
   /** @param {string} message @param {string[]} [guidance] 우리가 쓴 안내 @param {string} [detail] 파일이나 엔진이나 DB가 낸 글. 자료 자리(data.error)에만 싣는다 */
-  constructor(message, guidance = [], detail) { super(message); this.guidance = guidance; this.detail = detail; }
+  guidance: string[];
+  detail?: string;
+  constructor(message: string, guidance: string[] = [], detail?: string) { super(message); this.guidance = guidance; this.detail = detail; }
 }
 
 /**
  * 프로젝트 설정의 mcp 항목(행 상한, 가릴 열)을 읽어 정해진 꼴로. 행 값을 켜는 것은 여기서 정하지 않는다.
  * @param {object} [config] .axioth/project.json의 mcp @param {{ allowRows?: boolean }} [flags] allowRows: 사람이 켰는가(명령줄이나 axioth mcp rows on)
  */
-export function mcpSettings(config = {}, flags = {}) {
-  if (config === null || typeof config !== 'object' || Array.isArray(config)) throw new Error('프로젝트 설정의 mcp는 { maxRows, mask } 꼴입니다.');
+export function mcpSettings(config: unknown = {}, flags: { allowRows?: boolean } = {}) {
+  if (!record(config) || Array.isArray(config)) throw new Error('프로젝트 설정의 mcp는 { maxRows, mask } 꼴입니다.');
   const maxRows = config.maxRows ?? ROWS.default;
-  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > ROWS.max) throw new Error(`mcp.maxRows는 1에서 ${ROWS.max} 사이의 정수입니다.`);
+  if (typeof maxRows !== 'number' || !Number.isInteger(maxRows) || maxRows < 1 || maxRows > ROWS.max) throw new Error(`mcp.maxRows는 1에서 ${ROWS.max} 사이의 정수입니다.`);
   const mask = config.mask ?? [];
-  if (!Array.isArray(mask) || mask.some((m) => typeof m !== 'string' || !m)) throw new Error('mcp.mask는 가릴 열 이름(또는 테이블.열, 속성 IRI)의 목록입니다.');
+  if (!strings(mask) || mask.some((m) => !m)) throw new Error('mcp.mask는 가릴 열 이름(또는 테이블.열, 속성 IRI)의 목록입니다.');
   // 켜는 스위치는 프로젝트 설정에서 읽지 않는다: 그 파일은 에이전트가 고칠 수 있다. 명령줄(--allow-rows)이나 `axioth mcp rows on`(자료 폴더에 적힌다)으로만 켠다.
   return { allowRows: flags.allowRows === true, maxRows, mask, ignoredProjectSwitch: config.allowRows === true };
 }
@@ -152,7 +182,7 @@ export const PROJECT_SWITCH_NOTE = '프로젝트 설정의 mcp.allowRows는 읽�
  * 속성 IRI로 적은 항목은 보지 않는다. DB에 붙지 못하면 checked: false.
  * @param {{ db?: string, mask: string[] }} options @returns {Promise<{ checked: boolean, unknown: string[] }>}
  */
-export async function unknownMasks({ db, mask }) {
+export async function unknownMasks({ db, mask }: { db?: string | null, mask: string[] }) {
   const names = mask.filter((m) => !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(m));
   if (!names.length) return { checked: true, unknown: [] };
   if (!db) return { checked: false, unknown: [] };
@@ -161,7 +191,7 @@ export async function unknownMasks({ db, mask }) {
     session = await openReadOnly(await resolveConnection(db));
     const schema = await readSchema(session, {});
     const columns = schema.tables.flatMap((t) => t.columns.map((c) => ({ table: t.name, schema: t.schema, column: c.name })));
-    const known = (m) => { const parts = m.split('.'); const column = parts.at(-1), table = parts.at(-2), sch = parts.at(-3); return columns.some((c) => c.column === column && (!table || c.table === table) && (!sch || c.schema === sch)); };
+    const known = (m: string) => { const parts = m.split('.'); const column = parts.at(-1), table = parts.at(-2), sch = parts.at(-3); return columns.some((c) => c.column === column && (!table || c.table === table) && (!sch || c.schema === sch)); };
     return { checked: true, unknown: names.filter((m) => !known(m)) };
   } catch {
     return { checked: false, unknown: [] };
@@ -179,32 +209,33 @@ export const ROWS_WARNING = '행 값을 내주도록 켰습니다. 질의 결과
  *   root: 프로젝트 폴더. dir: 적재본 보관 폴더(감사 기록도 여기에 쓴다). allowRows: 명령줄에서 켰는가
  * @returns {{ tools: typeof TOOLS, call: (name: string, args: object) => Promise<object>, settings: () => Promise<ReturnType<typeof mcpSettings>> }}
  */
-export function createTools({ root, dir, graph, version, transport, allowRows, now = () => new Date() }) {
+export function createTools({ root, dir, graph, version, transport, allowRows, now = () => new Date() }: ToolOptions) {
   // 행 값: 명령줄에서 켰거나, 사람이 `axioth mcp rows on`으로 켜 두었거나. 스위치는 부를 때마다 읽는다(끄면 바로 꺼진다).
   const settings = async () => { const s = await readSettings(root); return { ...mcpSettings(s.mcp, { allowRows: allowRows === true || await rowsSwitch(dir) }), project: s }; };
-  const folderOf = (s) => resolve(root, s.dir ?? '.');
-  const answer = (data, guidance = []) => { const body = { notice: NOTICE, guidance, data }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body }; };
+  type Settings = Awaited<ReturnType<typeof settings>>;
+  const folderOf = (s: ProjectSettings) => resolve(root, s.dir ?? '.');
+  const answer = (data: unknown, guidance: string[] = []): ToolReply => { const body = { notice: NOTICE, guidance, data }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body }; };
   // 에이전트로 나가는 오류는 모두 여기를 지난다: 파일이나 엔진이 낸 글에서 이 컴퓨터의 경로를 떼고, 길이를 묶는다(먼저 자르면 잘린 경로가 남는다).
-  const problem = (message, guidance = [], detail) => { const body = { notice: NOTICE, guidance: [message, ...guidance], data: detail ? { error: withoutPaths(detail, [root, dir]).slice(0, 300) } : null }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body, isError: true }; };
+  const problem = (message: string, guidance: string[] = [], detail?: string): ToolReply => { const body = { notice: NOTICE, guidance: [message, ...guidance], data: detail ? { error: withoutPaths(detail, [root, dir]).slice(0, 300) } : null }; return { content: [{ type: 'text', text: JSON.stringify(body, null, 1) }], structuredContent: body, isError: true }; };
   /** 감사 기록: 언제, 어느 전송으로, 무슨 도구가, 몇 행을 돌려줬는가. 인자와 값은 적지 않는다. */
-  const audit = (entry) => appendFile(join(dir, 'mcp-audit.jsonl'), JSON.stringify({ at: now().toISOString(), transport, ...entry }) + '\n', { mode: 0o600 }).catch(() => {});
+  const audit = (entry: { tool: string, outcome: string, rows: number, ms?: number }) => appendFile(join(dir, 'mcp-audit.jsonl'), JSON.stringify({ at: now().toISOString(), transport, ...entry }) + '\n', { mode: 0o600 }).catch(() => {});
 
   const noLoad = () => new ToolProblem('There is no load yet: the local graph is empty.', ['Ask the user to run "axioth load" in the project folder, then try again.']);
-  const ask = async (op, args) => {
+  const ask = async <K extends 'model' | 'query' | 'explain'>(op: K, args: Parameters<GraphHost['ask']>[1]) => {
     try { return await graph.ask(op, args); } catch (e) {
       if (e instanceof NoLoad) throw noLoad();
       if (e instanceof Timeout) throw new ToolProblem('The query ran past the time limit and was stopped.', ['Narrow the query (add a class or a LIMIT) and try again.']);
       throw e;
     }
   };
-  const loadCaveats = (load) => [
+  const loadCaveats = (load: { sample?: boolean, partial?: boolean } | null) => [
     ...(load?.sample ? ['This load is a SAMPLE: only the first rows of each table were read. Counts and joins are incomplete; say so in your answer.'] : []),
     ...(load?.partial ? ['Inference stopped at a limit on this load: inferred facts are incomplete.'] : []),
   ];
 
   // DB: 프로젝트 설정이 이름으로 가리킨 연결만, 한 번에 하나씩 연다.
   let dbBusy = false;
-  async function withDb(s, work) {
+  async function withDb<T>(s: Settings, work: (session: Awaited<ReturnType<typeof openReadOnly>>) => Promise<T>) {
     if (!s.project.db) throw new ToolProblem('This project has no database connection set.', ['The user can save one with "axioth db add <name>" and name it in .axioth/project.json ("db": "<name>").']);
     if (dbBusy) throw new ToolProblem('Another database request is still running.', ['Try again when it has finished.']);
     dbBusy = true;
@@ -217,27 +248,27 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
         if (e instanceof ToolProblem) throw e;
         // DB가 낸 오류 글에는 식별자가 들어 있을 수 있다. 비밀번호는 지우고 첫 줄만 쓴다.
         // 값이 꺼져 있으면 그 글도 싣지 않는다(오류 글에 행의 값이 섞여 나오는 일이 없게).
-        throw new ToolProblem('The database refused the request.', [s.allowRows ? 'The database\'s own message is in data.error: it may quote values from the data.' : 'The user can run the matching "axioth db" command in a terminal to see the reason.'], s.allowRows ? scrub(String(e.message).split('\n')[0], conn.password) : undefined);
+        throw new ToolProblem('The database refused the request.', [s.allowRows ? 'The database\'s own message is in data.error: it may quote values from the data.' : 'The user can run the matching "axioth db" command in a terminal to see the reason.'], s.allowRows ? scrub(errorText(e).split('\n')[0], conn.password) : undefined);
       } finally { await session.close(); }
     } finally { dbBusy = false; }
   }
 
   /** 프로젝트 폴더의 파일과, Workspace에 올라갈 때의 이름(판정의 기준과 견주려면 같은 이름이어야 한다). */
-  async function filesOf(s) {
+  async function filesOf(s: Settings) {
     const folder = folderOf(s.project);
-    const files = (await projectFiles(folder, MODEL_KINDS).catch((e) => { if (e.code === 'ENOENT') return []; throw e; })).map((f) => ({ ...f, sha256: sha256(f.text) }));
+    const files = (await projectFiles(folder, MODEL_KINDS).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return []; throw e; })).map((f) => ({ ...f, sha256: sha256(f.text) }));
     const prefix = uploadPrefix(s.project.link, folder);
     return { folder, files, named: files.map((f) => ({ ...f, path: prefix + f.path, kind: kindOf(f.path, f.text) })) };
   }
-  const currentLoad = () => graph.current().catch((e) => { if (e instanceof NoLoad) return null; throw e; });
+  const currentLoad = () => graph.current().catch((e: unknown) => { if (e instanceof NoLoad) return null; throw e; });
 
   /** 질문 실행을 따로 띄운다(run-questions.mjs. 사람의 실행 기록을 쓰지 못한다): 질의가 이 프로세스를 잡지 않고, 오래 걸리면 끊을 수 있다. 아무것도 쓰지 않는다. */
   let cqBusy = false;
-  function runCqs(inputs, extra, s) {
+  function runCqs(inputs: string, extra: string[], s: Settings) {
     // 한 번에 하나만: 실행마다 프로세스 하나가 그래프를 통째로 읽는다.
     if (cqBusy) return Promise.reject(new ToolProblem('The questions are already being run.', ['Wait for that call to answer.']));
     cqBusy = true;
-    return new Promise((done, fail) => {
+    return new Promise<Report>((done, fail) => {
       const child = spawn(process.execPath, [runner, inputs, '--json', '--no-save', ...extra], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '', err = '';
       const timer = setTimeout(() => { child.kill('SIGKILL'); fail(new ToolProblem('Running the questions took longer than 5 minutes and was stopped.')); }, 300_000);
@@ -255,41 +286,45 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     }).finally(() => { cqBusy = false; });
   }
   /** 판정 보고서에서 에이전트에게 줄 부분. 값은 켜져 있고 보고서에 들어 있을 때만 남기고, 그때도 답마다 상한까지만. */
-  function verdictView(report, s) {
+  function verdictView(report: Report, s: Settings) {
     // 꺼져 있으면 보고서가 스스로 뭐라고 적었든(values: omitted) 믿지 않고 항상 걸러 낸다: 아는 항목만 남는다.
     const body = s.allowRows ? report : withoutValues(report);
     let rows = 0;
-    const cut = (r) => {
+    const cut = (r: ReportRow) => {
       if (!Array.isArray(r.actual)) return r;
       rows += Math.min(r.actual.length, s.maxRows);
-      return { ...r, actual: r.actual.slice(0, s.maxRows), ...(r.actual.length > s.maxRows ? { actualTruncated: true } : {}), ...(r.difference && !r.difference.boolean ? { difference: { ...r.difference, extra: r.difference.extra.slice(0, s.maxRows) } } : {}) };
+      return { ...r, actual: r.actual.slice(0, s.maxRows), ...(r.actual.length > s.maxRows ? { actualTruncated: true } : {}), ...(r.difference && 'extra' in r.difference && r.difference.extra ? { difference: { ...r.difference, extra: r.difference.extra.slice(0, s.maxRows) } } : {}) };
     };
     // 기대한 답도 값이다(질문 목록에 사람이 적어 둔 것). 꺼져 있으면 몇 개인지만 준다.
-    const veil = (r) => (s.allowRows ? r : { ...r, expected: Array.isArray(r.expected) ? { count: r.expected.length } : r.expected === null || r.expected === undefined ? null : { kind: 'boolean' } });
+    const veil = (r: ReturnType<typeof cut>) => (s.allowRows ? r : { ...r, expected: Array.isArray(r.expected) ? { count: r.expected.length } : r.expected === null || r.expected === undefined ? null : { kind: 'boolean' } });
     const results = body.results.map(cut).map(veil);
     const counts = { pass: 0, fail: 0, error: 0, todo: 0 };
-    for (const r of body.results) counts[outcomeOf(r)]++;
+    for (const r of body.results) {
+      const outcome = outcomeOf(r);
+      if (outcome !== 'none') counts[outcome]++;
+    }
     return { rows, view: {
       checkedAt: body.checkedAt ?? null, engine: body.engine ?? null, values: body.values === 'included' && s.allowRows ? 'included' : 'omitted',
-      inference: body.inference ?? null, load: body.loaded?.load ?? null, shacl: body.shacl ?? null, counts, results,
+      inference: body.inference ?? null, load: loadFrom(body.loaded), shacl: body.shacl ?? null, counts, results,
       ...(body.inferenceCompare ? { dependsOnInference: body.inferenceCompare.dependsOnInference } : {}), ...(body.warnings ? { warnings: body.warnings } : {}),
     } };
   }
 
   const metrics = metricService(dir, graph);
-  const handlers = {
-    ...Object.fromEntries(Object.entries(metricActions).map(([name, [action]]) => [name, async (args, s) => {
+  type Handler = (args: Record<string, unknown>, settings: Settings) => Promise<{ data: unknown, rows?: number, guidance?: string[] }>;
+  const handlers: Record<string, Handler> = {
+    ...Object.fromEntries(Object.entries(metricActions).map(([name, [action]]) => [name, async (args: Record<string, unknown>, s: Settings) => {
       try {
         const data = await metrics(action, args, { mcp: true, mask: s.mask, maxRows: s.maxRows });
-        if (!data.source) return { data };
+        if (!('source' in data)) return { data };
         return { data, rows: data.source.count, guidance: [
           'source.count counts matching subjects, not necessarily distinct dates or independent observations.',
           ...ANALYSIS_GUIDANCE,
         ] };
       } catch (e) {
         if (e instanceof NoLoad) throw noLoad();
-        if (e.error === 'no_match') throw new ToolProblem('Metric request refused: no_match', ['No matching observations. Do not report zero.']);
-        if (e.status && e.error) throw new ToolProblem('Metric request refused: ' + e.error);
+        if (record(e) && e.error === 'no_match') throw new ToolProblem('Metric request refused: no_match', ['No matching observations. Do not report zero.']);
+        if (record(e) && e.status && e.error) throw new ToolProblem('Metric request refused: ' + e.error);
         throw e;
       }
     }])),
@@ -308,12 +343,12 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     },
     async axioth_describe_model(args, s) {
       const limit = args.limit ?? 300;
-      if (!Number.isInteger(limit) || limit < 1 || limit > 2000) throw new ToolProblem('"limit" must be an integer from 1 to 2000.');
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 2000) throw new ToolProblem('"limit" must be an integer from 1 to 2000.');
       if (args.search !== undefined && typeof args.search !== 'string') throw new ToolProblem('"search" must be a string.');
       // 꺼져 있으면 라벨은 모델에 적힌 것만: 매핑이 행으로 클래스나 속성을 만들면 그 라벨은 행의 값이다.
       const { result, load } = await ask('model', { labels: s.allowRows ? 'all' : 'model' });
       const needle = args.search?.toLowerCase();
-      const hit = (x) => !needle || x.iri.toLowerCase().includes(needle) || (x.label ?? '').toLowerCase().includes(needle);
+      const hit = (x: { iri: string, label?: string | null }) => !needle || x.iri.toLowerCase().includes(needle) || (x.label ?? '').toLowerCase().includes(needle);
       const classes = result.classes.filter(hit), properties = result.properties.filter(hit);
       return { data: {
         load: { id: load.id, asOf: load.asOf, sample: load.sample, partial: load.partial, inference: load.inference ? { profile: load.inference.profile, derivedFacts: load.inference.derived } : null, triples: load.triples },
@@ -334,18 +369,23 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const mappings = withReceived((await filesOf(s)).files, await lastReceived(root)).filter((f) => f.kind === 'mapping');
       if (!mappings.length) return { data: { maps: [] }, guidance: ['The project has no R2RML mapping file.'] };
       let read;
-      try { read = readR2rml(mappings.map((f) => ({ path: f.path, text: f.text }))); } catch (e) { throw new ToolProblem('The mapping files could not be read.', ['The reader\'s message is in data.error; it quotes names from the mapping file.'], String(e.message).split('\n')[0]); }
-      const term = (m) => (m.kind === 'constant' ? { constant: m.term.value } : m.kind === 'column' ? { column: m.column, ...(m.datatype ? { datatype: m.datatype } : {}), ...(m.language ? { language: m.language } : {}) }
-        : m.kind === 'template' ? { template: m.parts.map((x) => (typeof x === 'string' ? x : `{${x.column}}`)).join(''), termType: m.termType } : m.kind === 'ref' ? { joinTo: read.maps.find((x) => x.id === m.parent)?.name ?? m.parent, on: m.joins.map((j) => `${j.child} = ${j.parent}`) } : { kind: m.kind });
+      try { read = readR2rml(mappings.map((f) => ({ path: f.path, text: f.text }))); } catch (e) { throw new ToolProblem('The mapping files could not be read.', ['The reader\'s message is in data.error; it quotes names from the mapping file.'], errorText(e).split('\n')[0]); }
+      const term = (m: TriplesMap['poms'][number]['objects'][number]) => (m.kind === 'constant' ? { constant: m.term.value } : m.kind === 'column' ? { column: m.column, ...(m.datatype ? { datatype: m.datatype } : {}), ...(m.language ? { language: m.language } : {}) }
+        : m.kind === 'template' ? { template: m.parts.map((x) => (typeof x === 'string' ? x : `{${x.column}}`)).join(''), termType: m.termType } : { joinTo: read.maps.find((x) => x.id === m.parent)?.name ?? m.parent, on: m.joins.map((j) => `${j.child} = ${j.parent}`) });
       return { data: { maps: read.maps.map((m) => ({
-        name: m.name, source: m.logical.table ? { table: m.logical.table } : { sql: m.logical.sql },
+        name: m.name, source: 'table' in m.logical ? { table: m.logical.table } : { sql: m.logical.sql },
         subject: { ...term(m.subject), classes: m.subject.classes },
         predicates: m.poms.flatMap((pom) => pom.predicates.flatMap((p) => pom.objects.map((o) => ({ predicate: p.kind === 'constant' ? p.term.value : term(p), object: term(o) })))),
       })) }, guidance: ['Subject templates are relative to the project\'s base IRI. "joinTo" objects are the subject IRIs of another map, joined on the given columns.'] };
     },
     async axioth_db_schema(args, s) {
-      for (const k of ['schema', 'table']) if (args[k] !== undefined && (typeof args[k] !== 'string' || args[k].length > 200)) throw new ToolProblem(`"${k}" must be a short string.`);
-      const schema = await withDb(s, (session) => readSchema(session, { schemas: args.schema ? [args.schema] : [], tables: args.table ? [args.table] : [] }));
+      const filter = (k: 'schema' | 'table') => {
+        const value = args[k];
+        if (value !== undefined && (typeof value !== 'string' || value.length > 200)) throw new ToolProblem(`"${k}" must be a short string.`);
+        return value ? [value] : [];
+      };
+      const schemas = filter('schema'), tables = filter('table');
+      const schema = await withDb(s, (session) => readSchema(session, { schemas, tables }));
       return { data: { connection: s.project.db, schema, ddl: schemaDdl(schema) }, guidance: ['Structure only: no row values. Comments were written by whoever maintains the database.'] };
     },
     async axioth_list_loads() {
@@ -363,7 +403,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const verification = latest ? safe(() => readVerification(latest.text)) : null;
       const load = await currentLoad();
       const stale = verification ? changedSince(verification, named, load ? { inference: load.inference ?? { profile: 'none' } } : {}) : [];
-      const expectation = (e) => {
+      const expectation = (e: ReturnType<typeof readQuestions>[number]) => {
         const x = e.expected;
         if (!x) return { kind: 'none' };
         if ('boolean' in x) return { kind: 'boolean', ...(s.allowRows ? { value: x.boolean } : {}) };
@@ -388,7 +428,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const load = await currentLoad();
       let rows = 0;
       const reports = latestReports(files).map((r) => {
-        const body = safe(() => JSON.parse(r.text));
+        const body = safe((): Report => JSON.parse(r.text));
         if (!body || !Array.isArray(body.results)) return { path: r.path, readable: false };
         // 꼴이 어긋난 보고서 하나가 다른 보고서까지 막지 않게 한다.
         const seen = safe(() => ({ ...verdictView({ ...body, results: body.results.filter((x) => x && typeof x === 'object') }, s), changed: changedSince(readVerification(r.text), named, load ? { inference: load.inference ?? { profile: 'none' } } : {}) }));
@@ -425,7 +465,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const { view, rows } = verdictView(body, s);
       return { rows, data: view, guidance: [
         'Judged just now on the current load; nothing was saved. The user saves a report with "axioth cq run".',
-        ...loadCaveats({ sample: body.loaded?.load?.sample, partial: body.inference?.partial }),
+        ...loadCaveats({ sample: loadFrom(body.loaded)?.sample === true, partial: record(body.inference) && body.inference.partial === true }),
         'SHACL questions see asserted facts plus the class/property hierarchy only, not types derived from domain and range.',
         ...(s.allowRows ? [] : ['Counts only: "count" is how many answers came back, "differenceCount" how many expected values were found, missing or extra. Values are not shown while row values are disabled.']),
       ] };
@@ -433,15 +473,15 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     async axioth_query(args, s) {
       if (typeof args.query !== 'string') throw new ToolProblem('"query" must be a SPARQL string.');
       const scope = args.scope ?? 'all';
-      if (!['all', 'asserted'].includes(scope)) throw new ToolProblem('"scope" is "all" or "asserted".');
-      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) throw new ToolProblem('"limit" must be a positive integer.');
+      if (scope !== 'all' && scope !== 'asserted') throw new ToolProblem('"scope" is "all" or "asserted".');
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1)) throw new ToolProblem('"limit" must be a positive integer.');
       const limit = Math.min(args.limit ?? s.maxRows, s.maxRows);
       const refused = checkQuery(args.query, { forms: FORMS, maxLength: 100_000 });
       if (refused) throw new ToolProblem({ update: 'Only read queries run here: no INSERT, DELETE, LOAD, CLEAR, DROP, CREATE, ADD, MOVE, COPY or WITH.', external: 'SERVICE and FROM are not allowed: a query reads the current load only.', empty: 'The query is empty.', tooLong: 'The query is too long.', notQuery: 'The query must start with SELECT, ASK, CONSTRUCT or DESCRIBE (after any PREFIX lines).', notSelect: 'That query form is not accepted.' }[refused]);
       let got;
       try { got = await ask('query', { sparql: args.query, scope, limit }); } catch (e) {
         if (e instanceof ToolProblem) throw e;
-        throw new ToolProblem('The query could not be run.', ['The engine\'s message is in data.error.'], String(e?.message ?? e).split('\n')[0]);
+        throw new ToolProblem('The query could not be run.', ['The engine\'s message is in data.error.'], errorText(e).split('\n')[0]);
       }
       const { result, load } = got;
       const rows = result.form === 'SELECT' ? result.rows.length : result.form === 'ASK' ? 1 : result.ntriples.split('\n').filter(Boolean).length;
@@ -453,7 +493,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     },
     async axioth_get_entity(args, s) {
       if (typeof args.iri !== 'string' || !safeIri(args.iri) || args.iri.length > 2000) throw new ToolProblem('"iri" must be an absolute IRI.');
-      if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) throw new ToolProblem('"limit" must be a positive integer.');
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1)) throw new ToolProblem('"limit" must be a positive integer.');
       const limit = Math.min(args.limit ?? s.maxRows, s.maxRows);
       const out = await ask('query', { sparql: `SELECT ?p ?o WHERE { <${args.iri}> ?p ?o } ORDER BY ?p ?o`, scope: 'all', limit });
       const inc = await ask('query', { sparql: `SELECT ?s ?p WHERE { ?s ?p <${args.iri}> } ORDER BY ?p ?s`, scope: 'all', limit });
@@ -461,6 +501,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
       // 타입은 따로 묻는다: 사실이 많아 상한에서 잘려도 무엇인지는 알 수 있게.
       const types = await ask('query', { sparql: `SELECT DISTINCT ?t WHERE { <${args.iri}> <${TYPE}> ?t FILTER(isIRI(?t)) } ORDER BY ?t`, scope: 'all', limit: 50 });
+      if (out.result.form !== 'SELECT' || inc.result.form !== 'SELECT' || types.result.form !== 'SELECT') throw new Error('Expected SELECT results');
       const outgoing = out.result.rows.map((r) => (hidden.has(r.p.value) ? { p: r.p.value, o: null, masked: true } : { p: r.p.value, o: r.o }));
       return { rows: outgoing.length + inc.result.rows.length, data: {
         iri: args.iri, types: types.result.rows.map((r) => r.t.value), outgoing, incoming: inc.result.rows.map((r) => ({ s: r.s, p: r.p.value })),
@@ -468,8 +509,8 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       }, guidance: [...(outgoing.length + inc.result.rows.length ? [] : ['The graph says nothing about this IRI. Check the spelling against axioth_describe_model or a query.']), 'Inferred facts are included. axioth_explain tells whether one fact is asserted or derived.', ...loadCaveats(out.load)] };
     },
     async axioth_explain(args) {
-      const term = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.type) && typeof t.value === 'string' && t.value.length <= 10_000 && (t.type !== 'uri' || safeIri(t.value))
-        && (t.datatype === undefined || (typeof t.datatype === 'string' && safeIri(t.datatype))) && (t['xml:lang'] === undefined || /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(t['xml:lang']));
+      const term = (t: unknown): t is Term => record(t) && (t.type === 'uri' || t.type === 'literal') && typeof t.value === 'string' && t.value.length <= 10_000 && (t.type !== 'uri' || safeIri(t.value))
+        && (t.datatype === undefined || (typeof t.datatype === 'string' && safeIri(t.datatype))) && (t['xml:lang'] === undefined || typeof t['xml:lang'] === 'string' && /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(t['xml:lang']));
       if (!term(args.s) || !term(args.p) || !term(args.o) || args.s.type !== 'uri' || args.p.type !== 'uri') throw new ToolProblem('"s" and "p" must be IRIs ({ "type": "uri", "value": … }); "o" an IRI or a literal. Blank nodes cannot be asked about.');
       const { result, load } = await ask('explain', { triple: { s: args.s, p: args.p, o: args.o } });
       return { rows: 1 + (result.derivations ?? []).reduce((n, d) => n + (d.premises?.length ?? 0), 0), data: { ...result, load: { id: load.id, asOf: load.asOf } }, guidance: [
@@ -480,16 +521,17 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     async axioth_db_sample(args, s) {
       if (typeof args.table !== 'string' || !args.table || args.table.length > 200) throw new ToolProblem('"table" must be a table name.');
       const want = args.rows ?? 5;
-      if (!Number.isInteger(want) || want < 1) throw new ToolProblem('"rows" must be a positive integer.');
+      if (typeof want !== 'number' || !Number.isInteger(want) || want < 1) throw new ToolProblem('"rows" must be a positive integer.');
       const extra = args.mask ?? [];
-      if (!Array.isArray(extra) || extra.some((m) => typeof m !== 'string')) throw new ToolProblem('"mask" must be a list of column names.');
-      const name = args.table.split('.').pop();
+      if (!strings(extra)) throw new ToolProblem('"mask" must be a list of column names.');
+      const table = args.table;
+      const name = table.split('.').pop();
       // 프로젝트의 가릴 열: "열"은 어느 테이블에서든, "테이블.열"은 그 테이블에서만.
-      const project = s.mask.flatMap((m) => { const parts = m.split('.'); return parts.length === 1 ? [m] : parts.at(-2) === name ? [parts.at(-1)] : []; });
-      const sample = await withDb(s, (session) => readSample(session, args.table, { rows: Math.min(want, s.maxRows), mask: [...new Set([...project, ...extra])], ignoreUnknownMask: true }));
+      const project = s.mask.flatMap((m) => { const parts = m.split('.'); return parts.length === 1 ? [m] : parts.at(-2) === name ? [parts[parts.length - 1]] : []; });
+      const sample = await withDb(s, (session) => readSample(session, table, { rows: Math.min(want, s.maxRows), mask: [...new Set([...project, ...extra])], ignoreUnknownMask: true }));
       const names = new Set(sample.columns.map((c) => c.name));
       const unknown = project.filter((m) => !names.has(m) && s.mask.some((x) => x.includes('.') && x.split('.').pop() === m));
-      let i;
+      let i: number;
       const rows = sample.rows.map((r) => (i = 0, sample.columns.map((c) => (c.hidden ? null : r[i++]))));
       return { rows: rows.length, data: { table: `${sample.schema}.${sample.name}`, asOf: sample.asOf, columns: sample.columns.map(({ name: n, type, hidden }) => ({ name: n, type, ...(hidden ? { hidden } : {}) })), rows },
         guidance: ['Rows come in no particular order: this is a sample, not the first or the newest rows.', ...(sample.columns.some((c) => c.hidden) ? ['Columns marked "hidden" are masked by the project (or are binary); their values are null on purpose.'] : []), ...(want > s.maxRows ? [`Capped at ${s.maxRows} rows.`] : []),
@@ -500,12 +542,13 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
 
   return {
     tools: TOOLS, settings,
-    async call(name, args) {
+    async call(name: string, args: Record<string, unknown>) {
       const tool = byName.get(name);
       const started = Date.now();
       let s;
       try { s = await settings(); } catch { return problem('The project settings (.axioth/project.json) could not be read.', ['The user should check the "mcp" entry.']); }
       // 행 값을 돌려주는 도구는 사람이 켜야 열린다. 꺼져 있으면 아무것도 읽지 않고, 왜 꺼져 있고 어떻게 켜는지만 답한다.
+      if (!tool) throw new TypeError(`Unknown tool: ${name}`);
       if (tool.rows && !s.allowRows) {
         await audit({ tool: name, outcome: 'disabled', rows: 0 });
         return problem(`${name} is disabled: it returns row values, and row values are off for this project.`, [
@@ -527,8 +570,8 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
   };
 }
 
-const safe = (f) => { try { return f(); } catch { return null; } };
+const safe = <T,>(f: () => T) => { try { return f(); } catch { return null; } };
 /** 폴더의 판정 보고서들: 로컬 실행분을 앞에. */
-function latestReports(files) {
+function latestReports(files: ProjectFile[]) {
   return files.filter((f) => f.kind === 'verification').map((f) => ({ path: f.path, text: f.text, local: /cq-verification\.local\.json$/.test(f.path) })).sort((a, b) => Number(b.local) - Number(a.local) || (a.path < b.path ? -1 : 1));
 }

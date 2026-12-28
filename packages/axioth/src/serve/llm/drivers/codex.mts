@@ -1,3 +1,21 @@
+import type { Driver, DriverStatus } from '../driver.mjs';
+import type { CommandResult, CommandOptions } from '../process.mjs';
+
+export interface CodexRuntime {
+  exe: string;
+  inner?: string;
+  read: string[][];
+  write?: string[][];
+  versions: string[];
+}
+export interface CodexOptions {
+  file: string | null;
+  runtime?: (file: string) => CodexRuntime | null;
+  bwrap?: string | null;
+  args?: string[];
+  watch?: (() => CommandOptions['watch']) | null;
+}
+interface CatalogModel extends Record<string, unknown> { slug: string, priority: number }
 // Codex 드라이버. 사용자가 이 컴퓨터에 깔고 직접 로그인한 codex를 그대로 실행한다(codex exec). ChatGPT 요금제로 로그인했으면 그 요금제의 사용량을 쓴다.
 // Axioth는 로그인 정보를 읽지 않고, 그 프로그램을 고치지 않는다.
 //
@@ -54,9 +72,9 @@ const LOGIN_HOST = 'auth.openai.com';
  * (127.0.0.1의 닫힌 포트로 두면, 그 포트를 듣는 프로그램이 있을 때 토큰을 평문으로 받는다). 실패의 글에 이 주소가 실려, 로그인이 만료된 것임을 알아본다.
  */
 export const NO_RENEWAL = 'axioth-no-login-renewal:/';
-const TARGETS = { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' };
+const TARGETS: Record<string, string> = { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' };
 
-const isElf = (file) => {
+const isElf = (file: string) => {
   const fd = openSync(file, 'r');
   try { const b = Buffer.alloc(4); readSync(fd, b, 0, 4, 0); return b.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])); } finally { closeSync(fd); }
 };
@@ -65,7 +83,7 @@ const isElf = (file) => {
  * npm으로 깐 것은 PATH의 것이 node 스크립트이고, 진짜 실행 파일은 플랫폼 꾸러미 안에 있다(그 스크립트가 찾는 방식 그대로다).
  * @returns {{ exe: string, inner?: string, read: [string, string][], write?: [string, string][], versions: string[] } | null} 아는 꼴이 아니면 null
  */
-export function codexRuntime(file) {
+export function codexRuntime(file: string) {
   try {
     let exe = realpathSync(file);
     if (basename(exe) === 'codex.js') exe = join(dirname(createRequire(exe).resolve(`@openai/codex-linux-${process.arch}/package.json`)), 'vendor', TARGETS[process.arch], 'bin', 'codex');
@@ -76,13 +94,14 @@ export function codexRuntime(file) {
 export const CODEX_NOTICE = '내 컴퓨터에 깔린 Codex를 내가 직접 로그인한 계정으로 실행합니다. Axioth는 로그인 정보를 읽거나 보내지 않고, 사용량은 내 ChatGPT 요금제(또는 내 OpenAI 계정)에서 나갑니다.';
 
 /** 모델에 딸린 정보에서 도구를 켜는 칸을 비운다. */
-const tame = ({ multi_agent_version, multi_agent_reasoning_effort, ...m }) => ({ ...m, visibility: 'list', shell_type: 'disabled', apply_patch_tool_type: null, tool_mode: 'direct', experimental_supported_tools: [],
+const tame = ({ multi_agent_version, multi_agent_reasoning_effort, ...m }: CatalogModel) => ({ ...m, visibility: 'list', shell_type: 'disabled', apply_patch_tool_type: null, tool_mode: 'direct', experimental_supported_tools: [],
   supports_search_tool: false, node_repl_disabled: true, input_modalities: ['text'], upgrade: null });
 
 /** codex debug models --bundled의 출력을 읽는다: codex가 사용자에게 보이는 모델들, codex가 매긴 순서로(맨 앞이 기본값이다). 아는 꼴이 아니면 빈 목록. */
-function readCatalog(text) {
+function readCatalog(text: string): CatalogModel[] {
   try {
-    return JSON.parse(text).models.filter((m) => m?.visibility === 'list' && typeof m.slug === 'string' && MODEL_NAME.test(m.slug)).sort((a, b) => a.priority - b.priority);
+    const { models }: { models: CatalogModel[] } = JSON.parse(text);
+    return models.filter((m) => m?.visibility === 'list' && typeof m.slug === 'string' && MODEL_NAME.test(m.slug)).sort((a, b) => a.priority - b.priority);
   } catch { return []; }
 }
 
@@ -90,7 +109,7 @@ function readCatalog(text) {
  * 고를 수 있는 모델의 이름. ChatGPT 로그인이면 계정마다 보이는 모델이 다르다: codex가 받아 둔 목록(models_cache.json)이 있으면 거기 보이는 것만, 그 순서로 남긴다.
  * 그 파일에서는 이름, 보임, 순서만 쓴다. 없거나 읽지 못하면 codex가 가진 목록 그대로다.
  */
-async function selectable(catalog, chatgpt) {
+async function selectable(catalog: CatalogModel[], chatgpt: boolean) {
   if (!chatgpt) return catalog.filter((m) => m.supported_in_api !== false).map((m) => m.slug);
   const all = catalog.map((m) => m.slug);
   try {
@@ -101,15 +120,15 @@ async function selectable(catalog, chatgpt) {
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), '.codex');
 
 /** 실행할 파일들이 감지할 때 본 그것인지 대 보는 값: 링크를 푼 경로, 장치, inode, 크기, 고친 시각과 바뀐 시각. */
-function identity(rt) {
-  return [rt.exe, rt.inner].filter(Boolean).map((inBox) => {
+function identity(rt: CodexRuntime) {
+  return [rt.exe, rt.inner].filter((name): name is string => Boolean(name)).map((inBox) => {
     const file = realpathSync(rt.read.find(([, at]) => at === inBox)?.[0] ?? inBox), s = statSync(file, { bigint: true });
     return [file, s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join('|');
   }).join('\n');
 }
-const sameFiles = (rt, seen) => { try { return identity(rt) === seen; } catch { return false; } };
+const sameFiles = (rt: CodexRuntime, seen: string) => { try { return identity(rt) === seen; } catch { return false; } };
 
-const failure = (text) => String(text ?? '').includes(NO_RENEWAL) ? new LlmError('signed_out') : errorFromText(text, undefined);
+const failure = (text: unknown) => String(text ?? '').includes(NO_RENEWAL) ? new LlmError('signed_out') : errorFromText(text, undefined);
 /** 답을 내는 데 쓰이는 사건들. tool_call은 도구를 부른 것이고(없는 도구라 거절된 것도 이것이다), 그 밖의 것(command_execution, file_change, mcp_tool_call, collab_tool_call, web_search와 새로 생길 것)은 도구가 돈 것이다. */
 const HARMLESS = new Set(['agent_message', 'reasoning', 'error', 'todo_list']);
 /** 도구를 부르는 것을 몇 번까지 봐 주는가. 부를 때마다 모델에 요청이 하나 더 간다. 모델이 한두 번 헛부르고 제대로 답하는 것은 살린다. */
@@ -122,16 +141,16 @@ export const TOOL_CALLS = 2;
  */
 export function watchCodex() {
   const calls = new Set();
-  return (line) => {
+  return (line: string) => {
     const [e] = jsonLines(line), type = e?.item?.type;
-    if (type === 'tool_call') calls.add(e.item.id);
-    if (calls.size > TOOL_CALLS || (/^item\./.test(e?.type) && type !== 'tool_call' && !HARMLESS.has(type))) return new LlmError('upstream_error', { detail: 'tool_blocked' });
+    if (type === 'tool_call') calls.add(e.item?.id);
+    if (calls.size > TOOL_CALLS || (/^item\./.test(e?.type) && type !== 'tool_call' && !HARMLESS.has(type ?? ''))) return new LlmError('upstream_error', { detail: 'tool_blocked' });
     if (e?.type === 'error' && String(e.message).includes(NO_RENEWAL)) return new LlmError('signed_out');
   };
 }
 
 /** 실행 결과(표준 출력의 JSONL)에서 답을 읽는다: item.completed(agent_message)가 답, turn.completed가 사용량, error와 turn.failed가 실패다. */
-export function readCodex({ code, stdout }) {
+export function readCodex({ code, stdout }: Pick<CommandResult, 'code' | 'stdout'>) {
   const lines = jsonLines(stdout);
   const failed = lines.findLast((l) => l.type === 'turn.failed') ?? lines.findLast((l) => l.type === 'error');
   if (failed || code !== 0) throw failure(failed?.error?.message ?? failed?.message);
@@ -145,23 +164,23 @@ export function readCodex({ code, stdout }) {
 /** 모델 목록은 모델마다 딸린 지시문까지 담아 1MB쯤이다. */
 const CATALOG_BYTES = 16 * 1024 * 1024;
 const CHANGED = '확인한 뒤에 Codex의 실행 파일이 바뀌어 실행하지 않았습니다. 잠시 뒤 다시 하세요.';
-const unusable = (reason, detail) => ({ installed: false, signedIn: false, models: [], defaultModel: null, reason, detail });
+const unusable = (reason: DriverStatus['reason'], detail: string) => ({ installed: false, signedIn: false, models: [], defaultModel: null, reason, detail });
 
 /**
  * @param {{ file: string | null, runtime?: typeof codexRuntime, bwrap?: string | null, args?: string[], watch?: typeof watchCodex | null }} options
  *   file: 시작할 때 정한 실행 파일의 절대 경로(없으면 null). 나머지는 시험용이다: runtime(가짜 실행 파일을 격리 안에 붙이는 법), bwrap(격리를 만드는 프로그램), args(가짜 모델 서버를 가리키는 설정을 더하거나 막는 겹을 하나씩 뺀 인자), watch(도구 사건에서 끊지 않게).
  * @returns {import('../driver.mjs').Driver}
  */
-export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args = CODEX_ARGS, watch = watchCodex }) {
-  /** 감지가 확인한 것: 실행 파일들의 정체와, 그 실행 파일이 가진 모델 목록. 실행은 이것과 같은 파일일 때만 한다. @type {{ files: string, catalog: any[] } | null} */
-  let checked = null;
+export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args = CODEX_ARGS, watch = watchCodex }: CodexOptions): Driver {
+  /** 감지가 확인한 것: 실행 파일들의 정체와, 그 실행 파일이 가진 모델 목록. 실행은 이것과 같은 파일일 때만 한다. */
+  let checked: { files: string, catalog: CatalogModel[] } | null = null;
   /**
    * 격리 안에서 codex를 실행하는 인자. dir: 이 실행의 임시 폴더. 그 안의 work가 격리 안의 작업 폴더(/work)가 된다.
    * 바깥에 쓸 수 있는 자리는 하나도 없다. 로그인 파일도 읽기만 되게 붙인다(여기서 읽지는 않는다. 자리만 알려 준다).
    * 로그인의 갱신은 격리 안에서 하지 못하게 막는다: 갱신하면 옛 토큰이 무효가 되는데 새 토큰을 사용자의 파일에 적을 수 없어(실측: EBUSY), 사용자의 로그인이 풀린다.
    * 갱신할 때가 지났으면 실행이 signed_out으로 끝나고, 사용자가 터미널에서 codex를 한 번 쓰면 codex가 스스로 갱신한다.
    */
-  const boxed = (rt, dir, argv, files = {}, catalog) => {
+  const boxed = (rt: CodexRuntime, dir: string, argv: string[], files: Record<string, string> = {}, catalog?: ReturnType<typeof tame>[]) => {
     mkdirSync(join(dir, 'work'), { recursive: true });
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, 'work', name), text, { mode: 0o600 });
     writeFileSync(join(dir, 'hosts'), `127.0.0.1 localhost\n0.0.0.0 ${LOGIN_HOST}\n`);
@@ -176,7 +195,7 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
     });
   };
   // codex의 샌드박스(권한 프로필)는 격리 안에서 격리를 한 번 더 만든다. 바깥 것은 되고 안쪽 것은 막는 컴퓨터가 있어(Ubuntu의 AppArmor 규칙), 판을 물을 때 안쪽까지 만들어 본다.
-  const nested = (rt) => rt.inner ? { ...rt, exe: rt.inner } : rt;
+  const nested = (rt: CodexRuntime) => rt.inner ? { ...rt, exe: rt.inner } : rt;
   const NESTED_ARGS = ['--unshare-user', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--'];
   return {
     id: 'codex', label: 'Codex (내 ChatGPT 요금제)', kind: 'cli', notice: CODEX_NOTICE, file,
@@ -190,7 +209,7 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
       if (!rt) return unusable('unsupported_version', '깔린 Codex의 꼴을 알지 못해 쓸 수 없습니다. npm으로 설치한 Codex(@openai/codex)에서 확인했습니다.');
       let files;
       try { files = identity(rt); } catch { return unusable('unsupported_version', '깔린 Codex를 읽지 못해 쓸 수 없습니다.'); }
-      const ask = (it, argv, maxOutput) => probe(bwrap, (dir) => boxed(it, dir, argv), { signal, maxOutput });
+      const ask = (it: CodexRuntime, argv: string[], maxOutput?: number) => probe(bwrap, (dir) => boxed(it, dir, argv), { signal, maxOutput });
       const [version, login, bundled] = await Promise.all([ask(nested(rt), [...(rt.inner ? [...NESTED_ARGS, rt.exe] : []), '--version']), ask(rt, ['login', 'status']), ask(rt, ['debug', 'models', '--bundled'], CATALOG_BYTES)]);
       const v = version?.code === 0 ? /^codex-cli (\S+)\s*$/m.exec(version.stdout)?.[1] : undefined;
       if (!v) return unusable('no_isolation', 'Codex를 가둔 채로 실행하지 못해 쓸 수 없습니다. 이 컴퓨터가 bubblewrap의 격리(사용자 이름 공간)를 막고 있을 수 있습니다(Ubuntu의 AppArmor 등).');
@@ -205,13 +224,13 @@ export function codexDriver({ file, runtime = codexRuntime, bwrap = BWRAP, args 
           : /permission denied|EACCES/i.test(text) ? 'permission'
             : login?.code === 0 && /^\s*Logged in (using|with) ChatGPT/im.test(text) ? 'ready'
               : /not logged in/i.test(text) ? 'signed_out' : 'failed';
-      const signedIn = account === 'ready' || (account === 'api_key' && login.code === 0);
-      const models = signedIn ? await selectable(catalog, /^\s*Logged in/m.test(login.stdout + login.stderr)) : [];
+      const signedIn = account === 'ready' || (account === 'api_key' && login?.code === 0);
+      const models = signedIn ? await selectable(catalog, /^\s*Logged in/m.test(text)) : [];
       return { installed: true, signedIn, account, models, defaultModel: models[0] ?? null, ...(signedIn ? {} : { detail: 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).' }) };
     },
     async run({ model, system, user, schema, signal }) {
       const rt = file && bwrap ? runtime(file) : null, chosen = checked?.catalog.find((m) => m.slug === model);
-      if (!rt || !checked || !chosen) throw new LlmError('not_installed', { reason: file && existsSync(file) ? 'unsupported_version' : 'not_found' });
+      if (!bwrap || !rt || !checked || !chosen) throw new LlmError('not_installed', { reason: file && existsSync(file) ? 'unsupported_version' : 'not_found' });
       // 감지하고 나서 실행 파일이 바뀌었으면(그 사이의 업데이트, 링크 바꿔치기) 확인하지 않은 것이다. 다음 감지가 새 파일을 본다.
       if (!sameFiles(rt, checked.files)) throw new LlmError('not_installed', { reason: 'unsupported_version', detail: CHANGED });
       try { return readCodex(await runCommand({

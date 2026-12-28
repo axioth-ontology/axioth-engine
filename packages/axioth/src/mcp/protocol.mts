@@ -1,3 +1,13 @@
+interface McpServer {
+  name: string;
+  title?: string;
+  version: string;
+  instructions: string;
+  tools: { name: string, title?: string, description: string, inputSchema: object, annotations?: object }[];
+  call(name: string, args: object): Promise<{ content: object[], structuredContent?: object, isError?: boolean }>;
+}
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
 // MCP(Model Context Protocol)의 서버 쪽: JSON-RPC 메시지 하나를 받아 답 하나를 만든다. 전송(stdio, HTTP)은 이 함수를 부르기만 한다.
 // 다루는 것은 도구뿐이다: initialize, ping, tools/list, tools/call. 자원, 프롬프트, 표본 추출(sampling)은 없다.
 // 공식 SDK를 실행에 쓰지 않고 직접 썼다(이유는 docs/adr/0030). 대신 테스트가 공식 SDK의 클라이언트로 이 서버와 왕복한다.
@@ -7,7 +17,7 @@ export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 /** 한 묶음에 받는 메시지의 수. */
 export const MAX_BATCH = 20;
 
-const error = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } });
+const error = (id: unknown, code: number, message: string, data?: unknown) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } });
 
 /**
  * @param {{ name: string, title?: string, version: string, instructions: string,
@@ -15,11 +25,12 @@ const error = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, er
  *   call: (name: string, args: object) => Promise<{ content: object[], structuredContent?: object, isError?: boolean }> }} server
  * @returns {(message: unknown) => Promise<object | object[] | null>} 답. 알림에는 답이 없다(null)
  */
-export function createMcp({ name, title, version, instructions, tools, call }) {
+export function createMcp({ name, title, version, instructions, tools, call }: McpServer) {
   const byName = new Map(tools.map((t) => [t.name, t]));
-  async function one(message) {
-    if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') return error(null, -32600, 'Invalid Request');
-    const { id, method, params } = message;
+  async function one(message: unknown) {
+    if (!record(message) || message.jsonrpc !== '2.0') return error(null, -32600, 'Invalid Request');
+    const { id, method } = message;
+    const params = record(message.params) ? message.params : undefined;
     const notification = id === undefined;
     if (typeof method !== 'string') return notification ? null : (('result' in message || 'error' in message) ? null : error(id, -32600, 'Invalid Request'));
     // 알림(initialized, cancelled …)에는 답하지 않는다.
@@ -27,7 +38,7 @@ export function createMcp({ name, title, version, instructions, tools, call }) {
     if (method === 'initialize') {
       const asked = params?.protocolVersion;
       return { jsonrpc: '2.0', id, result: {
-        protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+        protocolVersion: typeof asked === 'string' && PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name, ...(title ? { title } : {}), version },
         instructions,
@@ -48,7 +59,7 @@ export function createMcp({ name, title, version, instructions, tools, call }) {
     }
     return error(id, -32601, `Method not found: ${method.slice(0, 100)}`);
   }
-  return async function handle(message) {
+  return async function handle(message: unknown) {
     if (Array.isArray(message)) {
       if (!message.length) return error(null, -32600, 'Invalid Request');
       if (message.length > MAX_BATCH) return error(null, -32600, `Too many messages in one batch (at most ${MAX_BATCH})`);
@@ -66,15 +77,15 @@ export function createMcp({ name, title, version, instructions, tools, call }) {
  * @param {ReturnType<typeof createMcp>} handle @param {{ input?: NodeJS.ReadableStream, output?: NodeJS.WritableStream }} [streams]
  * @returns {Promise<void>} 입력이 닫히면 끝난다
  */
-export function serveStdio(handle, { input = process.stdin, output = process.stdout } = {}) {
-  return new Promise((resolve) => {
+export function serveStdio(handle: ReturnType<typeof createMcp>, { input = process.stdin, output = process.stdout }: { input?: NodeJS.ReadableStream, output?: NodeJS.WritableStream } = {}) {
+  return new Promise<void>((resolve) => {
     let pending = '', busy = Promise.resolve();
-    const write = (answer) => { if (answer) output.write(JSON.stringify(answer) + '\n'); };
-    const line = (text) => {
+    const write = (answer: unknown) => { if (answer) output.write(JSON.stringify(answer) + '\n'); };
+    const line = (text: string) => {
       if (!text.trim()) return;
       // 차례대로 답한다: 도구 하나가 그래프를 잡고 있는 동안 다음 것이 끼어들지 않고, 답의 차례가 온 차례와 같다.
       busy = busy.then(() => {
-        let message;
+        let message: unknown;
         try { message = JSON.parse(text); } catch { return error(null, -32700, 'Parse error'); }
         return handle(message);
       }).then(write, () => {});

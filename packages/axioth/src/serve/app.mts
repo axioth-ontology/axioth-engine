@@ -1,3 +1,31 @@
+import type { Term } from '@axioth/core/inference';
+import type { Desktop, Gate, Session } from './security.mjs';
+import type { GraphHost } from './graph-host.mjs';
+import type { ReadOnlySession } from '../db/session.mjs';
+import type { createLlm } from './llm/runner.mjs';
+
+export interface AppOptions {
+  desktop?: Desktop;
+  port: number;
+  version?: string;
+  gate: Gate;
+  graph?: GraphHost;
+  dir: string;
+  root?: string;
+  project?: string;
+  db?: string;
+  llm?: ReturnType<typeof createLlm> | null;
+  mcp?: { token(): Promise<string | null>; handle(message: unknown): unknown } | null;
+  log?: (line: string) => void;
+}
+type Handler<T> = (input: Record<string, unknown>, url: URL, context: {
+  session: Session; origin: string; signal: AbortSignal;
+}) => T | Promise<T>;
+type Route = { scope: string } & (
+  | { raw: true; run: Handler<{ status: number; body: unknown }> }
+  | { raw?: false; run: Handler<unknown> }
+);
+
 // axioth serve의 HTTP 처리기. 웹 표준 Request를 받아 Response를 돌려주는 함수 하나다(소켓 없이도 부를 수 있다).
 // 승인된 출처에서 지표 확정과 참조 등록만 별도 권한으로 쓴다. 적재를 시작하거나 지우는 주소는 없다.
 // LLM 실행(/v1/llm)은 serve를 --llm으로 띄웠을 때만 있다. 꺼져 있으면 그 주소들은 없는 주소다(404).
@@ -44,10 +72,11 @@ const FORMS = ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE'];
 export const MAX_SAMPLE_BYTES = 2 * 1024 * 1024;
 export const DB_SESSIONS = 2;
 /** 기록에 남길 출처: 허용 목록에 없는 것은 바깥에서 온 글이므로, 인쇄할 수 있는 ASCII만 길이를 잘라 남긴다(터미널 제어 문자를 찍지 않는다). */
-export const printable = (text) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 100);
+export const printable = (text: unknown) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, 100);
 // 용어는 질의 글에 들어간다: 자료형은 IRI여야 하고, 언어 표시는 정해진 꼴이어야 한다.
-const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.type) && typeof t.value === 'string' && t.value.length <= 10_000
-  && (t.type !== 'uri' || safeIri(t.value)) && (t.datatype === undefined || (safeIri(t.datatype) && t.datatype.length <= 2_000)) && (t['xml:lang'] === undefined || /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(t['xml:lang']));
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
+const TERM = (t: unknown): t is Term => record(t) && (t.type === 'uri' || t.type === 'literal') && typeof t.value === 'string' && t.value.length <= 10_000
+  && (t.type !== 'uri' || safeIri(t.value)) && (t.datatype === undefined || (typeof t.datatype === 'string' && safeIri(t.datatype) && t.datatype.length <= 2_000)) && (t['xml:lang'] === undefined || /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(String(t['xml:lang'])));
 
 /**
  * @param {{ port: number, version: string, gate: ReturnType<typeof import('./security.mjs').gatekeeper>, graph: ReturnType<typeof import('./graph-host.mjs').graphHost>,
@@ -56,27 +85,29 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
-export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
+export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }: AppOptions) {
   // An AI-only WSL process must not intercept a Windows app launch. Its
   // configuration and encrypted connections belong to a different home.
   const vault = desktop?.vault ?? databaseVault();
   const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db, vault });
   const loader = helper && loadHelper({ gate, port, db, vault });
   const autoDiscover = Boolean(desktop || !llm || db);
-  const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
+  const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
-  async function body(request, any = false) {
+  async function body(request: Request): Promise<Record<string, unknown>>;
+  async function body(request: Request, allowAll: true): Promise<unknown>;
+  async function body(request: Request, allowAll = false): Promise<unknown> {
     if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) throw { status: 415, error: 'json' };
     const text = await request.text();
     if (Buffer.byteLength(text) > MAX_BODY) throw { status: 413, error: 'too_large' };
-    try { const v = JSON.parse(text); if (!any && (!v || typeof v !== 'object' || Array.isArray(v))) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
+    try { const v: unknown = JSON.parse(text); if (!allowAll && (!v || typeof v !== 'object' || Array.isArray(v))) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
   }
 
   // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
   // 도우미가 승인한 연결은 토큰에 고정한다. 기존 코드로 짝지은 세션은 프로젝트 설정(.axioth/project.json의 db)만 쓴다.
   // 어느 쪽도 연결을 찾지 못하면 환경 변수나 다른 저장 연결을 대신 쓰지 않는다.
   let dbSessions = 0;
-  async function withDb(approval, work) {
+  async function withDb<T>(approval: Session["database"], work: (session: ReadOnlySession) => Promise<T>) {
     if (!db && !approval) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
     // 페이지가 사용자의 DB 연결 자리를 다 쓰지 못하게, 한 번에 여는 세션의 수를 묶는다.
     if (dbSessions >= DB_SESSIONS) throw { status: 429, error: 'db_busy', detail: `DB 요청은 한 번에 ${DB_SESSIONS}개까지 받습니다. 앞의 요청이 끝난 뒤 다시 청하세요.` };
@@ -87,21 +118,22 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       let session;
       try { session = await openReadOnly(conn); } catch { throw { status: 502, error: 'db_unreachable' }; }
       try { return await work(session); } catch (e) {
-        if (e?.status) throw e;
-        throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: approval ? 'DB 요청을 확인하세요.' : scrub(String(e.message).split('\n')[0], conn.password) };
+        if (record(e) && e.status) throw e;
+        const code = record(e) ? e.code : undefined;
+        throw { status: code === '57014' ? 504 : 400, error: code === '57014' ? 'timeout' : 'db', detail: approval ? 'DB 요청을 확인하세요.' : scrub(String(record(e) ? e.message : undefined).split('\n')[0], conn.password) };
       } finally { await session.close(); }
     } finally { dbSessions--; }
   }
 
-  const metrics = metricService(dir, graph);
-  const routes = {
-    ...Object.fromEntries(['start', 'status', 'cancel'].map(action => [
+  const metrics = metricService(dir, graph!);
+  const routes: Record<string, Route> = {
+    ...Object.fromEntries(['start', 'status', 'cancel'].map((action): [string, Route] => [
       (action === 'status' ? 'GET' : 'POST') + ' /v1/load/' + action, {
-        scope: 'load:run', run: (input, _url, { session }) => session.localLoad.run(action, input),
+        scope: 'load:run', run: (input, _url, { session }) => session.localLoad!.run!(action, input),
       },
     ])),
     'GET /v1/metrics': { scope: 'graph:read', run: () => metrics('list') },
-    ...Object.fromEntries(['definition', 'preview', 'calculate', 'explain', 'check', 'confirm', 'reference'].map(action => [
+    ...Object.fromEntries(['definition', 'preview', 'calculate', 'explain', 'check', 'confirm', 'reference'].map((action): [string, Route] => [
       'POST /v1/metrics/' + action, {
         scope: 'graph:read',
         run(input, _url, { session }) {
@@ -114,7 +146,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     ])),
     'GET /v1/loads': { scope: 'graph:read', async run(_input, _url, { session }) {
       if (session.localLoad) {
-        const load = await session.localLoad.graph.current();
+        const load = await session.localLoad.graph!.current();
         return { current: load.id, previous: null, loads: [load] };
       }
       const pointer = await readCurrent(dir);
@@ -122,23 +154,23 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     } },
     'POST /v1/query': { scope: 'graph:read', async run(input, _url, { session }) {
       const scope = input.scope ?? 'all';
-      if (!['all', 'asserted', 'hierarchy'].includes(scope)) throw { status: 400, error: 'scope' };
+      if (typeof scope !== 'string' || !['all', 'asserted', 'hierarchy'].includes(scope)) throw { status: 400, error: 'scope' };
       const limit = input.limit ?? ROWS.default;
-      if (!Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > ROWS.max) throw { status: 400, error: 'limit', max: ROWS.max };
       if (typeof input.query !== 'string') throw { status: 400, error: 'query', reason: 'empty' };
       // 읽는 질의만: 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)는 저장소에 가기 전에 거른다. 저장소도 따로 막는다(GraphStore의 약속).
       const refused = checkQuery(input.query, { forms: FORMS, maxLength: 100_000 });
       if (refused) throw { status: 400, error: 'query', reason: refused };
-      const { result, load } = await (session.localLoad?.graph ?? graph).ask('query', { sparql: input.query, scope, limit });
+      const { result, load } = await (session.localLoad?.graph ?? graph!).ask('query', { sparql: input.query, scope, limit });
       return { ...result, scope, load };
     } },
     'POST /v1/explain': { scope: 'graph:read', async run(input, _url, { session }) {
       if (!TERM(input.s) || !TERM(input.p) || !TERM(input.o) || input.s.type !== 'uri' || input.p.type !== 'uri') throw { status: 400, error: 'triple', detail: '주어와 술어는 IRI, 목적어는 IRI나 리터럴입니다(빈 노드는 물을 수 없습니다).' };
-      const { result, load } = await (session.localLoad?.graph ?? graph).ask('explain', { triple: { s: input.s, p: input.p, o: input.o } });
+      const { result, load } = await (session.localLoad?.graph ?? graph!).ask('explain', { triple: { s: input.s, p: input.p, o: input.o } });
       return { ...result, load };
     } },
     'GET /v1/model': { scope: 'graph:read', async run(_input, _url, { session }) {
-      const { result, load } = await (session.localLoad?.graph ?? graph).ask('model');
+      const { result, load } = await (session.localLoad?.graph ?? graph!).ask('model');
       return { ...result, load };
     } },
     'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url, { session: auth }) => withDb(auth.database, async (session) => {
@@ -151,11 +183,11 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     'POST /v1/db/sample': { scope: 'db:sample', run: (input, _url, { session: auth }) => withDb(auth.database, async (session) => {
       const rows = input.rows ?? SAMPLE.rows;
       if (typeof input.table !== 'string' || !input.table || input.table.length > 200) throw { status: 400, error: 'table' };
-      if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw { status: 400, error: 'rows', max: SAMPLE.max };
+      if (typeof rows !== 'number' || !Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw { status: 400, error: 'rows', max: SAMPLE.max };
       const mask = input.mask ?? [];
       if (!Array.isArray(mask) || mask.some((m) => typeof m !== 'string')) throw { status: 400, error: 'mask' };
       const s = await readSample(session, input.table, { rows, mask });
-      let i;
+      let i: number;
       const all = s.rows.map((r) => (i = 0, s.columns.map((c) => (c.hidden ? null : r[i++]))));
       // 응답의 크기를 묶는다: 넘치면 들어가는 행까지만 싣고 잘렸다고 알린다.
       const kept = [];
@@ -168,7 +200,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     // 그래프와 이어지지 않는다: 이 세 주소는 graph도 withDb도 부르지 않고, 답은 { status, body }로 runner가 정한다(raw).
     ...(llm ? {
       'GET /v1/llm': { scope: 'llm:run', run: (_input, _url, { origin }) => llm.describe({ origin }) },
-      ...Object.fromEntries(['', '/status', '/cancel'].map(action => ['POST /v1/llm/login' + action, {
+      ...Object.fromEntries(['', '/status', '/cancel'].map((action): [string, Route] => ['POST /v1/llm/login' + action, {
         scope: 'llm:run', raw: true, run: (input, _url, { session }) => llm.login(session, action, input),
       }])),
       'POST /v1/llm/run': { scope: 'llm:run', raw: true, run: (input, _url, { session, signal, origin }) => llm.run(session, input, { signal, origin }) },
@@ -176,12 +208,12 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     } : {}),
   };
 
-  return async function handle(request) {
+  return async function handle(request: Request) {
     const started = Date.now();
     const url = new URL(request.url);
     const origin = request.headers.get('origin');
     let status = 500;
-    const done = (response) => { status = response.status; return response; };
+    const done = (response: Response) => { status = response.status; return response; };
     // 기록에는 주소의 경로까지만 남긴다. 질의 글, 토큰, 본문, 행 값은 남기지 않는다.
     const finish = () => log(`${new Date().toISOString()} ${request.method} ${printable(url.pathname)} ${status} ${origin === null ? '-' : gate.originAllowed(origin) ? origin : printable(origin)} ${Date.now() - started}ms`);
     try {
@@ -204,7 +236,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         if (!bearerMatches(request.headers.get('authorization'), await mcp.token())) return done(json(401, { error: 'token' }, { 'www-authenticate': 'Bearer' }));
         if (request.method !== 'POST') return done(json(405, { error: 'method' }, { allow: 'POST' }));
         let message;
-        try { message = await body(request, true); } catch (e) { return done(json(e.status ?? 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); }
+        try { message = await body(request, true); } catch (e) { return done(json(record(e) && typeof e.status === 'number' ? e.status : 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })); }
         const answer = await mcp.handle(message);
         // 알림에는 답이 없다.
         return done(answer === null ? new Response(null, { status: 202 }) : json(200, answer));
@@ -212,7 +244,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 2. Origin: 허용 목록에 글자 그대로 있는 출처만. 출처가 없는 요청(브라우저가 아닌 것)은 CORS 머리 없이 받되, 토큰이 출처에 묶여 있어 읽을 수 있는 것이 없다.
       const known = origin !== null && gate.originAllowed(origin);
       if (origin !== null && !known) return done(json(403, { error: 'origin' }));
-      const cors = known ? { 'access-control-allow-origin': origin, vary: 'Origin' } : { vary: 'Origin' };
+      const cors: Record<string, string> = known ? { 'access-control-allow-origin': origin, vary: 'Origin' } : { vary: 'Origin' };
       if (request.method === 'OPTIONS') {
         if (!known) return done(json(403, { error: 'origin' }));
         return done(new Response(null, { status: 204, headers: {
@@ -221,26 +253,27 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
           ...(request.headers.get('access-control-request-private-network') === 'true' ? { 'access-control-allow-private-network': 'true' } : {}),
         } }));
       }
-      const reply = (s, b) => done(json(s, b, cors));
+      const reply = (s: number, b: unknown) => done(json(s, b, cors));
       try {
         const key = `${request.method} ${url.pathname}`;
         const session = origin === null ? null : await gate.live(origin, request.headers.get('authorization'));
         const job = session?.localLoad;
-        if ((job || session?.database) && request.headers.get('x-axioth-project') !== (job ?? session.database).projectId) return reply(403, { error: 'project' });
+        const approval = job ?? session?.database;
+        if (approval && request.headers.get('x-axioth-project') !== approval.projectId) return reply(403, { error: 'project' });
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session && known && helper && (autoDiscover || url.searchParams.get('localLoad') === '1' || url.searchParams.get('dbPlatform') === dbPlatform)) {
             Object.assign(base, { localLoad: true, dbHelper: true, dbInline: true, loadInline: Boolean(desktop?.vault), dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
           }
-          if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
+          if (known && desktop?.secret && desktop.until! >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
           if (job) return reply(200, { ...base, project: job.projectId, scopes: session.scopes,
             expiresAt: new Date(session.expires).toISOString(), load: await job.graph?.current({ settings: true }) ?? null });
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
           if (desktop || session.reconnected || session.database) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
           // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
-          const load = await graph.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
+          const load = await graph!.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
         if (desktop?.cancelled) return reply(403, { error: 'cancelled' });
@@ -268,17 +301,21 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         }
         if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });
         const input = request.method === 'POST' ? await body(request) : {};
-        const result = await route.run(input, url, { session, signal: request.signal, origin });
-        return route.raw ? reply(result.status, result.body) : reply(200, result);
+        const context = { session, signal: request.signal, origin: origin! };
+        if (route.raw) {
+          const result = await route.run(input, url, context);
+          return reply(result.status, result.body);
+        }
+        return reply(200, await route.run(input, url, context));
       } catch (e) {
         // 페이지로 나가는 오류는 모두 여기를 지난다: 글에서 이 컴퓨터의 경로를 뗀다.
-        const outward = (text) => withoutPaths(text, [root, dir]);
+        const outward = (text: string) => withoutPaths(text, root ? [root, dir] : [dir]);
         if (e instanceof Timeout) return reply(504, { error: 'timeout', detail: e.message });
         if (e instanceof NoHierarchy) return reply(409, { error: 'hierarchy', detail: outward(e.message) });
         if (e instanceof NoLoad) return reply(409, { error: 'no_load', detail: outward(e.message) });
-        if (e && typeof e === 'object' && e.status) { const { status: s, ...rest } = e; return reply(s, typeof rest.detail === 'string' ? { ...rest, detail: outward(rest.detail) } : rest); }
+        if (record(e) && typeof e.status === 'number' && e.status) { const { status: s, ...rest } = e; return reply(s, typeof rest.detail === 'string' ? { ...rest, detail: outward(rest.detail) } : rest); }
         // 질의가 틀렸거나 일꾼이 다시 뜨는 중이다. 오류 글은 첫 줄만, 값은 싣지 않는다.
-        const text = outward(String(e?.message ?? e).split('\n')[0]).slice(0, 300);
+        const text = outward(String(record(e) ? e.message ?? e : e).split('\n')[0]).slice(0, 300);
         return reply(/일꾼/.test(text) ? 503 : 400, { error: /일꾼/.test(text) ? 'restarting' : 'failed', detail: text });
       }
     } finally {

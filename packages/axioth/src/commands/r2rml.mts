@@ -29,7 +29,7 @@ rr:datatype, rr:language, rr:class, 그래프 맵, 조인 조건이 있는 참�
 NULL이 낀 트리플은 만들지 않는다. 그래프 맵이 모두 NULL인 행의 트리플도 만들지 않는다. 같은 쿼드가 여러 번 나올 수 있다(행이 겹치면).
 rr:inverseExpression은 읽지 않는다.`;
 
-export default async function r2rml(argv) {
+export default async function r2rml(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     base: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', multiple: true }, plan: { type: 'boolean' },
     db: { type: 'string' }, timeout: { type: 'string' }, help: { type: 'boolean', short: 'h' },
@@ -57,24 +57,24 @@ export default async function r2rml(argv) {
   try {
     session = await openReadOnly(conn, { timeouts: timeout ? { statement: timeout } : {} });
   } catch (e) {
-    throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e.message}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
+    throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e instanceof Error ? e.message : String(e)}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
   }
   // 파일로 낼 때는 옆에 쓰다가 끝까지 성공하면 이름을 바꾼다: 중간에 멈춘 결과가 온전한 것처럼 남지 않는다.
   const target = values.out ? resolve(values.out) : null;
-  const partial = target && target + '.part';
-  const toScreen = async (text) => { if (!process.stdout.write(text)) await once(process.stdout, 'drain'); };
+  const partial = target ? target + '.part' : null;
+  const toScreen = async (text: string) => { if (!process.stdout.write(text)) await once(process.stdout, 'drain'); };
   try {
-    const counts = target ? await writeOut(partial, (write) => runPlan(session, steps, write)) : await runPlan(session, steps, toScreen);
-    if (target) await rename(partial, target);
+    const counts = partial ? await writeOut(partial, (write) => runPlan(session, steps, write)) : await runPlan(session, steps, toScreen);
+    if (target && partial) await rename(partial, target);
     for (const c of counts) console.error(`${c.map}: ${c.rows.toLocaleString('en')}행 → 쿼드 ${c.quads.toLocaleString('en')}개`);
     for (const w of skippedWarnings(counts)) console.error(`주의: ${w}`);
     console.error(`쿼드 ${counts.reduce((n, c) => n + c.quads, 0).toLocaleString('en')}개. 기준 시각 ${session.asOf}${target ? `\n→ ${target}` : ''}`);
     return 0;
   } catch (e) {
-    if (target) await rm(partial, { force: true });
-    if (e.writing) throw new Error(`--out: ${e.message}`);
-    if (e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 실행하세요.`);
-    throw new Error(scrub(e.message, conn.password));
+    if (partial) await rm(partial, { force: true });
+    if (e instanceof Error && 'writing' in e && e.writing) throw new Error(`--out: ${e.message}`);
+    if (e instanceof Error && 'code' in e && e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 실행하세요.`);
+    throw new Error(scrub(e instanceof Error ? e.message : String(e), conn.password));
   } finally {
     await session.close();
   }

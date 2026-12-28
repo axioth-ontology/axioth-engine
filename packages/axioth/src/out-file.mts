@@ -10,11 +10,11 @@ import { createWriteStream } from 'node:fs';
  * @param {(write: (text: string) => Promise<void>) => Promise<T>} fill
  * @returns {Promise<T>} 쓰지 못하면(디스크가 찼다, 권한이 없다) 그 오류를 던진다. 매핑이나 데이터베이스의 실패와 가릴 수 있게 writing을 붙인다
  */
-export async function writeOut(path, fill) {
+export async function writeOut<T>(path: string, fill: (write: (text: string) => Promise<void>) => Promise<T>) {
   const stream = createWriteStream(path);
-  let failed = null;
+  let failed: Error | null = null;
   stream.on('error', (e) => { failed = Object.assign(e, { writing: true }); });
-  const closed = new Promise((done) => { stream.once('close', done); });
+  const closed = new Promise<void>((done) => { stream.once('close', done); });
   try {
     const result = await fill(async (text) => {
       if (failed) throw failed;

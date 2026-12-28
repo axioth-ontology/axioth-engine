@@ -1,7 +1,7 @@
 // axioth explain: 사실 하나가 원본에 있는지 추론으로 얻은 것인지, 추론이면 어떤 규칙이 어떤 전제에서 만들었는지 한 단계를 보여 준다.
 // 유도 기록을 따로 저장하지 않는다. 물을 때, 그 적재본을 만든 규칙의 전제를 그래프에서 다시 찾는다.
 import { parseArgs } from 'node:util';
-import { explainTriple, termSparql } from '@axioth/core/inference';
+import { type Term, type Rule, explainTriple, termSparql } from '@axioth/core/inference';
 import { filesOf, graphsOf, loadDir, readCurrent, readManifest, storeDir } from '../loads.mjs';
 import { readJson } from '../config.mjs';
 import { projectRoot } from '../project.mjs';
@@ -19,12 +19,13 @@ export const HELP = `axioth explain <주어> <술어> <목적어> [옵션]
   --json               결과를 JSON으로 낸다: { asserted, derived, derivations: [{ rule, label, axiom: { text, file, line }, premises: [{ s, p, o, derived }] }] }`;
 
 /** 명령줄에 적은 용어 하나를 읽는다. */
-export function parseTerm(text) {
+export function parseTerm(text: string): Term {
   const t = String(text).trim();
   let m;
   if ((m = t.match(/^<([^<>\s]+)>$/))) return { type: 'uri', value: m[1] };
   if ((m = t.match(/^"((?:[^"\\]|\\.)*)"(?:@([A-Za-z][A-Za-z0-9-]*)|\^\^<([^<>\s]+)>)?$/s))) {
-    const value = m[1].replace(/\\(.)/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c);
+    const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t' };
+    const value = m[1].replace(/\\(.)/g, (_, c: string) => escapes[c] ?? c);
     return { type: 'literal', value, ...(m[2] ? { 'xml:lang': m[2] } : m[3] ? { datatype: m[3] } : {}) };
   }
   if (/^_:/.test(t)) throw new Error('빈 노드가 든 사실은 설명하지 못합니다(질의에서 빈 노드를 가리킬 수 없습니다).');
@@ -32,9 +33,9 @@ export function parseTerm(text) {
   throw new Error(`용어를 읽지 못했습니다: ${t}. IRI는 <…>로, 리터럴은 "…"로 적으세요.`);
 }
 
-const show = (t) => (t.type === 'uri' ? `<${t.value}>` : t.type === 'bnode' ? `_:${t.value}` : termSparql(t));
+const show = (t: Term) => (t.type === 'uri' ? `<${t.value}>` : t.type === 'bnode' ? `_:${t.value}` : termSparql(t));
 
-export default async function explain(argv) {
+export default async function explain(argv: string[]) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { load: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
   if (values.help) { console.log(HELP); return 0; }
   if (positionals.length !== 3) throw new Error('주어, 술어, 목적어 셋을 적으세요. axioth explain --help');
@@ -47,13 +48,22 @@ export default async function explain(argv) {
   const manifest = await readManifest(dir, id);
   const graphs = graphsOf(manifest);
   // 이 적재본을 만든 규칙으로만 설명한다. 지금의 모델이 달라졌어도 이 적재본의 사실은 그 규칙에서 나왔다.
-  const rules = manifest.inference?.derived ? (await readJson(join(loadDir(dir, id), 'rules.json')))?.rules ?? [] : [];
+  const rules = manifest.inference?.derived ? (await readJson<{ rules: Rule[] }>(join(loadDir(dir, id), 'rules.json')))?.rules ?? [] : [];
   const store = await openStore(kindOf(manifest));
   try {
     await store.put(id, filesOf(dir, id, manifest));
     const result = await explainTriple(rules, { s, p, o }, {
-      ask: async (pattern, scope) => (scope === 'derived' && !graphs.derived ? false : (await store.query(id, `ASK { ${pattern} }`, { graphs: scope === 'derived' ? [graphs.derived] : graphs.asserted })).value),
-      select: async (sparql) => (await store.query(id, sparql)).rows,
+      ask: async (pattern: string, scope: string) => {
+        if (scope === 'derived' && !graphs.derived) return false;
+        const result = await store.query(id, `ASK { ${pattern} }`, { graphs: scope === 'derived' && graphs.derived ? [graphs.derived] : graphs.asserted });
+        if (result.form !== 'ASK') throw new Error('Expected ASK result');
+        return result.value;
+      },
+      select: async (sparql: string) => {
+        const result = await store.query(id, sparql);
+        if (result.form !== 'SELECT') throw new Error('Expected SELECT result');
+        return result.rows;
+      },
     });
     if (values.json) console.log(JSON.stringify({ load: id, ruleSetHash: manifest.inference?.ruleSetHash ?? null, ...result }, null, 2));
     else {

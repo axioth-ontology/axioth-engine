@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 
-export async function confirmDesktop(message, signal) {
+export async function confirmDesktop(message: string, signal?: AbortSignal) {
   try {
     if (process.platform === 'win32') {
       const text = Buffer.from(message).toString('base64');

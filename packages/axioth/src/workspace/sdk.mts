@@ -16,7 +16,7 @@ const BATCH = 3 * 1024 * 1024;
 const LOAD_BYTES = 32 * 1024 * 1024;
 
 /** The body as text, given up with a RangeError once it passes `max` bytes. */
-async function textUpTo(res, max) {
+async function textUpTo(res: Response, max: number) {
   const over = () => new RangeError('The answer is larger than ' + max + ' bytes.');
   if (Number(res.headers.get('content-length')) > max) { await res.body?.cancel(); throw over(); }
   const parts = [];
@@ -30,7 +30,9 @@ async function textUpTo(res, max) {
 }
 
 export class WorkspaceError extends Error {
-  constructor(status, code) {
+  status: number;
+  code: string;
+  constructor(status: number, code: string) {
     super(`${status} ${code}`);
     this.status = status;
     this.code = code;
@@ -38,7 +40,7 @@ export class WorkspaceError extends Error {
 }
 
 /** A connection string (Settings → Connect): https://axp_…@host/<project id> → {url, token, project}, or null. */
-export function parseDsn(value) {
+export function parseDsn(value: unknown) {
   let url;
   try {
     url = new URL(String(value ?? '').trim());
@@ -51,15 +53,44 @@ export function parseDsn(value) {
   return { url: `${url.protocol}//${url.host}`, token: url.username, project };
 }
 
+export interface WorkspaceOptions { token?: string; url?: string; fetch?: typeof globalThis.fetch }
+export interface RequestOptions { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; max?: number }
+export interface ProjectSummary { id: string; name: string }
+export interface Project extends ProjectSummary {
+  model: Record<string, unknown>;
+  revision: number;
+  files: Record<string, string>;
+  review: unknown;
+  ddl: unknown;
+}
+export interface RemoteFile { path: string; kind: string; sha256: string; size: number; origin?: string; updated_at?: string }
+export interface UploadFile { path: string; text: string; kind?: string }
+export interface FileChanges { files?: UploadFile[]; remove?: string[]; adopt?: string[] }
+export interface Version { number: number; note?: string; commit?: Commit }
+export type Commit = NonNullable<Awaited<ReturnType<typeof gitCommit>>>;
+type Log = (message: string) => void;
+export interface SyncClient { kind: 'sdk' | 'cli'; client: string; version?: boolean }
+export interface SyncReport extends SyncClient {
+  commit?: Commit; error?: string; added?: number; changed?: number; removed?: number; unchanged?: number; took?: number;
+}
+export interface PushOptions {
+  as?: string; prune?: boolean; dryRun?: boolean; log?: Log; commit?: Commit | null; report?: SyncClient;
+}
+export type PushResult = Awaited<ReturnType<Workspace['push']>>;
+
 export class Workspace {
-  constructor({ token, url = DEFAULT_URL, fetch: f = globalThis.fetch } = {}) {
+  base: string;
+  token: string;
+  fetch: typeof globalThis.fetch;
+  constructor({ token, url = DEFAULT_URL, fetch: f = globalThis.fetch }: WorkspaceOptions = {}) {
     // A personal token (axw_) acts as its account; a project key (axp_) reaches one project.
-    if (!/^ax[wp]_[0-9a-f]{64}$/.test(token ?? '')) throw new Error('A Workspace API token (axw_…) or project key (axp_…) is required.');
+    if (!token || !/^ax[wp]_[0-9a-f]{64}$/.test(token)) throw new Error('A Workspace API token (axw_…) or project key (axp_…) is required.');
     this.base = url.replace(/\/$/, '') + '/api/v1';
     this.token = token;
     this.fetch = f;
   }
-  async request(path, { method = 'GET', body, headers = {}, signal, max } = {}) {
+  request<T = unknown>(path: string, options?: RequestOptions): Promise<T>;
+  async request(path: string, { method = 'GET', body, headers = {}, signal, max }: RequestOptions = {}): Promise<unknown> {
     const res = await this.fetch(this.base + path, {
       method,
       headers: {
@@ -72,38 +103,38 @@ export class Workspace {
       signal,
     });
     if (res.status === 204) return { etag: res.headers.get('etag') };
-    let data;
+    let data: unknown;
     if (max === undefined) data = await res.json().catch(() => ({}));
     else { const text = await textUpTo(res, max); try { data = JSON.parse(text); } catch { data = {}; } }
-    if (!res.ok) throw new WorkspaceError(res.status, data.error ?? 'error');
+    if (!res.ok) throw new WorkspaceError(res.status, data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' ? data.error : 'error');
     return data;
   }
   /** Projects of the token's owner. */
   projects() {
-    return this.request('/projects').then((d) => d.projects);
+    return this.request<{ projects: ProjectSummary[] }>('/projects').then((d) => d.projects);
   }
   /** Model, generated files (model.ttl, shapes.ttl, schema.ttl, mapping.r2rml.ttl), DDL and review. */
-  project(id) {
-    return this.request('/projects/' + encodeURIComponent(id));
+  project(id: string) {
+    return this.request<Project>('/projects/' + encodeURIComponent(id));
   }
   /**
    * The project's files (`files`: problems such as undefined terms and failing questions, counts of notes,
    * question states) and the older CQ model's lint; `ok` is false while either has a problem, and `empty`
    * is true when there was nothing to check.
    */
-  review(id) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/review');
+  review(id: string) {
+    return this.request<{ ok: boolean; empty: boolean; files: unknown; lint: unknown }>('/projects/' + encodeURIComponent(id) + '/review');
   }
   /** Replace the CQ model. Pass the revision from project(); a stale revision throws 412. */
-  saveModel(id, model, revision) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/model', {
+  saveModel(id: string, model: Project['model'], revision: number) {
+    return this.request<{ etag: string | null }>('/projects/' + encodeURIComponent(id) + '/model', {
       method: 'PUT',
       body: model,
       headers: { 'if-match': `"${revision}"` },
     });
   }
   /** Change the model with a function, retrying once if someone saved in between. */
-  async updateModel(id, change) {
+  async updateModel(id: string, change: (model: Project['model']) => Project['model'] | Promise<Project['model']>) {
     for (let attempt = 0; ; attempt++) {
       const p = await this.project(id);
       try {
@@ -113,27 +144,27 @@ export class Workspace {
       }
     }
   }
-  versions(id) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/versions').then((d) => d.versions);
+  versions(id: string) {
+    return this.request<{ versions: Version[] }>('/projects/' + encodeURIComponent(id) + '/versions').then((d) => d.versions);
   }
-  version(id, number) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/versions/' + Number(number));
+  version(id: string, number: number) {
+    return this.request<Version>('/projects/' + encodeURIComponent(id) + '/versions/' + Number(number));
   }
   /**
    * Tell the project what a sync did: {kind: 'sdk'|'cli', client, commit?, added, changed, removed,
    * unchanged, error?, version?}. It becomes the project's connection and shows under Settings → Connect;
    * a sync that changed files keeps a version unless `version` is false. Returns {version?, at}.
    */
-  reportSync(id, report) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/syncs', { method: 'POST', body: report });
+  reportSync(id: string, report: SyncReport) {
+    return this.request<{ version?: number; at: string }>('/projects/' + encodeURIComponent(id) + '/syncs', { method: 'POST', body: report });
   }
   /** What fills the project: {connection: {kind: 'sdk'|'cli'|'repo', …} | null, syncs}. */
-  connection(id) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/syncs').then((d) => d.connection ?? null);
+  connection(id: string) {
+    return this.request<{ connection?: { kind: 'sdk' | 'cli' | 'repo' } | null }>('/projects/' + encodeURIComponent(id) + '/syncs').then((d) => d.connection ?? null);
   }
   /** Keep the current state as a version. `commit` (see gitCommit) records where the files came from. */
-  createVersion(id, note = '', { commit } = {}) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/versions', {
+  createVersion(id: string, note = '', { commit }: { commit?: Commit } = {}) {
+    return this.request<Version>('/projects/' + encodeURIComponent(id) + '/versions', {
       method: 'POST',
       body: commit ? { note, commit } : { note },
     });
@@ -143,8 +174,8 @@ export class Workspace {
    * rules and mappings only. `draft` stands in for a side the project has no file of. null from a Workspace that
    * does not know the request yet. The answer is not checked here (received.mjs does).
    */
-  async loadFiles(id, { signal } = {}) {
-    const d = await this.request('/projects/' + encodeURIComponent(id) + '/files?for=load', { signal, max: LOAD_BYTES });
+  async loadFiles(id: string, { signal }: { signal?: AbortSignal } = {}) {
+    const d = await this.request<{ for: string; files: unknown }>('/projects/' + encodeURIComponent(id) + '/files?for=load', { signal, max: LOAD_BYTES });
     return d.for === 'load' ? d.files : null;
   }
   /** Project files: [{path, kind, sha256, size, updated_at}] (no contents). */
@@ -152,8 +183,8 @@ export class Workspace {
   revoke() {
     return this.request('/token', { method: 'DELETE' });
   }
-  listFiles(id) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/files').then((d) => d.files);
+  listFiles(id: string) {
+    return this.request<{ files: RemoteFile[] }>('/projects/' + encodeURIComponent(id) + '/files').then((d) => d.files);
   }
   /** Write files ({path, text}) and remove paths in one request. Keep a request under 4 MB. */
   /**
@@ -161,8 +192,8 @@ export class Workspace {
    * marks unchanged files as coming from the source. The answer lists `took`: files made on a screen whose
    * path was taken over.
    */
-  putFiles(id, { files = [], remove = [], adopt = [] } = {}) {
-    return this.request('/projects/' + encodeURIComponent(id) + '/files', {
+  putFiles(id: string, { files = [], remove = [], adopt = [] }: FileChanges = {}) {
+    return this.request<{ files: RemoteFile[]; took?: string[] }>('/projects/' + encodeURIComponent(id) + '/files', {
       method: 'PUT',
       body: { files, remove, ...(adopt.length ? { adopt } : {}) },
     });
@@ -180,15 +211,15 @@ export class Workspace {
    * With `report` ({kind, client, version?}) the push is reported as a sync (reportSync), which is what
    * keeps the version then.
    */
-  async push(id, dir, { as, prune = false, dryRun = false, log = () => {}, commit, report } = {}) {
+  async push(id: string, dir: string, { as, prune = false, dryRun = false, log = () => {}, commit, report }: PushOptions = {}) {
     const { readdir, readFile, stat } = await import('node:fs/promises');
     const { basename, join, relative, resolve, sep } = await import('node:path');
     const { createHash } = await import('node:crypto');
     const root = resolve(dir);
     const prefix = as === undefined ? basename(root) + '/' : as.replace(/^\.?\/?$/, '').replace(/([^/])$/, '$1/');
-    const local = [];
+    const local: UploadFile[] = [];
     let skipped = 0;
-    const walk = async (d) => {
+    const walk = async (d: string) => {
       for (const e of await readdir(d, { withFileTypes: true })) {
         const full = join(d, e.name);
         const path = prefix + relative(root, full).split(sep).join('/');
@@ -213,9 +244,9 @@ export class Workspace {
     };
     await walk(root);
     const remote = new Map((await this.listFiles(id)).map((f) => [f.path, f]));
-    const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+    const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
     const added = local.filter((f) => !remote.has(f.path));
-    const changed = local.filter((f) => remote.has(f.path) && remote.get(f.path).sha256 !== sha(f.text));
+    const changed = local.filter((f) => remote.has(f.path) && remote.get(f.path)?.sha256 !== sha(f.text));
     const here = new Set(local.map((f) => f.path));
     // Only what a sync brought ('source') is removed: files made on a Workspace screen are not this folder's to delete.
     const gone = prune
@@ -224,7 +255,7 @@ export class Workspace {
           .map((f) => f.path)
       : [];
     // Unchanged files found here that the project does not yet count as coming from the source.
-    const adopt = local.filter((f) => remote.has(f.path) && remote.get(f.path).origin !== 'source' && remote.get(f.path).sha256 === sha(f.text)).map((f) => f.path);
+    const adopt = local.filter((f) => remote.has(f.path) && remote.get(f.path)?.origin !== 'source' && remote.get(f.path)?.sha256 === sha(f.text)).map((f) => f.path);
     for (const f of added) log('+ ' + f.path);
     for (const f of changed) log('~ ' + f.path);
     for (const p of gone) log('- ' + p);
@@ -266,10 +297,10 @@ export class Workspace {
  * repository. `dirty` says the folder has changes that are not committed. Credentials in the remote address
  * are dropped before anything is sent.
  */
-export async function gitCommit(dir, env = process.env) {
+export async function gitCommit(dir: string, env = process.env) {
   const { execFile } = await import('node:child_process');
-  const git = (...args) =>
-    new Promise((done) =>
+  const git = (...args: string[]) =>
+    new Promise<string | null>((done) =>
       execFile('git', args, { cwd: dir, timeout: 5000, windowsHide: true }, (error, out) => done(error ? null : String(out).trim())),
     );
   const sha = await git('rev-parse', 'HEAD');
@@ -308,7 +339,7 @@ export async function gitCommit(dir, env = process.env) {
  * and reports the sync. It never throws and never blocks start-up: without AXIOTH_DSN it does nothing, and a
  * failure is logged and returned as {error}. Returns a promise of the push result.
  */
-export async function sync(dir = '.', { dsn = globalThis.process?.env?.AXIOTH_DSN, as, log = () => {}, warn = (m) => console.warn(m) } = {}) {
+export async function sync(dir = '.', { dsn = globalThis.process?.env?.AXIOTH_DSN, as, log = () => {}, warn = (m) => console.warn(m) }: { dsn?: string; as?: string; log?: Log; warn?: Log } = {}) {
   if (!dsn) return { skipped: 'AXIOTH_DSN is not set' };
   const at = parseDsn(dsn);
   if (!at) {
@@ -316,12 +347,12 @@ export async function sync(dir = '.', { dsn = globalThis.process?.env?.AXIOTH_DS
     return { error: 'bad_dsn' };
   }
   const ws = new Workspace({ token: at.token, url: at.url });
-  const report = { kind: 'sdk', client: 'node ' + (globalThis.process?.versions?.node ?? '') };
+  const report: SyncClient = { kind: 'sdk', client: 'node ' + (globalThis.process?.versions?.node ?? '') };
   try {
     const commit = await gitCommit(dir).catch(() => null);
     return await ws.push(at.project, dir, { as, prune: true, commit, report, log });
   } catch (e) {
-    const error = e.code ?? e.message ?? 'error';
+    const error = e instanceof Error ? ('code' in e ? e.code ?? e.message : e.message) : 'error';
     warn('axioth: sync failed (' + error + '). The service is not affected.');
     await ws.reportSync(at.project, { ...report, error: String(error) }).catch(() => {});
     return { error: String(error) };
