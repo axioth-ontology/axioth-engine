@@ -12,7 +12,6 @@ cd axioth-engine
 pnpm install --frozen-lockfile
 pnpm run pack:cli
 npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
-cd ..
 ```
 
 ```sh

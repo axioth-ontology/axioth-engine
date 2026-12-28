@@ -39,7 +39,6 @@ cd axioth-engine
 pnpm install --frozen-lockfile
 pnpm run pack:cli
 npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
-cd ..
 ```
 
 업데이트는 새 파일로 설치 명령을 반복한다. 소스에서는 먼저 `git pull --ff-only` 후 의존성 설치부터 반복한다. `npm uninstall -g axioth-engine`은 CLI만 제거한다. 다른 설치본과 명령이 겹치면 `axioth --version`과 실행 경로를 확인한다.
