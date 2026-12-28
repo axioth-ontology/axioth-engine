@@ -66,8 +66,8 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
   }
 
   // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
-  // 여는 것은 프로젝트 설정(.axioth/project.json의 db)이 이름으로 가리킨 연결뿐이다. 이름이 없으면, 저장해 둔 연결이 하나뿐이어도
-  // 환경 변수에 주소가 있어도 열지 않는다: 페이지가 읽는 DB는 사용자가 이 프로젝트의 것이라고 적은 것이어야 하고, status가 말하는 것과 같아야 한다.
+  // 도우미가 승인한 연결은 토큰에 고정한다. 기존 코드로 짝지은 세션은 프로젝트 설정(.axioth/project.json의 db)만 쓴다.
+  // 어느 쪽도 연결을 찾지 못하면 환경 변수나 다른 저장 연결을 대신 쓰지 않는다.
   let dbSessions = 0;
   async function withDb(approval, work) {
     if (!db && !approval) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };

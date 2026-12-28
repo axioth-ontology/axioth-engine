@@ -67,7 +67,7 @@ function helperClient() {
     el('test').onclick = () => {
       const fields = { source: source.value };
       if (source.value === 'new') {
-        for (const field of editor.querySelectorAll('input,select')) {
+        for (const field of editor.querySelectorAll('input,select[id]')) {
           if (!field.reportValidity()) return;
           fields[field.id] = field.type === 'number' ? field.valueAsNumber : field.value;
         }
@@ -87,7 +87,7 @@ function helperClient() {
     el('edit').onclick = edit;
     el('approve').onclick = () => run(async () => {
       if (!opener || opener.closed) throw new Error('Workspace에서 다시 열어 주세요.');
-      const session = await request('approve', { ticket, sample: el('sample').checked, save: el('save').checked });
+      const session = await request('approve', { ticket, sample: !el('sampleRow').hidden && el('sample').checked, save: !el('saveRow').hidden && el('save').checked });
       opener.postMessage({ type: 'axioth.db.connected', projectId, ...session }, origin);
       el('controls').hidden = true;
       say('연결했습니다. Workspace로 돌아가세요.');
@@ -103,7 +103,7 @@ export function helperPage() {
   return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Axioth · 로컬 연결 도우미</title>
 <style nonce="${nonce}">
-*{box-sizing:border-box}body{font:14px/1.5 system-ui;color:#161616;margin:28px auto;padding:0 24px;max-width:500px;overflow-wrap:anywhere}
+[hidden]{display:none!important}*{box-sizing:border-box}body{font:14px/1.5 system-ui;color:#161616;margin:28px auto;padding:0 24px;max-width:500px;overflow-wrap:anywhere}
 h1{font-size:24px;margin:6px 0}p,small{color:#575757}fieldset{border:0;padding:0;margin:0;min-width:0}
 label{display:block;font-weight:550;margin:12px 0}select,input,button{font:inherit;color:inherit;background:white;padding:10px;border:1px solid #ccc;border-radius:9px;max-width:100%}
 select,input:not([type=checkbox]){display:block;width:100%;margin-top:4px}button{cursor:pointer}button:disabled{opacity:.5}button.primary{background:#111;color:white;border:none;width:100%;padding:13px;margin:10px 0;font-weight:600}
