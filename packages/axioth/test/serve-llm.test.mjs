@@ -169,6 +169,8 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   resetConfig();
   const s = await server(t, { llm: { echo: true } });
   assert.equal(s.llm, true);
+  assert.equal((await call(s.port, 'GET', '/v1/status', { origin: DEV })).json.dbHelper, undefined);
+  assert.equal((await call(s.port, 'GET', '/db-helper', {})).status, 404);
   const reader = await tokenFor(s, ['graph:read']);
   // 터미널에는 범위가 보인다.
   const token = await tokenFor(s, ['llm:run']);

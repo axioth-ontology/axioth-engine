@@ -55,7 +55,9 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  * @returns {(request: Request) => Promise<Response>}
  */
 export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
-  const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db });
+  // An AI-only WSL process must not intercept a Windows app launch. Its
+  // configuration and encrypted connections belong to a different home.
+  const helper = (desktop ? desktop.database : !llm || db) && dbHelper({ gate, port, db });
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
