@@ -51,3 +51,23 @@ test('load discovery and approval bind messages and credentials to the selected 
   await (await restored).fetch('/v1/model');
   assert.equal(sent, 1);
 });
+
+test('embedded load stays in the selected frame and cancels without opening a window', async t => {
+  const control = new AbortController();
+  const projectId = 'test';
+  let receive, sent = 0;
+  const iframe = { removeAttribute() { delete this.src; }, contentWindow: { postMessage() { sent++; } } };
+  globalThis.location = { origin: 'https://workspace.axioth.com' };
+  globalThis.window = { addEventListener(_, fn) { receive = fn; }, removeEventListener() {} };
+  t.after(() => { delete globalThis.window; delete globalThis.location; });
+  const pending = approval({ iframe, port: 17894, projectId, files: [{}], signal: control.signal });
+  assert.equal(new URL(iframe.src).searchParams.get('inline'), '1');
+  const event = { origin: 'http://127.0.0.1:17894', data: { type: 'axioth:load-ready', projectId } };
+  receive({ ...event, source: {} });
+  assert.equal(sent, 0);
+  receive({ ...event, source: iframe.contentWindow });
+  assert.equal(sent, 1);
+  control.abort();
+  await assert.rejects(pending);
+  assert.equal(iframe.src, undefined);
+});

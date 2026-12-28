@@ -26,7 +26,10 @@ export function prepareLoad({ found, mappings, base, limitRows, values = {} }) {
   if (values.only?.length) warnings.push(`TriplesMap ${values.only.join(', ')}만 실행했습니다.`);
   if (!modelFiles_.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 적재했습니다.');
 
-  return { mappings, base, limitRows, steps, warnings, modelFiles_, modelHash };
+  const logical = mapping.maps.map(m => m.logical);
+  const tables = [...new Set(logical.map(l => l.table).filter(Boolean))];
+  const queries = new Set(logical.map(l => l.sql).filter(Boolean)).size;
+  return { mappings, base, limitRows, steps, warnings, modelFiles_, modelHash, tables, queries };
 }
 
 export async function materialize({ prepared, conn, dir, inferring, values = {}, timeout, keep, job, console = { log() {}, error() {} } }) {
