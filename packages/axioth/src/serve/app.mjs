@@ -31,6 +31,8 @@ import { metricService } from '../metrics/service.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
+import { loadHelper } from './load-helper.mjs';
+import { databaseVault } from './db-vault.mjs';
 import { dbHelper, dbPlatform } from './db-helper.mjs';
 import { hostAllowed } from './security.mjs';
 
@@ -57,7 +59,9 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
 export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
   // An AI-only WSL process must not intercept a Windows app launch. Its
   // configuration and encrypted connections belong to a different home.
-  const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db });
+  const vault = databaseVault();
+  const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db, vault });
+  const loader = helper && loadHelper({ gate, port, db, vault });
   const autoDiscover = Boolean(desktop || !llm || db);
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
@@ -91,6 +95,11 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
 
   const metrics = metricService(dir, graph);
   const routes = {
+    ...Object.fromEntries(['start', 'status', 'cancel'].map(action => [
+      (action === 'status' ? 'GET' : 'POST') + ' /v1/load/' + action, {
+        scope: 'load:run', run: (input, _url, { session }) => session.localLoad.run(action, input),
+      },
+    ])),
     'GET /v1/metrics': { scope: 'graph:read', run: () => metrics('list') },
     ...Object.fromEntries(['definition', 'preview', 'calculate', 'explain', 'check', 'confirm', 'reference'].map(action => [
       'POST /v1/metrics/' + action, {
@@ -103,11 +112,15 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         },
       },
     ])),
-    'GET /v1/loads': { scope: 'graph:read', async run() {
+    'GET /v1/loads': { scope: 'graph:read', async run(_input, _url, { session }) {
+      if (session.localLoad) {
+        const load = await session.localLoad.graph.current();
+        return { current: load.id, previous: null, loads: [load] };
+      }
       const pointer = await readCurrent(dir);
       return { current: pointer?.id ?? null, previous: pointer?.previous ?? null, loads: (await listLoads(dir)).reverse().map(describe) };
     } },
-    'POST /v1/query': { scope: 'graph:read', async run(input) {
+    'POST /v1/query': { scope: 'graph:read', async run(input, _url, { session }) {
       const scope = input.scope ?? 'all';
       if (!['all', 'asserted', 'hierarchy'].includes(scope)) throw { status: 400, error: 'scope' };
       const limit = input.limit ?? ROWS.default;
@@ -116,16 +129,16 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 읽는 질의만: 바꾸는 질의와 바깥을 읽는 질의(SERVICE, FROM)는 저장소에 가기 전에 거른다. 저장소도 따로 막는다(GraphStore의 약속).
       const refused = checkQuery(input.query, { forms: FORMS, maxLength: 100_000 });
       if (refused) throw { status: 400, error: 'query', reason: refused };
-      const { result, load } = await graph.ask('query', { sparql: input.query, scope, limit });
+      const { result, load } = await (session.localLoad?.graph ?? graph).ask('query', { sparql: input.query, scope, limit });
       return { ...result, scope, load };
     } },
-    'POST /v1/explain': { scope: 'graph:read', async run(input) {
+    'POST /v1/explain': { scope: 'graph:read', async run(input, _url, { session }) {
       if (!TERM(input.s) || !TERM(input.p) || !TERM(input.o) || input.s.type !== 'uri' || input.p.type !== 'uri') throw { status: 400, error: 'triple', detail: '주어와 술어는 IRI, 목적어는 IRI나 리터럴입니다(빈 노드는 물을 수 없습니다).' };
-      const { result, load } = await graph.ask('explain', { triple: { s: input.s, p: input.p, o: input.o } });
+      const { result, load } = await (session.localLoad?.graph ?? graph).ask('explain', { triple: { s: input.s, p: input.p, o: input.o } });
       return { ...result, load };
     } },
-    'GET /v1/model': { scope: 'graph:read', async run() {
-      const { result, load } = await graph.ask('model');
+    'GET /v1/model': { scope: 'graph:read', async run(_input, _url, { session }) {
+      const { result, load } = await (session.localLoad?.graph ?? graph).ask('model');
       return { ...result, load };
     } },
     'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url, { session: auth }) => withDb(auth.database, async (session) => {
@@ -178,6 +191,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 페이지에서 나온 요청에 브라우저가 붙이는 Sec-Fetch-Site(cross-site, same-site, same-origin)가 있어도 받지 않는다.
       // (Sec-Fetch-Mode는 보지 않는다: Node의 fetch도 붙이므로 에이전트의 요청과 가려낼 수 없다.)
       // 그 다음에 로컬 토큰을 본다. 짝짓기로 받은 브라우저 토큰은 여기서 통하지 않는다.
+      if (loader && url.pathname === '/load-helper') return done(await loader(request));
       if (helper && url.pathname === '/db-helper') return done(await helper(request));
       if (url.pathname === '/mcp') {
         const site = request.headers.get('sec-fetch-site');
@@ -207,14 +221,18 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       try {
         const key = `${request.method} ${url.pathname}`;
         const session = origin === null ? null : await gate.live(origin, request.headers.get('authorization'));
+        const job = session?.localLoad;
+        if (job && request.headers.get('x-axioth-project') !== job.projectId) return reply(403, { error: 'project' });
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
-          if (!session && known && helper && (autoDiscover || url.searchParams.get('dbPlatform') === dbPlatform)) {
-            Object.assign(base, { dbHelper: true, dbInline: true, dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop), dbPlatform });
+          if (!session && known && helper && (autoDiscover || url.searchParams.get('localLoad') === '1' || url.searchParams.get('dbPlatform') === dbPlatform)) {
+            Object.assign(base, { localLoad: true, dbHelper: true, dbInline: true, dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop), dbPlatform });
           }
           if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
+          if (job) return reply(200, { ...base, project: job.projectId, scopes: session.scopes,
+            expiresAt: new Date(session.expires).toISOString(), load: await job.graph?.current({ settings: true }) ?? null });
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
           if (desktop || session.reconnected || session.database) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
           // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
@@ -241,6 +259,10 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         // 3. 토큰: 이 출처에 내준, 아직 살아 있는 토큰. 4. 범위: 승인받은 것만.
         if (!session) return reply(401, { error: 'token' });
         if (session.database && request.headers.get('x-axioth-project') !== session.database.projectId) return reply(403, { error: 'project' });
+        if (job && route.scope === 'graph:read') {
+          if (url.pathname.startsWith('/v1/metrics')) return reply(403, { error: 'scope' });
+          if (!job.graph) return reply(409, { error: 'no_load' });
+        }
         if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });
         const input = request.method === 'POST' ? await body(request) : {};
         const result = await route.run(input, url, { session, signal: request.signal, origin });

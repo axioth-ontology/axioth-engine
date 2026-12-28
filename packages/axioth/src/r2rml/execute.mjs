@@ -60,11 +60,11 @@ export async function checkPlan(session, steps) {
  * @param {Awaited<ReturnType<typeof import('../db/session.mjs').openReadOnly>>} session
  * @param {ReturnType<typeof import('@axioth/core/r2rml-plan').planR2rml>} steps
  * @param {(text: string) => unknown} write
- * @param {{ batch?: number, line?: (quad: object) => string }} [options] line: 쿼드 하나를 글 한 줄로(기본은 N-Quads 그대로). 적재는 그래프와 빈 노드 이름을 바꿔 쓴다.
+ * @param {{ batch?: number, signal?: AbortSignal, emptyAsNull?: boolean, line?: (quad: object) => string }} [options] line: 쿼드 하나를 글 한 줄로(기본은 N-Quads 그대로). 적재는 그래프와 빈 노드 이름을 바꿔 쓴다.
  * @returns {Promise<{ map: string, rows: number, quads: number, skipped?: { column: string, datatype: string, reason?: 'infinity' | 'bc', rows: number }[] }[]>} 단계마다 읽은 행 수와 낸 쿼드 수.
  *   skipped: 데이터타입이 담지 못해 뺀 값이 있으면, 열과 데이터타입과 까닭마다 몇 행인가. reason이 없으면 유한하지 않은 수, infinity와 bc는 무한대와 기원전인 날짜
  */
-export async function runPlan(session, steps, write, { batch = BATCH, line = quadLine } = {}) {
+export async function runPlan(session, steps, write, { batch = BATCH, line = quadLine, signal, emptyAsNull = false } = {}) {
   const kinds = await checkPlan(session, steps);
   const counts = [];
   for (const [i, step] of steps.entries()) {
@@ -73,6 +73,7 @@ export async function runPlan(session, steps, write, { batch = BATCH, line = qua
     await pin(session);
     await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
     for (;;) {
+      signal?.throwIfAborted();
       // 묶음마다 다시 건다: 앞 묶음의 행에서 불린 함수가 제한을 풀었어도 이 묶음은 제한 안에서 돈다.
       await pin(session);
       const { rows } = await session.queryText(`FETCH FORWARD ${Number(batch)} FROM axioth_rows`);
@@ -82,7 +83,7 @@ export async function runPlan(session, steps, write, { batch = BATCH, line = qua
         let quads;
         // 한 값을 여러 술어가 쓰더라도 한 번만 센다.
         const left = new Set();
-        try { quads = step.quads(row, kinds[i], (column, datatype, reason) => left.add(JSON.stringify([column, datatype, reason]))); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
+        try { quads = step.quads(emptyAsNull ? row.map(value => value === '' ? null : value) : row, kinds[i], (column, datatype, reason) => left.add(JSON.stringify([column, datatype, reason]))); } catch (e) { e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`; throw e; }
         count.rows++;
         count.quads += quads.length;
         for (const key of left) skipped.set(key, (skipped.get(key) ?? 0) + 1);
