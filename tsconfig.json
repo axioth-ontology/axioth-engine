@@ -3,7 +3,6 @@
     "target": "ES2022",
     "lib": ["dom", "dom.iterable", "esnext"],
     "types": ["node"],
-    "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
@@ -14,6 +13,6 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["packages/**/*.ts"],
+  "include": ["packages/**/*.ts", "packages/**/*.mts", "scripts/**/*.mts", "eslint.config.mts"],
   "exclude": ["node_modules"]
 }
