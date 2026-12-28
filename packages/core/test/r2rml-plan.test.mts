@@ -315,3 +315,26 @@ test('a number that is not finite stays where the datatype has a word for it, an
   assert.throws(() => run('NaN', 'string'), R2rmlDataError);
   assert.throws(() => step.quads(step.columns.map((c) => (c === 't.w' ? null : c === 't.v' ? 'NaN' : '1')), step.columns.map((c) => (c === 't.v' ? 'decimal' : 'integer'))), /v.*NaN.*decimal/);
 });
+
+test('empty literal policy keeps composite subject and parent templates but never fills NULLs', () => {
+  const [parent, child, join] = plan(`
+    <#Item> rr:logicalTable [rr:tableName "item"];
+      rr:subjectMap [rr:template "item/{id}-{edition}"; rr:class ex:Item];
+      rr:predicateObjectMap [rr:predicate ex:edition; rr:objectMap [rr:column "edition"; rr:datatype xsd:integer]];
+      rr:predicateObjectMap [rr:predicate ex:owner; rr:objectMap [rr:template "owner/{id}"]].
+    <#Log> rr:logicalTable [rr:tableName "log"];
+      rr:subjectMap [rr:template "log/{id}"; rr:class ex:Log];
+      rr:predicateObjectMap [rr:predicate ex:item; rr:objectMap [rr:parentTriplesMap <#Item>;
+        rr:joinCondition [rr:child "item_id"; rr:parent "id"]]].`);
+  const skipped: unknown[] = [];
+  const kinds = ['string', 'string'];
+  const facts = parent.quads(['7', ''], kinds, (...args) => skipped.push(args), true);
+  assert.deepEqual(skipped, [['edition', XSD + 'integer', 'empty']]);
+  assert.deepEqual(facts.map(q => q.s.value), [BASE + 'item/7-', BASE + 'item/7-']);
+  assert.equal(facts[1].o.value, BASE + 'owner/7');
+  assert.deepEqual(parent.quads(['7', null], kinds, undefined, true), []);
+  assert.deepEqual(parent.quads(['', ''], kinds, undefined, true), []);
+  assert.deepEqual(child.quads([''], kinds, undefined, true), []);
+  assert.deepEqual(join.quads(['9', '7', ''], [...kinds, 'string'], undefined, true)[0].o, facts[0].s);
+  assert.throws(() => parent.quads(['7', ''], kinds), R2rmlDataError);
+});

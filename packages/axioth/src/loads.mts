@@ -8,6 +8,7 @@ export interface LoadManifest {
   asOf: string;
   createdAt: string;
   graph: string;
+  namedGraphs?: string[];
   maps: { map: string; rows: number; quads: number }[];
   triples: { emitted: number; distinct: number; derived?: number };
   warnings: string[];
@@ -32,7 +33,7 @@ export interface LoadManifest {
 //     root.json                    이 폴더가 어느 프로젝트 폴더의 것인지(사람이 보라고)
 //     current.json                 지금 쓰는 적재본을 가리키는 포인터 { id, previous, switchedAt }
 //     loads/<id>/manifest.json     무엇으로, 언제, 얼마나 만들었는지
-//     loads/<id>/data.nq           원본 사실. 모든 쿼드가 그래프 urn:axioth:load:<id>:data에 있다
+//     loads/<id>/data.nq           원본 사실. 합집합 urn:axioth:load:<id>:data 및 매핑에서 지정한 그래프
 //     loads/<id>/model.nq          모델(온톨로지) 사실. 그래프 urn:axioth:model:<모델 해시>
 //     loads/<id>/derived.nq        추론으로 얻은 사실. 그래프 urn:axioth:load:<id>:derived
 //     loads/<id>/rules.json        그 파생을 만든 규칙들(설명에 쓴다)
@@ -97,7 +98,7 @@ export const filesOf = (dir: string, id: string, manifest?: LoadManifest) => ({
 });
 /** 적재본의 그래프들: 원본과 모델(asserted), 파생(derived). 없는 것은 뺀다. */
 export const graphsOf = (manifest: LoadManifest) => ({
-  asserted: [manifest.graph, manifest.model?.graph].filter((g): g is string => Boolean(g)),
+  asserted: [manifest.graph, ...(manifest.namedGraphs ?? []), manifest.model?.graph].filter((g): g is string => Boolean(g)),
   derived: manifest.inference?.graph ?? null,
 });
 /** 추론이 상한에 걸려 일부만 된 적재본인가. 그런 적재본은 따로 허락해야 지금 쓰는 것이 된다. */

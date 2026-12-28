@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { LoadProgress } from '../src/r2rml/progress.mjs';
 import { gatekeeper, PAIRING, TOKEN_HOURS } from '../src/serve/security.mjs';
 import { IncompleteLoad } from '../src/r2rml/coverage.mjs';
-import { runPlan } from '../src/r2rml/execute.mjs';
+import { countsByMap, runPlan } from '../src/r2rml/execute.mjs';
 import { openReadOnly } from '../src/db/session.mjs';
 import { skip, sql, tempDatabase } from './helpers/pg.mjs';
 
@@ -80,4 +80,13 @@ test('source count honors LIMIT, duplicates and NULL, excluding join fanout', { 
     }), IncompleteLoad);
     assert.equal(incomplete.missingRows, 1);
   } finally { await session.close(); }
+});
+
+test('distinct maps sharing a local name keep their own row counts and warnings', () => {
+  const first = { map: 'books', rows: 2, quads: 4 };
+  const second = { map: 'books', rows: 5, quads: 9, skipped: [
+    { column: 'edition', datatype: 'http://www.w3.org/2001/XMLSchema#integer', reason: 'empty' as const, rows: 1 },
+  ] };
+  assert.deepEqual(countsByMap([source, source, { ...source, joinStep: true }], [first, second, { map: 'books', rows: 3, quads: 3 }]),
+    [first, { ...second, quads: 12 }]);
 });

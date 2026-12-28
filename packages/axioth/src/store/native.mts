@@ -1,3 +1,4 @@
+import { defaultGraphs } from './graph-store.mjs';
 import type { GraphStore, StoreFiles, Binding, SelectJSON, AskJSON } from './graph-store.mjs';
 import type { Rule } from '@axioth/core/inference';
 import type { EngineOptions } from './native-process.mjs';
@@ -346,7 +347,7 @@ export async function nativeStore({ tag }: { tag?: string } = {}): Promise<Graph
           const json: SelectJSON = JSON.parse(text);
           return json.results.bindings.map((row) => new Map(json.head.vars.filter((v) => row[v]).map((v) => [v, { termType: KIND[row[v].type], value: row[v].type === 'bnode' ? names.get(row[v].value) ?? row[v].value : row[v].value }])));
         },
-        dump: () => nt(run(`CONSTRUCT { ?s ?p ?o } ${from(scope)} WHERE { ?s ?p ?o }`, 'nt')),
+        dump: () => nt(run(`CONSTRUCT { ?s ?p ?o } ${from(defaultGraphs(scope))} WHERE { ?s ?p ?o }`, 'nt')),
       };
     },
     async dump(this: GraphStore, id, graph, write) {

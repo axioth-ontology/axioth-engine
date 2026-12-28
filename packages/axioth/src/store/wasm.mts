@@ -1,3 +1,4 @@
+import { defaultGraphs } from './graph-store.mjs';
 import type { Store } from 'oxigraph';
 import type { Term } from '@rdfjs/types';
 import type { GraphStore, StoreView, SelectJSON, AskJSON } from './graph-store.mjs';
@@ -98,7 +99,7 @@ function dataset(store: Store, graphs?: string[]) {
   if (!graphs && !graphNames.has(store)) graphNames.set(store, column(store, 'SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }', 'g'));
   const names = graphs ?? graphNames.get(store) ?? [];
   const nodes = names.map((g) => oxigraph.namedNode(g));
-  return { default_graph: nodes, named_graphs: nodes };
+  return { default_graph: defaultGraphs(names).map(g => oxigraph.namedNode(g)), named_graphs: nodes };
 }
 
 /** paramchunk: 한 번에 파서에 넘기는 글의 크기(시험용) */

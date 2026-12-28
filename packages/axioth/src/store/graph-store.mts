@@ -60,6 +60,12 @@ import { readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson } from '../config.mjs';
 
+// Mapped graphs are already represented in the load union. Reading both in
+// the default dataset multiplies solutions on engines with bag semantics.
+// Explicit scopes without the union still read only the requested graphs.
+export const defaultGraphs = (graphs: string[]) => graphs.some(g => /^urn:axioth:load:[^:]+:data$/.test(g))
+  ? graphs.filter(g => g.startsWith('urn:axioth:')) : graphs;
+
 /** 적재본의 그래프 이름. */
 export const dataGraph = (id: string) => `urn:axioth:load:${id}:data`;
 export const modelGraph = (hash: string) => `urn:axioth:model:${hash}`;

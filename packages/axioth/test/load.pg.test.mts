@@ -71,7 +71,7 @@ after(async () => {
   if (db) await db.drop();
 });
 
-test('a load writes every fact into its one graph, records what it was made from, and becomes current only at the end', { skip }, async () => {
+test('a load preserves mapped graphs and a distinct union, records what it was made from, and becomes current only at the end', { skip }, async () => {
   const none = await axioth(['load']);
   assert.equal(none.status, 1);
   assert.match(none.stderr, /기준 IRI가 없습니다/);
@@ -84,8 +84,8 @@ test('a load writes every fact into its one graph, records what it was made from
   const { id, previous } = pointer();
   assert.equal(previous, null);
   assert.deepEqual(loadsOnDisk(), [id]);
-  assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개, 추론 0개\\(rdfs-plus\\)\\. 기준 시각 `));
-  assert.match(r.stdout, /주의: 매핑의 그래프 맵 2개는 쓰지 않았습니다/);
+  assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 25개\\), 모델 \\d+개, 추론 0개\\(rdfs-plus\\)\\. 기준 시각 `));
+
 
   const m = manifest(id);
   assert.deepEqual([m.format, m.id, m.base, m.graph, m.store], ['axioth.load/1', id, 'https://example.org/data/', `urn:axioth:load:${id}:data`, 'oxigraph (wasm)']);
@@ -103,18 +103,20 @@ test('a load writes every fact into its one graph, records what it was made from
   assert.match(m.model.hash, /^sha256:[0-9a-f]{64}$/);
   assert.equal(m.model.graph, 'urn:axioth:model:' + m.model.hash.slice(7, 23));
   // TriplesMap마다 읽은 행과 낸 쿼드. Book의 쿼드에는 조인으로 이은 3개가 들어 있다.
-  assert.deepEqual(m.maps, [{ map: 'Author', rows: 3, quads: 3 + 3 + 2 }, { map: 'Book', rows: 4, quads: 4 + 4 + 3 }, { map: 'Kind', rows: 4, quads: 4 }]);
+  assert.deepEqual(m.maps, [{ map: 'Author', rows: 3, quads: 3 + 3 + 4 }, { map: 'Book', rows: 4, quads: 4 + 4 + 3 }, { map: 'Kind', rows: 4, quads: 4 }]);
   // 낸 수(같은 사실 네 번 포함)와 저장소에 들어간 서로 다른 수.
-  assert.deepEqual(m.triples, { emitted: 23, distinct: 20, derived: 0 });
-  assert.deepEqual(m.warnings, ['매핑의 그래프 맵 2개는 쓰지 않았습니다. 모든 사실을 이 적재본의 그래프 하나에 넣습니다.']);
+  assert.deepEqual(m.triples, { emitted: 25, distinct: 20, derived: 0 });
+  assert.deepEqual(m.warnings, []);
   const text = readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8');
   assert.deepEqual([m.data.bytes, m.data.sha256], [Buffer.byteLength(text), createHash('sha256').update(text).digest('hex')]);
 
-  // 파일: 모든 줄이 이 적재본의 그래프에 있고, 매핑이 말한 그래프는 어디에도 없다.
+  assert.deepEqual(m.namedGraphs, ['http://example.com/g/1', 'http://example.com/g/3', 'http://example.com/ns#People']);
   const quads = dataset(text);
-  assert.equal(quads.length, 20);
-  assert.ok(quads.every((q) => q.graph.value === m.graph));
-  assert.doesNotMatch(text, /ns#People|example\.com\/g\//);
+  assert.equal(quads.length, 30);
+  assert.equal(quads.filter(q => q.graph.value === m.graph).length, 20);
+  assert.equal(await count('GRAPH <http://example.com/ns#People> { ?s ?p ?o }'), 8);
+  assert.equal(await count('GRAPH <http://example.com/g/1> { ?s ?p ?o }'), 1);
+  assert.equal(await count('GRAPH <http://example.com/ns#People> { ?s a <http://example.com/ns#Book> }'), 0);
   assert.ok(text.includes(`<https://example.org/data/book/10> <http://example.com/ns#writtenBy> <https://example.org/data/author/1> <${m.graph}> .\n`));
   const model = dataset(readFileSync(join(store, 'loads', id, 'model.nq'), 'utf8'));
   assert.equal(model.length, m.model.triples);
@@ -164,7 +166,7 @@ test('settings come from the project file and the command line overrides them; b
   // 빈 노드: 한 적재본 안에서는 같은 값이 같은 노드(k가 둘), 적재본 사이에서는 이름이 겹치지 않는다.
   const blanks = (id: string) => [...readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8').matchAll(/ (_:\S+) </g)].map((m) => m[1]);
   const [a, b] = [blanks(first), blanks(second.id)];
-  assert.equal(a.length, 2);
+  assert.equal(a.length, 8);
   assert.equal(new Set(a).size, 1);
   assert.ok(a[0].startsWith('_:' + first.replace(/-/g, '') + '_'));
   assert.ok(b.every((label) => !a.includes(label)));
@@ -304,8 +306,8 @@ test('load runs inference after the facts are in: derived facts go to their own 
     assert.equal(r.status, 0, r.stderr);
     const id = pointer().id, m = manifest(id);
     // 저자 3명의 상위 타입 3, 책 3권의 역관계 3, 연쇄로 얻은 저자 이름 3, 계층은 모델에 적힌 그대로라 0.
-    assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개, 추론 9개\\(rdfs-plus\\)`));
-    assert.deepEqual([m.triples, m.inference.profile, m.inference.derived, m.inference.graph, m.inference.capped], [{ emitted: 23, distinct: 20, derived: 9 }, 'rdfs-plus', 9, `urn:axioth:load:${id}:derived`, null]);
+    assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 25개\\), 모델 \\d+개, 추론 9개\\(rdfs-plus\\)`));
+    assert.deepEqual([m.triples, m.inference.profile, m.inference.derived, m.inference.graph, m.inference.capped], [{ emitted: 25, distinct: 20, derived: 9 }, 'rdfs-plus', 9, `urn:axioth:load:${id}:derived`, null]);
     assert.deepEqual(m.inference.perRule.map((x) => [x.rule, x.axiom, x.derived]).sort(), [['cax-sco', 'Author ⊑ Agent', 3], ['prp-inv1', 'writtenBy ≡ wrote⁻', 3], ['prp-spo2', 'writtenBy ∘ name ⊑ authorName', 3]]);
     assert.ok(m.inference.ruleSetHash);
     assert.match(m.inference.ruleSetHash, /^sha256:[0-9a-f]{64}$/);
@@ -314,7 +316,7 @@ test('load runs inference after the facts are in: derived facts go to their own 
     const derived = dataset(readFileSync(join(store, 'loads', id, 'derived.nq'), 'utf8'));
     assert.equal(derived.length, 9);
     assert.ok(derived.every((q) => q.graph.value === m.inference.graph));
-    assert.equal(dataset(readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8')).length, 20);
+    assert.equal(dataset(readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8')).length, 30);
     // 질의: 기본은 함께, --scope asserted는 원본만.
     assert.equal(await count('?a <http://example.com/ns#wrote> ?b'), 3);
     assert.equal(await count('?a <http://example.com/ns#wrote> ?b', '--scope', 'asserted'), 0);

@@ -25,7 +25,7 @@ button{background:#171717;font-weight:600}#identity{padding:0;background:none;co
 <div id="local"><label>R2RML 매핑<input type="file" multiple accept=".ttl" id="mapping"></label>
 <label>온톨로지 (선택)<input type="file" multiple accept=".ttl,.owl,.rdf,.nt,.json" id="ontology"></label></div>
 <label><input type="checkbox" id="sample"> 표본만 적재 (논리 테이블당 최대 100행)</label>
-<label><input type="checkbox" id="empty"> 빈 문자열을 누락으로 처리 (해당 값으로 만든 사실 생략)</label>
+<label><input type="checkbox" id="empty"> 빈 문자열을 누락으로 처리 (다른 키 값이 있는 복합 식별자에는 원문 유지)</label>
 </fieldset></details>
 <details id="review"><summary>테이블과 매핑 보기</summary><pre id="preview"></pre></details>
 <p id="result" role="status"></p>
@@ -66,7 +66,7 @@ window.addEventListener('message',e=>{
   el('remote').hidden=false;el('remote').style.display='block';
   el('remote').append(' ('+remote.map(f=>f.path).join(', ')+')');
 });
-const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
+const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요. 검색 경로 밖에서 표 이름이 겹치면 스키마를 지정하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
 async function send(action){
   if(el('fields').disabled)return;
   el('fields').disabled=el('check').disabled=el('approve').disabled=true;

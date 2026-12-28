@@ -7,7 +7,8 @@ import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { graphsOf } from '../src/loads.mjs';
 import { openStore } from '../src/store/graph-store.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
@@ -99,5 +100,27 @@ for (const kind of KINDS) {
     assert.equal(await store.count(load.id, load.manifest.graph), before);
     assert.equal(readFileSync(load.files.data, 'utf8').trim().split('\n').length, before);
     assert.deepEqual(hits, []);
+  });
+}
+
+for (const kind of KINDS) {
+  test(`${kind}: reopening mapped graphs preserves default counts and graph isolation`, async t => {
+    const { dir } = sandbox(t);
+    const data = join(dir, 'data.nq');
+    const union = 'urn:axioth:load:example:data';
+    const graphs = [union, 'urn:east', 'urn:west'];
+    writeFileSync(data, graphs.map(g => `<urn:a> <urn:p> "one" <${g}> .\n`).join('') +
+      `<urn:b> <urn:p> "two" <${union}> .\n<urn:b> <urn:p> "two" <urn:west> .\n`);
+    const store = await openStore(kind);
+    t.after(() => store.close());
+    await store.put('example', { data });
+    const rows = async (pattern: string, scope?: string[]) =>
+      selectResult(await store.query('example', 'SELECT * WHERE { ' + pattern + ' }', { graphs: scope })).rows.length;
+    assert.equal(await rows('?s ?p ?o'), 2);
+    assert.equal(await rows('?s ?p ?o', graphs), 2);
+    assert.equal(await rows('GRAPH <urn:east> { ?s ?p ?o }', graphs), 1);
+    assert.equal(await rows('GRAPH <urn:west> { ?s ?p ?o }', graphs), 2);
+    assert.equal(await rows('GRAPH <urn:west> { ?s ?p ?o }', ['urn:east']), 0);
+    assert.equal(await rows('?s ?p ?o', ['urn:east']), 1);
   });
 }

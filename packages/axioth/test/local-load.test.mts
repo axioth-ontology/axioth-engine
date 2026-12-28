@@ -33,6 +33,12 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
     await rm(work, { recursive: true, force: true });
   });
   await sql(`CREATE ROLE ${user} LOGIN PASSWORD '${password}';
+    CREATE SCHEMA catalog;
+    CREATE SCHEMA archive;
+    CREATE TABLE catalog.items (id int);
+    CREATE TABLE archive.items (id int);
+    GRANT USAGE ON SCHEMA catalog, archive TO ${user};
+    GRANT SELECT ON catalog.items TO ${user};
     CREATE TABLE books (id integer, released text);
     INSERT INTO books VALUES(1, ''), (2, '2025-01-01');
     GRANT SELECT ON books TO ${user};`, db.name);
@@ -58,6 +64,10 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
   assert.equal((await request('/load-helper', { origin, projectId, ...check })).error, 'origin');
   assert.equal((await helper('/load-helper', { ...check, files: [{ ...files[0], path: '../outside.ttl' }] })).error, 'mapping');
   assert.equal((await helper('/load-helper', { ...check, files: [{ ...files[0], text: files[0].text.replace('books', 'missing') }] })).error, 'schema');
+  const outside = { ...check, files: [{ ...files[0], text: files[0].text.replace('rr:tableName "books"', 'rr:sqlQuery "SELECT /* 도서 */ id, id::text AS released FROM items"') }] };
+  assert.deepEqual((await helper('/load-helper', outside)).tables, ['catalog.items']);
+  await sql(`GRANT SELECT ON archive.items TO ${user}`, db.name);
+  assert.equal((await helper('/load-helper', outside)).error, 'schema');
   async function run(emptyAsNull: boolean, cancel = false, revokeRead = false) {
     const { ticket } = await helper('/load-helper', { ...check, emptyAsNull });
     assert.ok(ticket);
@@ -88,6 +98,7 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
   assert.equal(first.processedRows, 2);
   assert.equal(first.quads, 3);
   assert.equal(first.missingRows, 0);
+  assert.equal(first.skippedValues, 1);
   assert.equal(first.stage, 'done');
   assert.ok(first.elapsedMs > 0);
   assert.equal((await run(false)).status, 'failed');
