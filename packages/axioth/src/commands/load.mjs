@@ -15,7 +15,7 @@ import { projectRoot, modelFiles, readSettings, writeSettings } from '../project
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { writeOut } from '../out-file.mjs';
 import { withReceived } from '../received.mjs';
-import { screen as console } from '../screen.mjs';
+import { screen } from '../screen.mjs';
 import { runPlan, skippedWarnings } from '../r2rml/execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 import { compareWithProject, receive } from '../workspace/receive.mjs';
@@ -52,7 +52,9 @@ function inProject(folder, file) {
   return path.startsWith('..') || isAbsolute(path) ? basename(file) : path.split(sep).join('/');
 }
 
-export default async function load(argv) {
+export default async function load(argv, job = null) {
+  const console = job ? { log() {}, error() {} } : screen;
+  const report = job?.report ?? {};
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     only: { type: 'string', multiple: true }, 'limit-rows': { type: 'string' }, base: { type: 'string' }, db: { type: 'string' }, save: { type: 'boolean' },
     keep: { type: 'string' }, timeout: { type: 'string' }, inference: { type: 'string' }, 'allow-partial': { type: 'boolean' }, store: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
@@ -80,7 +82,7 @@ export default async function load(argv) {
   const inFolder = await modelFiles(folder).catch((e) => { if (e.code === 'ENOENT') return []; throw e; });
   const own = inFolder.some((f) => f.kind === 'mapping');
   let got = null;
-  if (!positionals.length) {
+  if (!positionals.length && !job) {
     if (own) await compareWithProject(root, inFolder, { env: values.env });
     else got = await receive(root, { env: values.env });
   }
@@ -105,12 +107,15 @@ export default async function load(argv) {
   if (values.only?.length) warnings.push(`TriplesMap ${values.only.join(', ')}만 실행했습니다.`);
   if (!modelFiles_.length) warnings.push('온톨로지 파일을 찾지 못했습니다. 모델 그래프 없이 적재했습니다.');
 
+  if (job && !values.db && !settings.db && !process.env.AXIOTH_PG_URL)
+    throw Error('예약 실행은 사용할 연결을 지정해야 합니다.');
   const conn = await resolveConnection(values.db ?? settings.db);
   if (values.save) console.error(`설정을 적었습니다: ${await writeSettings(root, { base: values.base, db: values.db ?? (conn.name ?? undefined) })}`);
   const dir = await storeDir(root);
   // 저장소도 DB를 읽기 전에 연다: 디스크 저장소가 설치되어 있지 않으면 여기서 멈춘다.
   const kind = await chooseStore(dir, values.store);
   const store = await openStore(kind);
+  report.stage = 'lock';
   const unlock = await lock(dir);
   let made = null, session = null, id = null;
   try {
@@ -120,7 +125,13 @@ export default async function load(argv) {
     id = newId(new Date(), (await listLoads(dir)).at(-1)?.id ?? null);
     made = await candidate(dir, id);
     try {
-      session = await openReadOnly(conn, { timeouts: timeout ? { statement: timeout } : {} });
+      report.stage = 'connect';
+      const open = () => {
+        report.attempts = (report.attempts ?? 0) + 1;
+        return openReadOnly(conn, { timeouts: timeout ? { statement: timeout } : {} });
+      };
+      session = job ? await job.connect(open) : await open();
+      report.stage = 'read';
     } catch (e) {
       throw new Error(scrub(`${describe(conn)}에 접속하지 못했습니다: ${e.message}. \`axioth db test\`로 연결을 확인하세요.`, conn.password));
     }
@@ -148,6 +159,7 @@ export default async function load(argv) {
     if (!emitted) throw new Error(['매핑이 아무 사실도 만들지 못했습니다(읽은 행이 없거나 모든 값이 비어 있습니다).', ...skipped].join('\n'));
 
     // 2. 모델 사실.
+    report.stage = 'validate';
     const modelPart = await modelQuads(modelFiles_.filter((f) => f.kind !== 'rules'), modelGraph(modelHash.slice(0, 16)), warnings);
     if (modelPart.triples) await writeFile(made.model, modelPart.text);
 
@@ -201,10 +213,13 @@ export default async function load(argv) {
       console.error(`axioth: 추론이 상한에 걸려 적재본 ${id}를 지금 쓰는 것으로 올리지 않았습니다. 지금 쓰는 적재본은 그대로입니다.\n상한을 올리거나(설정의 inference.maxDerived) 폭발하는 속성을 빼고(inference.exclude) 다시 적재하세요. 이대로 쓰려면 --allow-partial 또는 \`axioth loads use ${id} --allow-partial\`.`);
       return 1;
     }
+    report.stage = 'switch';
     const pointer = await setCurrent(dir, id, { allowPartial: true });
+    Object.assign(report, { stage: 'prune', switched: true, id, asOf, triples: distinct, warnings: warnings.length });
     const gone = await prune(dir, keep);
     console.log(`지금 쓰는 적재본을 바꿨습니다${pointer.previous ? ` (이전: ${pointer.previous}. 되돌리려면 axioth loads rollback)` : ''}.`);
     if (gone.length) console.log(`오래된 적재본 ${gone.length}개를 지웠습니다: ${gone.join(', ')}`);
+    report.stage = 'done';
     return 0;
   } catch (e) {
     if (made) await made.abort().catch(() => {});

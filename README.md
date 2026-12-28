@@ -63,6 +63,7 @@ Answers are the same with either store. Nothing is downloaded or switched unless
 | `axioth db` | Reads tables, columns, keys, comments and sample rows from your PostgreSQL, read-only |
 | `axioth r2rml` | Runs an R2RML mapping on that database and writes N-Quads |
 | `axioth load`, `loads` | Runs the mappings into a new local graph; lists, switches and rolls back |
+| `axioth refresh` | [One local refresh for an OS scheduler](docs/scheduled-refresh.md) |
 | `axioth query` | Read-only SPARQL on the local graph |
 | `axioth store` | Installs an optional on-disk graph store for large data (the official Oxigraph build, checksum verified) |
 | `axioth infer`, `explain` | Re-runs inference; says whether a fact was stated or inferred, and from what |

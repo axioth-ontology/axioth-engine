@@ -63,6 +63,7 @@ axioth store use native
 | `axioth db` | 내 PostgreSQL의 테이블, 열, 키, 주석, 표본 행을 읽기 전용으로 읽는다 |
 | `axioth r2rml` | 그 데이터베이스에 R2RML 매핑을 실행해 N-Quads로 낸다 |
 | `axioth load`, `loads` | 매핑을 실행해 새 로컬 그래프를 만들고, 목록을 보고, 바꾸고, 되돌린다 |
+| `axioth refresh` | [예약용 로컬 그래프 갱신](docs/scheduled-refresh.md) |
 | `axioth query` | 로컬 그래프에 읽기 전용 SPARQL로 묻는다 |
 | `axioth store` | 큰 자료용 디스크 저장소를 설치한다(공식 Oxigraph, 해시 확인). 안 써도 된다 |
 | `axioth infer`, `explain` | 추론을 다시 돌리고, 사실이 적힌 것인지 추론된 것인지와 근거를 보여 준다 |

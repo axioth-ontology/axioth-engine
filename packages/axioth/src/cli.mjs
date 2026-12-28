@@ -9,6 +9,7 @@ const LOCAL = {
   cq: () => import('./commands/cq.mjs'),
   db: () => import('./commands/db.mjs'),
   r2rml: () => import('./commands/r2rml.mjs'),
+  refresh: () => import('./commands/refresh.mjs'),
   load: () => import('./commands/load.mjs'),
   loads: () => import('./commands/loads.mjs'),
   query: () => import('./commands/query.mjs'),
