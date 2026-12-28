@@ -16,6 +16,7 @@ const LOCAL = {
   infer: () => import('./commands/infer.mjs'),
   explain: () => import('./commands/explain.mjs'),
   publish: () => import('./commands/publish.mjs'),
+  'docker-db': () => import('./commands/docker-db.mjs'),
   serve: () => import('./commands/serve.mjs'),
   desktop: () => import('./commands/desktop.mjs'),
   mcp: () => import('./commands/mcp.mjs'),

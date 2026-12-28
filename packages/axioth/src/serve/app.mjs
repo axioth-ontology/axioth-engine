@@ -59,7 +59,7 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
 export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
   // An AI-only WSL process must not intercept a Windows app launch. Its
   // configuration and encrypted connections belong to a different home.
-  const vault = databaseVault();
+  const vault = desktop?.vault ?? databaseVault();
   const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db, vault });
   const loader = helper && loadHelper({ gate, port, db, vault });
   const autoDiscover = Boolean(desktop || !llm || db);
@@ -193,6 +193,10 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 그 다음에 로컬 토큰을 본다. 짝짓기로 받은 브라우저 토큰은 여기서 통하지 않는다.
       if (loader && url.pathname === '/load-helper') return done(await loader(request));
       if (helper && url.pathname === '/db-helper') return done(await helper(request));
+      if (desktop?.vault && (!origin || !gate.originAllowed(origin))) return done(json(403, { error: 'origin' }));
+      if (desktop?.vault && !/^\/v1\/(status|loads|model|query|explain|db\/(schema|sample)|load\/(start|status|cancel)|pair\/revoke)$/.test(url.pathname)) {
+        return done(json(404, { error: 'not_found' }));
+      }
       if (url.pathname === '/mcp') {
         const site = request.headers.get('sec-fetch-site');
         if (origin !== null || request.method === 'OPTIONS' || (site !== null && site !== 'none')) return done(json(403, { error: 'origin' }));
@@ -222,12 +226,12 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         const key = `${request.method} ${url.pathname}`;
         const session = origin === null ? null : await gate.live(origin, request.headers.get('authorization'));
         const job = session?.localLoad;
-        if (job && request.headers.get('x-axioth-project') !== job.projectId) return reply(403, { error: 'project' });
+        if ((job || session?.database) && request.headers.get('x-axioth-project') !== (job ?? session.database).projectId) return reply(403, { error: 'project' });
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session && known && helper && (autoDiscover || url.searchParams.get('localLoad') === '1' || url.searchParams.get('dbPlatform') === dbPlatform)) {
-            Object.assign(base, { localLoad: true, dbHelper: true, dbInline: true, dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop), dbPlatform });
+            Object.assign(base, { localLoad: true, dbHelper: true, dbInline: true, dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
           }
           if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
@@ -258,7 +262,6 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         if (!route) return reply(Object.keys(routes).some((k) => k.endsWith(' ' + url.pathname)) || ['/v1/status', '/v1/pair', '/v1/pair/token', '/v1/pair/revoke', '/v1/remember', '/v1/remember/token', '/v1/remember/forget'].includes(url.pathname) ? 405 : 404, { error: 'not_found' });
         // 3. 토큰: 이 출처에 내준, 아직 살아 있는 토큰. 4. 범위: 승인받은 것만.
         if (!session) return reply(401, { error: 'token' });
-        if (session.database && request.headers.get('x-axioth-project') !== session.database.projectId) return reply(403, { error: 'project' });
         if (job && route.scope === 'graph:read') {
           if (url.pathname.startsWith('/v1/metrics')) return reply(403, { error: 'scope' });
           if (!job.graph) return reply(409, { error: 'no_load' });

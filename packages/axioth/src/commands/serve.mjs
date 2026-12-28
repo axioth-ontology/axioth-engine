@@ -54,12 +54,12 @@ export const HELP = `axioth serve [옵션]
 DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 db 범위의 연결 요청도 받지 않는다.
 다른 컴퓨터에서 붙을 수 있게 열지 않는다(0.0.0.0은 받지 않는다). 페이지는 http://127.0.0.1:<포트>로만 부른다(localhost는 받지 않는다).`;
 
-const listen = (server, port) => new Promise((resolve, reject) => {
+const listen = (server, port, host = '127.0.0.1') => new Promise((resolve, reject) => {
   const fail = (e) => { server.off('listening', ok); reject(e); };
   const ok = () => { server.off('error', fail); resolve(server.address().port); };
   server.once('error', fail);
   server.once('listening', ok);
-  server.listen({ port, host: '127.0.0.1', exclusive: true });
+  server.listen({ port, host, exclusive: true });
 });
 
 /**
@@ -110,7 +110,13 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
   let bound = null;
-  if (desktop) {
+  if (desktop?.vault) {
+    // Only the dedicated container entry point supplies a vault. Host and
+    // browser origin checks use the published port.
+    if (llmOptions) throw Error('docker');
+    await listen(server, 17894, '0.0.0.0');
+    bound = port;
+  } else if (desktop) {
     for (let i = 0; i < 20 && !bound; i++) {
       bound = await listen(server, 17881 + ((18 + i) % 20)).catch(e => { if (e.code !== 'EADDRINUSE') throw e; });
     }
