@@ -15,6 +15,7 @@ export interface Desktop {
 export interface LocalLoad {
   projectId: string;
   restored?: boolean;
+  running?: boolean;
   graph?: ReturnType<typeof graphHost>;
   close(): Promise<void>;
   run?(action: string, input: Record<string, unknown>): unknown;
@@ -185,7 +186,13 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
   /** 토큰 하나를 내준다. 짝지은 것과 다시 연결한 것의 자리는 따로 센다(탭을 여러 번 열어도 짝지은 연결이 밀려나지 않게). */
   const grant = (origin: string, scopes: string[], ms: number, { memory = null, reconnected = false, database = null, localLoad = null }: Partial<Grant> = {}) => {
     const same = sessions.filter((s) => Boolean(s.localLoad) === Boolean(localLoad) && s.reconnected === reconnected && Boolean(s.database) === Boolean(database));
-    if (same.length >= (reconnected ? RECONNECT.sessions : PAIRING.sessions)) { sessions = sessions.filter((s) => s !== same[0]); onEnd(same[0]); }
+    if (same.length >= (reconnected ? RECONNECT.sessions : PAIRING.sessions)) {
+      // Restoring a graph on another page must never evict a live import.
+      const victim = same.find(s => !s.localLoad?.running);
+      if (!victim) throw new Error('busy');
+      sessions = sessions.filter(s => s !== victim);
+      onEnd(victim);
+    }
     const token = b64url(random(32)), expires = now() + ms;
     sessions.push({ hash: sha256(token), origin, scopes, expires, memory, reconnected, database, localLoad });
     return { token, expiresAt: new Date(expires).toISOString() };
@@ -364,7 +371,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     },
     /** 요청이 없어도, 끊은 기억에 기댄 세션과 그것이 돌리던 실행을 끝낸다. */
     async checkMemories() {
-      if (desktop?.vault) sweep();
+      if (desktop) sweep();
       for (const id of new Set(sessions.map((s) => s.memory).filter(id => id !== null))) {
         const origin = sessions.find((s) => s.memory === id)?.origin;
         if (origin && memories && !(await memories.find(id, origin).catch(() => null))) endMemory(id);

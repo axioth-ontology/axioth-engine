@@ -194,7 +194,7 @@ test('the SQL in a mapping runs as written: what it can reach is decided by the 
     }
 
     // B. dblink로 세션 밖에 새 연결을 열어 쓰기.
-    const viaDblink = (user: string, password: string) => map('B', `SELECT * FROM dblink('host=127.0.0.1 port=5432 dbname=${db.name} user=${user}${password ? ' password=' + password : ''}', 'INSERT INTO written VALUES (42) RETURNING id') AS r(a int)`);
+    const viaDblink = (user: string, password: string) => map('B', `SELECT * FROM dblink('host=127.0.0.1 port=${db.conn.port} dbname=${db.name} user=${user}${password ? ' password=' + password : ''}', 'INSERT INTO written VALUES (42) RETURNING id') AS r(a int)`);
     //   슈퍼유저: 된다. 읽기 전용 트랜잭션 밖의 새 연결이라 막을 길이 없다. 그래서 믿을 수 없는 매핑을 이런 역할로 돌리면 안 된다.
     assert.match(await run(viaDblink(admin.user, admin.password), db.conn), /x\/42>/);
     assert.equal((await sql('SELECT count(*)::int AS n FROM written', db.name)).rows[0].n, 1);

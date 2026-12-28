@@ -13,6 +13,7 @@ import { writeOut } from '../out-file.mjs';
 import { type PlanCount, runPlan, skippedWarnings } from './execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
+import type { LoadProgress } from './progress.mjs';
 import type { inferenceSettings } from '@axioth/core/inference';
 
 interface LoadValues { only?: string[]; store?: string; 'allow-partial'?: boolean }
@@ -23,7 +24,7 @@ export interface PrepareOptions {
   limitRows?: number;
   values?: LoadValues;
 }
-interface LoadReport { stage?: string; attempts?: number }
+interface LoadReport { progress?: LoadProgress; stage?: string; attempts?: number }
 export interface MaterializeOptions {
   prepared: ReturnType<typeof prepareLoad>;
   conn: Connection & Partial<Pick<ResolvedConnection, 'name' | 'source'>>;
@@ -104,11 +105,14 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
       const active = session;
       const coverage = local?.snapshot && await rowCoverage(made.dir);
       try {
-        counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, { checkRow: coverage?.check, signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
+        counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, {
+          progress: report.progress, stage: report.progress && (name => { report.stage = name; }),
+          checkRow: coverage?.check, signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
       } finally { await coverage?.close(); }
       if (coverage && counts.some(c => c.skipped?.length)) throw new IncompleteLoad();
     } catch (e) {
-      if (local && (e instanceof IncompleteLoad || storageError(e))) throw e;
+      if (local && (e instanceof IncompleteLoad || storageError(e) ||
+          (e instanceof Error && 'code' in e && e.code === '42501'))) throw e;
       if (e instanceof Error && 'code' in e && e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 적재하세요.`);
       throw new Error(scrub(e instanceof Error ? e.message : String(e), conn.password));
     }

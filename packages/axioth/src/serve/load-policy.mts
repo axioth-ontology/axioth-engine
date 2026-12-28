@@ -11,12 +11,15 @@ const operators = new Set('|| ~ * <> = + ->> -> - / < > <= >='.split(' '));
 function requireSafe(ok: unknown): asserts ok {
   if (!ok) throw new Error('unsafe');
 }
-function visit(tree: unknown) {
+function visit(tree: unknown, tables: Set<string>) {
   if (!record(tree)) return;
   for (const [key, node] of Object.entries(tree)) {
     if (/^[A-Z]/.test(key)) requireSafe(nodes.has(key));
     if (key === 'SelectStmt') requireSafe(record(node) && !node.intoClause && !node.lockingClause && !node.withClause);
-    if (key === 'RangeVar') requireSafe(record(node) && !node.catalogname && !/^(pg_|information_schema$)/i.test(String(node.schemaname || node.relname)));
+    if (key === 'RangeVar') {
+      requireSafe(record(node) && !node.catalogname && !/^(pg_|information_schema$)/i.test(String(node.schemaname || node.relname)));
+      tables.add([node.schemaname, node.relname].filter(Boolean).join('.'));
+    }
     if (key === 'FuncCall') requireSafe(record(node) && Array.isArray(node.funcname) && node.funcname.length === 1 && (functions.has(nameOf(node.funcname[0])) ||
       (nameOf(node.funcname[0]) === 'row_number' && !node.args && record(node.over) &&
         Object.keys(node.over).every(k => ['location', 'frameOptions'].includes(k)))));
@@ -27,15 +30,19 @@ function visit(tree: unknown) {
       requireSafe(!node.typeName.typmods && !node.typeName.arrayBounds && (names.length === 1 || (names.length === 2 && names[0] === 'pg_catalog')) &&
         ['text', 'jsonb', 'int4', 'int8', 'date', 'numeric'].includes(names.at(-1)!));
     }
-    visit(node);
+    visit(node, tables);
   }
 }
 export async function checkStatements(steps: Pick<import('@axioth/core/r2rml-plan').PlanStep, 'sql' | 'views'>[]) {
   const { parse } = await import('libpg-query');
+  const labels = new Map<string, string>();
   for (const sql of new Set(steps.flatMap(step => [step.sql, ...step.views]))) {
     requireSafe(!sql.includes('\0'));
     const { stmts } = await parse(sql);
     requireSafe(stmts?.length === 1 && stmts[0].stmt && 'SelectStmt' in stmts[0].stmt && stmts[0].stmt.SelectStmt);
-    visit(stmts);
+    const tables = new Set<string>();
+    visit(stmts, tables);
+    if (tables.size === 1) labels.set(sql, [...tables][0]);
   }
+  return steps.map(step => labels.get(step.sql));
 }
