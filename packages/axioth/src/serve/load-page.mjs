@@ -52,12 +52,12 @@ window.addEventListener('message',e=>{
   el('remote').hidden=false;el('remote').style.display='block';
   el('remote').append(' ('+remote.map(f=>f.path).join(', ')+')');
 });
-const errors={missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
+const errors={no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
 async function send(action){
   el('fields').disabled=el('check').disabled=el('approve').disabled=true;
   show('확인 중…');
   try{
-    const body=action==='approve'?{ticket}:{files,base:el('base').value,sample:el('sample').checked,emptyAsNull:el('empty').checked};
+    const body=action==='restore'?{}:action==='approve'?{ticket}:{files,base:el('base').value,sample:el('sample').checked,emptyAsNull:el('empty').checked};
     const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,action,...body})});
     const data=await res.json();
     if(!res.ok){show(errors[data.error]||'점검을 다시 실행하세요.');el('approve').hidden=true;return}
@@ -75,6 +75,13 @@ async function send(action){
 }
 el('check').onclick=()=>send('check');
 el('approve').onclick=()=>send('approve');
+if(params.get('restore')==='1'){
+  document.querySelector('h1').textContent='저장한 그래프 다시 열기';
+  el('identity').nextElementSibling.textContent='이 사이트에서 위 프로젝트의 마지막 그래프를 12시간 동안 조회하도록 허용합니다. 출처와 프로젝트를 확인하세요.';
+  el('fields').hidden=document.querySelector('details').hidden=true;
+  el('check').textContent='저장한 그래프 조회 승인';
+  el('check').onclick=()=>send('restore');
+}
 if(peer)peer.postMessage({type:'axioth:load-ready',projectId},origin);
 else{el('check').disabled=true;show('Workspace에서 이 창을 다시 여세요.')}
 </script></html>`, { headers: {

@@ -416,7 +416,7 @@ function databaseSession(data, projectId, scopes, helper) {
 }
 
 export async function discoverDatabase({ preferredPlatform, signal } = {}) {
-  if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
+  if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac', 'docker'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
   const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probeDatabase(DEFAULT_PORT + i, preferredPlatform, signal)));
   if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
   const helpers = results.filter(r => r?.inline);
@@ -579,10 +579,11 @@ export async function loadEngines(preferred, signal) {
     (preferred.includes(a.port) ? 0 : Number(!a.background) - Number(!b.background)));
 }
 
-export function approval({ projectId, port, base, files, signal }) {
+export function approval({ projectId, port, base, files = [], signal, restore = false }) {
   const origin = address(port);
   if (signal.aborted) throw problem('cancelled');
   const params = new URLSearchParams({ origin: location.origin, projectId, base: base || 'https://example.org/data/' });
+  if (restore) params.set('restore', '1');
   const popup = window.open(origin + '/load-helper?' + params, '_blank', 'popup,width=620,height=780');
   if (!popup) throw problem('popup');
   return new Promise((resolve, reject) => {
@@ -610,10 +611,10 @@ export function approval({ projectId, port, base, files, signal }) {
       if (event.source !== popup || event.origin !== origin || data?.projectId !== projectId) return;
       if (data.type === 'axioth:load-ready') {
         ready = true;
-        if (files.length) popup.postMessage({ type: 'axioth:load-files', projectId, files }, origin);
+        if (!restore && files.length) popup.postMessage({ type: 'axioth:load-files', projectId, files }, origin);
       }
       if (ready && data.type === 'axioth:load-approved' && typeof data.token === 'string' && data.token &&
-          Array.isArray(data.scopes) && ['graph:read', 'load:run'].every(s => data.scopes.includes(s))) finish(null, data.token);
+          Array.isArray(data.scopes) && (restore ? data.scopes.length === 1 && data.scopes[0] === 'graph:read' : ['graph:read', 'load:run'].every(s => data.scopes.includes(s)))) finish(null, data.token);
     }
     const cancel = () => finish('cancelled');
     const deadline = Date.now() + 20000;

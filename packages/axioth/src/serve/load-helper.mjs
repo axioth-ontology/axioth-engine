@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { materialize, prepareLoad } from '../r2rml/materialize.mjs';
 import { inferenceSettings } from '@axioth/core/inference';
@@ -41,11 +41,25 @@ export function loadHelper({ gate, port, db, vault }) {
     const fields = action === 'approve' ? ['ticket'] : ['files', 'base', 'sample', 'emptyAsNull'];
     if (Object.keys(input).some(k => !['origin', 'projectId', 'action', ...fields].includes(k))) return fail('input');
     const key = createHash('sha256').update(JSON.stringify([origin, projectId])).digest('hex');
+    if (action === 'restore' && vault.restore) {
+      const dir = join(dataDir(), 'workspace', randomBytes(16).toString('hex'));
+      try {
+        const pinned = await vault.restore(key, dir);
+        const graph = graphHost(dir, { timeoutSeconds: 10, pinned });
+        return reply(gate.load(origin, {
+          projectId, graph, restored: true,
+          async close() { await graph.close(); await rm(dir, { recursive: true, force: true }); },
+        }));
+      } catch {
+        await rm(dir, { recursive: true, force: true });
+        return fail('no_load', 409);
+      }
+    }
     if (action === 'approve') {
       const plan = tickets.get(ticket);
       if (plan?.key !== key || plan.until <= Date.now()) return fail('expired', 403);
       tickets.delete(ticket);
-      return reply(gate.load(origin, newJob(plan)));
+      return reply(gate.load(origin, newJob(plan, vault)));
     }
     if (action !== 'check' || !Array.isArray(files) || !files.length || files.length > 256 ||
         typeof base !== 'string' || !/^(https?:\/\/|urn:)[^\s<>"]{1,2048}$/.test(base)) return fail('input');
@@ -94,9 +108,9 @@ export function loadHelper({ gate, port, db, vault }) {
   };
 }
 
-function newJob(plan) {
+function newJob(plan, vault) {
   const { projectId, key } = plan;
-  const dir = join(dataDir(), 'workspace', key);
+  const dir = join(dataDir(), 'workspace', vault.snapshot ? randomBytes(16).toString('hex') : key);
   const controller = new AbortController();
   const report = { stage: 'ready' };
   const until = Date.now() + 120000;
@@ -108,7 +122,7 @@ function newJob(plan) {
       await materialize({
         dir, conn: plan.conn, prepared: plan.prepared, inferring: inferenceSettings(), values: { store: 'wasm' },
         job: {
-          report, local: { emptyAsNull: plan.emptyAsNull, signal: controller.signal },
+          report, local: { snapshot: vault.snapshot && (id => vault.snapshot(key, dir, id)), emptyAsNull: plan.emptyAsNull, signal: controller.signal },
           async connect(open) {
             const session = await open();
             try { await checkRole(session); return session; }
@@ -133,7 +147,7 @@ function newJob(plan) {
   return {
     projectId,
     get graph() { return graph; },
-    async close() { cancel(); await running; await graph?.close(); },
+    async close() { cancel(); await running; await graph?.close(); if (vault.snapshot) await rm(dir, { recursive: true, force: true }); },
     run(action, input) {
       if (Object.keys(input).length) throw { status: 400, error: 'input' };
       if (action === 'start') {

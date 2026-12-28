@@ -143,6 +143,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
     local?.signal.throwIfAborted();
     report.stage = 'switch';
     const pointer = await setCurrent(dir, id, { allowPartial: true });
+    await local?.snapshot?.(id);
     Object.assign(report, { stage: 'prune', switched: true, id, asOf, triples: distinct, warnings: warnings.length });
     const gone = local ? [] : await prune(dir, keep);
     console.log(`지금 쓰는 적재본을 바꿨습니다${pointer.previous ? ` (이전: ${pointer.previous}. 되돌리려면 axioth loads rollback)` : ''}.`);

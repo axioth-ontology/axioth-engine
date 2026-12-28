@@ -44,4 +44,10 @@ test('load discovery and approval bind messages and credentials to the selected 
   const session = await pending;
   assert.throws(() => session.fetch('https://example.com/v1/query'));
   await session.fetch('/v1/load/start', { redirect: 'follow' });
+  const restored = approval({ projectId, port, signal, restore: true });
+  receive(ready);
+  receive({ ...ready, data: { ...data, scopes: ['graph:read', 'load:run'] } });
+  receive({ ...ready, data: { ...data, token: 'approved' } });
+  await (await restored).fetch('/v1/model');
+  assert.equal(sent, 1);
 });

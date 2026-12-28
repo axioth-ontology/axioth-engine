@@ -49,10 +49,11 @@ function helperClient(origins, project) {
       } finally { el('controls').disabled = false; }
     };
     await run(async () => {
-      const { saved, secure, cli, locked, platform } = await request('options');
-      const platformName = { windows: 'Windows', wsl: 'WSL', mac: 'macOS', linux: 'Linux' }[platform];
+      const { saved, secure, cli, locked, platform, localHost } = await request('options');
+      if (localHost) el('host').value = localHost;
+      const platformName = { docker: 'Docker', windows: 'Windows', wsl: 'WSL', mac: 'macOS', linux: 'Linux' }[platform];
       el('context').textContent = platformName + ' · ' + origin + ' · ' + projectId;
-      el('duration').textContent = secure ? 'Windows 계정으로 암호화해 이 프로젝트에 저장' : '도우미가 종료될 때까지 메모리에 저장';
+      el('duration').textContent = localHost ? '이 프로젝트의 연결을 Docker 볼륨에 암호화해 저장 (Docker 관리자는 접근 가능)' : secure ? 'Windows 계정으로 암호화해 이 프로젝트에 저장' : '도우미가 종료될 때까지 메모리에 저장';
       el('sampleRow').hidden = !scopes?.includes('db:sample');
       if (cli) source.add(new Option('CLI · ' + cli, 'cli'));
       if (saved) source.add(new Option('저장됨 · ' + saved, 'saved', true, true));

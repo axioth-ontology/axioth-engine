@@ -142,7 +142,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     load(origin, localLoad) {
       sweep();
       if (!allowed.has(origin)) throw new Error('origin');
-      const scopes = ['graph:read', 'load:run'];
+      const scopes = localLoad.restored ? ['graph:read'] : ['graph:read', 'load:run'];
       return { scopes, ...grant(origin, scopes, TOKEN_HOURS * 3600_000, { localLoad }) };
     },
     database(origin, projectId, conn, sample) {

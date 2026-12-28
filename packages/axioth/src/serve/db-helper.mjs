@@ -7,11 +7,11 @@ import { helperPage } from './db-page.mjs';
 export const dbPlatform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac'
   : process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP ? 'wsl' : 'linux';
 
-function connection({ host, port, user, database, password, ssl }) {
+function connection({ host, port, user, database, password, ssl }, localHost) {
   if (typeof host !== 'string' || !/^[a-zA-Z0-9.:-]{1,253}$/.test(host) ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
       ![user, database, password].every(v => typeof v === 'string' && v.length && v.length <= 1024 && !v.includes('\0')) ||
-      !(ssl === 'verify-full' || (ssl === 'disable' && ['localhost', '127.0.0.1', '::1'].includes(host)))) throw new Error('fields');
+      !(ssl === 'verify-full' || (ssl === 'disable' && (localHost ? host === localHost : ['localhost', '127.0.0.1', '::1'].includes(host))))) throw new Error('fields');
   return { host, port, user, database, password, ssl };
 }
 
@@ -46,7 +46,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }) {
       if (action === 'options') {
         let saved, locked = false;
         try { saved = await vault.load(key); } catch { locked = true; }
-        return reply({ platform: dbPlatform, secure: vault.secure, saved: saved && describe(saved), locked, cli: db || null });
+        return reply({ platform: vault.localHost ? 'docker' : dbPlatform, localHost: vault.localHost, secure: vault.secure, saved: saved && describe(saved), locked, cli: db || null });
       }
       if (action === 'forget') {
         await vault.forget(key);
@@ -54,7 +54,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }) {
       }
       if (action === 'test') {
         const conn = input.source === 'saved' ? await vault.load(key)
-          : input.source === 'cli' && db ? await resolveConnection(db) : connection(input);
+          : input.source === 'cli' && db ? await resolveConnection(db) : connection(input, vault.localHost);
         if (!conn) return reply({ error: 'missing' }, 400);
         const session = await openReadOnly(conn);
         try {
