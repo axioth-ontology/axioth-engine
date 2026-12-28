@@ -6,6 +6,8 @@ if (major < 22) {
   console.error('axioth needs Node.js 22 or later (this is ' + process.version + ' at ' + process.execPath + '). Install it from https://nodejs.org and run this again.');
   process.exitCode = 1;
 } else {
+  // Hide the one-use launch URI before loading any command modules.
+  if (process.argv[2] === 'desktop' && process.argv[3] === 'open') process.title = 'axioth desktop';
   const { run } = await import('../src/cli.mjs');
   process.exitCode = await run(process.argv.slice(2));
 }

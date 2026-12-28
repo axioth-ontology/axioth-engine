@@ -96,7 +96,7 @@ export const pairingProof = (key, role, transcript, token) => createHmac('sha256
  *   코드는 notify로만 나간다. HTTP 응답에는 싣지 않는다.
  *   memories: 기억된 브라우저의 장부. 없으면 기억하지 않는다. onEnd: 기억을 끊어 끝난 세션(돌던 실행을 멈추게 한다).
  */
-export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = () => {}, now = Date.now, random = randomBytes, memories = null, onEnd = () => {} }) {
+export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, notify = () => {}, now = Date.now, random = randomBytes, memories = null, onEnd = () => {} }) {
   const allowed = new Set(origins.map(checkOrigin));
   const authority = authorityOf(port);
   /** @type {Map<string, { origin: string, scopes: string[], created: number, attempts: number, transcript: string, key: Buffer }>} */
@@ -114,6 +114,7 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
     const t = now();
     for (const [id, r] of requests) if (t - r.created > PAIRING.seconds * 1000) { requests.delete(id); notify({ type: 'expired', origin: r.origin }); }
     for (const [id, c] of challenges) if (t - c.created > RECONNECT.seconds * 1000 || t < c.created) challenges.delete(id);
+    for (const s of sessions) if (s.expires <= t) onEnd(s);
     sessions = sessions.filter((s) => s.expires > t);
   };
   const newCode = () => [...random(PAIRING.codeLength)].map((b) => CODE_ALPHABET[b & 31]).join('');
@@ -122,7 +123,7 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
   /** 토큰 하나를 내준다. 짝지은 것과 다시 연결한 것의 자리는 따로 센다(탭을 여러 번 열어도 짝지은 연결이 밀려나지 않게). */
   const grant = (origin, scopes, ms, { memory = null, reconnected = false } = {}) => {
     const same = sessions.filter((s) => s.reconnected === reconnected);
-    if (same.length >= (reconnected ? RECONNECT.sessions : PAIRING.sessions)) sessions = sessions.filter((s) => s !== same[0]);
+    if (same.length >= (reconnected ? RECONNECT.sessions : PAIRING.sessions)) { sessions = sessions.filter((s) => s !== same[0]); onEnd(same[0]); }
     const token = b64url(random(32)), expires = now() + ms;
     sessions.push({ hash: sha256(token), origin, scopes, expires, memory, reconnected });
     return { token, expiresAt: new Date(expires).toISOString() };
@@ -146,13 +147,15 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
      * remember: { version, key }. 페이지가 이 연결(llm:run만)을 기억해 달라고 한다. key는 페이지의 공개 키다. 모르는 버전이면 기억하지 않을 뿐 짝짓기는 한다.
      * @returns {Promise<{ status: number, body: object }>}
      */
-    async request(origin, { scopes, client, version, remember }, { userAgent = null } = {}) {
+    async request(origin, { scopes, client, version, remember, launch }, { userAgent = null } = {}) {
       sweep();
       if (!allowed.has(origin)) return { status: 403, body: { error: 'origin' } };
       // 다른 버전의 계산을 기대하는 페이지와는 하지 않는다(버전을 적지 않은 요청은 이 버전으로 본다).
       if (version !== undefined && version !== PAIR_VERSION) return { status: 400, body: { error: 'version', supported: PAIR_VERSION } };
       if (typeof client !== 'string' || !/^[A-Za-z0-9_-]{22,86}$/.test(client)) return { status: 400, body: { error: 'client' } };
       if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !offered.includes(s)) || new Set(scopes).size !== scopes.length) return { status: 400, body: { error: 'scopes', allowed: offered } };
+      if (desktop ? (launch !== true || !desktop.secret || desktop.cancelled || desktop.client !== client || desktop.until < now() ||
+        (remember && !desktop.remember)) : launch !== undefined) return { status: 403, body: { error: 'launch' } };
       const asked = remember?.version === REMEMBER_VERSION;
       if (asked) {
         // 기억되는 것은 llm:run뿐이다. 그것을 청하지 않은 연결에는 기억할 것이 없다.
@@ -165,7 +168,8 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
       const waiting = [...requests.values()];
       if (waiting.filter((r) => r.origin === origin).length >= PAIRING.perOrigin || waiting.length >= PAIRING.pending) return { status: 429, body: { error: 'busy' } };
       recent.set(origin, [...times, t]);
-      const id = b64url(random(16)), server = b64url(random(32)), salt = b64url(random(16)), code = newCode();
+      const id = b64url(random(16)), server = b64url(random(32)), salt = b64url(random(16)), code = desktop ? desktop.secret : newCode();
+      if (desktop) desktop.secret = null;
       const entry = { origin, scopes: SCOPES.filter((s) => scopes.includes(s)), created: t, attempts: 0, key: null, transcript: null, keep: null };
       // 자리를 먼저 잡고(한도가 동시에 온 요청에도 지켜지게) 열쇠를 만든다.
       requests.set(id, entry);
@@ -175,7 +179,7 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
         entry.transcript = pairingTranscript({ origin, authority, request: id, client, server, scopes: entry.scopes, ...(entry.keep ? { remember: { pageKey: entry.keep.pageKey, memory: entry.keep.id, programKey: entry.keep.publicKey } } : {}) });
         entry.key = await pairingKey(code, salt);
       } catch (e) { requests.delete(id); throw e; }
-      notify({ type: 'code', origin, scopes: entry.scopes, code: formatCode(code), seconds: PAIRING.seconds, waiting: requests.size, ...(asked ? { remember: Boolean(entry.keep) } : {}) });
+      if (!desktop) notify({ type: 'code', origin, scopes: entry.scopes, code: formatCode(code), seconds: PAIRING.seconds, waiting: requests.size, ...(asked ? { remember: Boolean(entry.keep) } : {}) });
       return { status: 202, body: { request: id, server, salt, version: PAIR_VERSION, scopes: entry.scopes, expiresIn: PAIRING.seconds, attempts: PAIRING.attempts, ...(asked ? { remember: entry.keep && { version: REMEMBER_VERSION, memory: entry.keep.id, key: entry.keep.publicKey } } : {}) } };
     },
     /**
@@ -202,7 +206,7 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
         notify({ type: 'paired', origin, scopes: entry.scopes, expiresAt, ...(memory ? { remembered: nameOf(memory.id) } : {}) });
         return { status: 200, body: { token, scopes: entry.scopes, expiresAt, proof: pairingProof(entry.key, 'server', entry.transcript, token), ...(keep ? { remember: memory && { expiresAt: new Date(memory.expiresAt).toISOString() } } : {}) } };
       };
-      return keep ? memories.add({ id: keep.id, origin, pageKey: keep.pageKey, privateKey: keep.privateKey, label: keep.label }).catch(() => null).then(connect) : connect(null);
+      return keep ? memories.add({ desktop: Boolean(desktop), id: keep.id, origin, pageKey: keep.pageKey, privateKey: keep.privateKey, label: keep.label }).catch(() => null).then(connect) : connect(null);
     },
     /**
      * 기억된 브라우저가 다시 연결을 청한다. 이 프로그램이 먼저 서명해, 페이지가 전에 짝지은 그 프로그램인지 확인하게 한다.
@@ -227,7 +231,8 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
       const transcript = reconnectTranscript({ origin, authority, memory, request: id, client, server });
       let proof = null;
       // 파일의 비밀 키가 깨졌으면 서명할 수 없다: 없는 기억과 같다.
-      if (found) try { proof = signText(found.privateKey, 'program\n' + transcript); } catch {}
+      // 데스크톱에서 승인한 두 CLI의 범위를 일반 서버의 다른 드라이버까지 넓히지 않는다.
+      if (found && (!found.desktop || desktop)) try { proof = signText(found.privateKey, 'program\n' + transcript); } catch {}
       if (!proof) { challenges.delete(id); return { status: 404, body: { error: 'unknown' } }; }
       Object.assign(entry, { pageKey: found.pageKey, privateKey: found.privateKey, transcript });
       return { status: 200, body: { request: id, server, version: REMEMBER_VERSION, proof } };
@@ -289,7 +294,7 @@ export function gatekeeper({ origins, port, scopes: offered = SCOPES, notify = (
     /** 토큰을 버린다(페이지가 끝낼 때). */
     revoke(origin, authorization) {
       const s = this.session(origin, authorization);
-      if (s) sessions = sessions.filter((x) => x !== s);
+      if (s) { sessions = sessions.filter((x) => x !== s); onEnd(s); }
       return Boolean(s);
     },
     counts: () => (sweep(), { sessions: sessions.length, pending: requests.size }),

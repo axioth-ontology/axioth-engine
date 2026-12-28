@@ -1,3 +1,4 @@
+import { accountState, isAccount, logins } from './login.mjs';
 // LLM 실행의 문지기. 페이지가 보낸 요청의 꼴을 보고, 한도를 지키고, 드라이버를 부르고, 답을 스키마에 대 본 뒤 돌려준다.
 //
 // 페이지가 정할 수 있는 것은 여섯 가지뿐이다: 드라이버 이름, 모델 이름, 시스템 글, 사용자 글, 스키마, 한도 안의 수(maxTokens, timeoutMs).
@@ -33,7 +34,7 @@ const refuse = (status, error, extra = {}) => ({ status, body: { ok: false, erro
  * @param {{ drivers: import('./driver.mjs').Driver[], perHour?: number, preferred?: () => Promise<{ driver: string, model?: string } | undefined>, now?: () => number, log?: (line: string) => void }} options
  *   preferred: 사용자가 axioth llm use로 고른 드라이버와 모델. 목록의 맨 앞에 온다.
  */
-export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, preferred = async () => undefined, now = Date.now, log = () => {} }) {
+export function createLlm({ drivers, approve, root, perHour = LLM_LIMITS.perHour.default, preferred = async () => undefined, now = Date.now, log = () => {} }) {
   const byId = new Map(drivers.map((d) => [d.id, d]));
   /** 지난 한 시간에 드라이버를 부른 시각들. */
   let starts = [];
@@ -58,6 +59,10 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
     const defaultModel = wanted ?? (typeof s?.defaultModel === 'string' && models.includes(s.defaultModel) ? s.defaultModel : null);
     const value = { installed: Boolean(s?.installed), signedIn: Boolean(s?.signedIn), models, defaultModel, ...(typeof s?.detail === 'string' ? { detail: s.detail.slice(0, 300) } : {}) };
     value.ready = value.installed && value.signedIn && (!driver.needsModel || models.length > 0);
+    if (isAccount(driver) && 'file' in driver) {
+      value.account = accountState(s);
+      value.login = Boolean(driver.file && process.platform === 'linux');
+    }
     const reason = value.ready ? null : value.installed && !value.signedIn ? 'signed_out' : s?.reason;
     if (REASONS.includes(reason)) value.reason = reason;
     cache.set(driver.id, { at: now(), value });
@@ -83,10 +88,21 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
   /** 이 출처에서 본 상태. 실행할 수 없는 출처에는 준비됐다고도, 고를 모델이 있다고도 하지 않는다. */
   async function statusFor(driver, origin) {
     const s = await status(driver);
+    if (expired.has(driver.id) && s.account === 'ready') return { ...s, account: 'expired', ready: false, signedIn: false };
+    if (origin !== TERMINAL && s.account === 'api_key') return { ...s, signedIn: false, ready: false, models: [], defaultModel: null };
     return barred(driver, origin) ? { ...s, models: [], defaultModel: null, ready: false, reason: 'origin_not_allowed', detail: driver.origins.detail(origin) } : s;
   }
 
+  const expired = new Set();
+  async function refresh(driver, renewed = false) {
+    cache.delete(driver.id);
+    if (renewed) expired.delete(driver.id);
+    return statusFor(driver, TERMINAL);
+  }
+  const login = logins({ byId, refresh, approve, root });
   return {
+    login: login.login,
+    stopLogin: login.stopLogin,
     /**
      * GET /v1/llm: 쓸 수 있는 드라이버와 상태, 한도.
      * @param {{ origin?: string }} [context] origin: 묻는 페이지의 출처. 없으면 터미널이다
@@ -143,7 +159,8 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         stopped.catch(() => {});
         if (barred(driver, origin)) throw new LlmError('not_installed', { reason: 'origin_not_allowed', detail: driver.origins.detail(origin) });
         // 3. 드라이버가 준비됐는가, 모델이 그 드라이버가 알려 준 목록에 있는가.
-        const s = await Promise.race([status(driver), stopped]);
+        const s = await Promise.race([isAccount(driver) && origin !== '-' && origin !== TERMINAL ? refresh(driver, true) : status(driver), stopped]);
+        if (origin !== TERMINAL && origin !== '-' && s.account === 'api_key') throw new LlmError('signed_out');
         const lack = { ...(s.reason ? { reason: s.reason } : {}), ...(s.detail ? { detail: s.detail } : {}) };
         if (!s.installed) throw new LlmError('not_installed', lack);
         if (!s.signedIn) throw new LlmError('signed_out', lack);
@@ -172,7 +189,10 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
         const err = why ? new LlmError(why) : e instanceof LlmError && Object.hasOwn(LLM_ERRORS, e.code) ? e : new LlmError('upstream_error');
         outcome = err.code;
         // 실행하다 로그인이 풀린 것을 알았다: 기억해 둔 '준비됨'을 버려, 바로 다음 목록부터 그렇게 보이게 한다.
-        if (outcome === 'signed_out') cache.delete(driver.id);
+        if (outcome === 'signed_out') {
+          if (cache.get(driver.id)?.value.account === 'ready') expired.add(driver.id);
+          cache.delete(driver.id);
+        }
         const { detail, upstreamStatus, retryAfter, resetsAt, path } = err.extra;
         const reason = err.code === 'signed_out' ? 'signed_out' : err.code === 'not_installed' && REASONS.includes(err.extra.reason) ? err.extra.reason : null;
         return refuse(LLM_ERRORS[err.code], err.code, { ...(reason ? { reason } : {}), ...(typeof detail === 'string' ? { detail: detail.slice(0, 300) } : {}), ...(Number.isInteger(upstreamStatus) ? { upstreamStatus } : {}),
@@ -207,7 +227,7 @@ export function createLlm({ drivers, perHour = LLM_LIMITS.perHour.default, prefe
       const slot = active, asked = [...detecting.values()];
       slot?.abort('cancelled');
       for (const d of asked) d.control.abort();
-      await Promise.all([slot?.settled, ...asked.map((d) => d.settled)]);
+      await Promise.all([login.closeLogin(), slot?.settled, ...asked.map((d) => d.settled)]);
     },
   };
 }

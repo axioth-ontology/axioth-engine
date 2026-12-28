@@ -75,13 +75,13 @@ const listen = (server, port) => new Promise((resolve, reject) => {
  *   tools: LLM 실행이 쓸 이 컴퓨터의 도구와 그 실행 파일의 절대 경로(찾지 못했으면 null). 시작할 때 정한 것이다.
  *   moved: 기본 포트가 쓰이고 있어 다른 포트로 옮겼는가. pending: 지금 떠 있는 연결 코드의 수.
  */
-export async function startServer({ root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows, now = Date.now }) {
-  const settings = await readSettings(root);
-  const dir = await storeDir(root);
+export async function startServer({ desktop, root, port, origins = [], notify, queryTimeout = 10, log = () => {}, llm: llmOptions = false, mcpAllowRows, now = Date.now }) {
+  const settings = desktop ? {} : await readSettings(root);
+  const dir = desktop ? root : await storeDir(root);
   // 주소가 정해지기 전에 허용 출처의 꼴부터 본다.
   const pages = (llmOptions ? llmOptions.chatgptOrigins ?? [] : []).map(checkOrigin);
-  const allowed = [...DEFAULT_ORIGINS, ...origins, ...pages].map(checkOrigin);
-  const graph = graphHost(dir, { timeoutSeconds: queryTimeout });
+  const allowed = desktop ? [checkOrigin(desktop.origin)] : [...DEFAULT_ORIGINS, ...origins, ...pages].map(checkOrigin);
+  const graph = desktop ? null : graphHost(dir, { timeoutSeconds: queryTimeout });
   let handle = null;
   const server = createServer(async (req, res) => {
     // 페이지가 답을 받기 전에 연결을 끊으면 꺼진다. 오래 걸리는 일(LLM 실행)이 이것을 보고 그만둔다.
@@ -109,7 +109,12 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
   let bound = null;
-  if (port !== undefined) bound = await listen(server, port).catch((e) => { throw e.code === 'EADDRINUSE' ? new Error(`포트 ${port}는 쓰이고 있습니다. 다른 포트를 주거나 --port 없이 실행하세요.`) : e; });
+  if (desktop) {
+    for (let i = 0; i < 20 && !bound; i++) {
+      bound = await listen(server, 17881 + ((18 + i) % 20)).catch(e => { if (e.code !== 'EADDRINUSE') throw e; });
+    }
+    if (!bound) throw new Error('17881~17900 포트를 사용할 수 없습니다.');
+  } else if (port !== undefined) bound = await listen(server, port).catch((e) => { throw e.code === 'EADDRINUSE' ? new Error(`포트 ${port}는 쓰이고 있습니다. 다른 포트를 주거나 --port 없이 실행하세요.`) : e; });
   else {
     for (let p = DEFAULT_PORT; p < DEFAULT_PORT + PORT_TRIES && bound === null; p++) bound = await listen(server, p).catch((e) => { if (e.code === 'EADDRINUSE') return null; throw e; });
     if (bound === null) throw new Error(`포트 ${DEFAULT_PORT}~${DEFAULT_PORT + PORT_TRIES - 1}이 모두 쓰이고 있습니다.`);
@@ -119,13 +124,27 @@ export async function startServer({ root, port, origins = [], notify, queryTimeo
   // LLM 실행은 켰을 때만 만든다.
   const drivers = llmOptions ? [...builtinDrivers({ echo: Boolean(llmOptions.echo), endpoints: llmOptions.endpoints, commands: llmOptions.commands, codex: llmOptions.codex, chatgpt: { onLoose: log, ...llmOptions.chatgpt, pages }, root }), ...(llmOptions.drivers ?? [])] : [];
   const llm = llmOptions ? createLlm({
-    drivers,
+    root, approve: llmOptions.approveLogin,
+    drivers: desktop ? drivers.filter(d => ['codex', 'claude-code'].includes(d.id)) : drivers,
     perHour: llmOptions.perHour, preferred: async () => (await readLlmSettings()).default, log, ...(llmOptions.now ? { now: llmOptions.now } : {}),
   }) : null;
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
   // 기억된 브라우저는 LLM 실행을 켰을 때만 본다. 기억을 끊으면 그 연결이 돌리던 실행도 멈춘다.
   const memories = llm ? createMemories({ now, onNotice: log }) : null;
-  const gate = gatekeeper({ origins: allowed, port: bound, notify, now, memories, onEnd: (session) => llm?.cancel(session, {}), scopes: SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
+  const gate = gatekeeper({ desktop, origins: allowed, port: bound, notify, now, memories, onEnd: (session) => { llm?.cancel(session, {}); llm?.stopLogin(session); }, scopes: desktop ? ['llm:run'] : SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
+  if (desktop) {
+    handle = createApp({ desktop, port: bound, version: await version(), gate, dir, root, llm });
+    const check = setInterval(() => gate.checkMemories().catch(() => {}), 2000);
+    check.unref();
+    return {
+      port: bound, sessions: () => gate.counts().sessions,
+      async close() {
+        clearInterval(check);
+        server.closeAllConnections();
+        await Promise.all([llm.close(), new Promise(resolve => server.close(resolve))]);
+      },
+    };
+  }
   // /mcp: 에이전트의 길. 같은 그래프 일꾼을 쓴다. 로컬 토큰은 설정 폴더에 있고, 없으면 만든다.
   const mcpNow = mcpSettings(settings.mcp, { allowRows: mcpAllowRows === true || await rowsSwitch(dir) });
   const token = await localToken();

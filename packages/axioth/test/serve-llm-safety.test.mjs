@@ -134,7 +134,7 @@ async function serving(t, dir) {
   const { project, env } = sandbox(t);
   const tools = join(dir, 'bin'), tmp = join(dir, 'tmp');
   mkdirSync(tools); mkdirSync(tmp);
-  writeFileSync(join(tools, 'claude'), `#!${process.execPath}\nconst a = process.argv.slice(2), fs = require('fs');\nif (a[0] === '--version') console.log('9 (Claude Code)');\nelse if (a[0] === 'auth') console.log('{"loggedIn":true}');\nelse { process.on('SIGTERM', () => {}); fs.appendFileSync(${JSON.stringify(join(dir, 'pids'))}, process.pid + '\\n'); setInterval(() => {}, 1000); }\n`, { mode: 0o755 });
+  writeFileSync(join(tools, 'claude'), `#!${process.execPath}\nconst a = process.argv.slice(2), fs = require('fs');\nif (a[0] === '--version') console.log('9 (Claude Code)');\nelse if (a[0] === 'auth') console.log('{"loggedIn":true,"authMethod":"claude.ai"}');\nelse { process.on('SIGTERM', () => {}); fs.appendFileSync(${JSON.stringify(join(dir, 'pids'))}, process.pid + '\\n'); setInterval(() => {}, 1000); }\n`, { mode: 0o755 });
   const child = spawn(process.execPath, [bin, 'serve', '--port', String(24000 + Math.floor(Math.random() * 4000)), '--allow-origin', DEV, '--llm'], { cwd: project, env: { ...env, PATH: tools, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => child.kill('SIGKILL'));
   const ended = new Promise((r) => child.on('exit', (code, sig) => r(code ?? sig)));
@@ -173,7 +173,7 @@ test('a tool that came with the project is never run: not from node_modules/.bin
   const mine = join(dir, 'mine');
   mkdirSync(mine);
   symlinkSync(process.execPath, join(mine, 'node'));
-  writeFileSync(join(mine, 'claude'), "#!/usr/bin/env node\nconsole.log(process.argv[2] === 'auth' ? '{\"loggedIn\":true}' : '9 (Claude Code)');\n", { mode: 0o755 });
+  writeFileSync(join(mine, 'claude'), "#!/usr/bin/env node\nconsole.log(process.argv[2] === 'auth' ? '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}' : '9 (Claude Code)');\n", { mode: 0o755 });
   assert.match(run([local, inProject, links, mine, '/usr/bin', '/bin'].join(delimiter)), /claude-code  준비됨/);
   assert.equal(existsSync(join(dir, 'ran')), false);
 });

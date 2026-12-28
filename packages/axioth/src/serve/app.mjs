@@ -53,7 +53,7 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  *   mcp: { token, handle } 지금 통하는 로컬 토큰을 알려 주는 함수와 MCP 메시지 처리기. 없으면 /mcp를 열지 않는다.
  * @returns {(request: Request) => Promise<Response>}
  */
-export function createApp({ port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
+export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
@@ -149,6 +149,9 @@ export function createApp({ port, version, gate, graph, dir, root, project, db, 
     // 그래프와 이어지지 않는다: 이 세 주소는 graph도 withDb도 부르지 않고, 답은 { status, body }로 runner가 정한다(raw).
     ...(llm ? {
       'GET /v1/llm': { scope: 'llm:run', run: (_input, _url, { origin }) => llm.describe({ origin }) },
+      ...Object.fromEntries(['', '/status', '/cancel'].map(action => ['POST /v1/llm/login' + action, {
+        scope: 'llm:run', raw: true, run: (input, _url, { session }) => llm.login(session, action, input),
+      }])),
       'POST /v1/llm/run': { scope: 'llm:run', raw: true, run: (input, _url, { session, signal, origin }) => llm.run(session, input, { signal, origin }) },
       'POST /v1/llm/cancel': { scope: 'llm:run', raw: true, run: (input, _url, { session }) => llm.cancel(session, input) },
     } : {}),
@@ -200,13 +203,15 @@ export function createApp({ port, version, gate, graph, dir, root, project, db, 
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
+          if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
-          if (session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
+          if (desktop || session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
           // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
           const load = await graph.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
         }
+        if (desktop?.cancelled) return reply(403, { error: 'cancelled' });
         if (key === 'POST /v1/pair' || key === 'POST /v1/pair/token') {
           if (!known) return reply(403, { error: 'origin' });
           const input = await body(request);

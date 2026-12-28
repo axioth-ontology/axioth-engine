@@ -13,6 +13,7 @@
 
 /**
  * @typedef {object} DriverStatus
+ * @property {'ready'|'api_key'|'expired'|'signed_out'|'permission'|'failed'} [account] CLI 계정 인증 상태
  * @property {boolean} installed  쓸 수 있는 상태로 이 컴퓨터에 있는가(프로그램이 깔려 있다, 로컬 서버가 떠 있다)
  * @property {boolean} signedIn   자격이 있는가(로그인했다, 키를 넣었다). 자격이 필요 없으면 true
  * @property {string[]} models    고를 수 있는 모델. 페이지가 보낸 모델 이름은 이 목록에 있어야 한다

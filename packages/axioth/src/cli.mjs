@@ -17,6 +17,7 @@ const LOCAL = {
   explain: () => import('./commands/explain.mjs'),
   publish: () => import('./commands/publish.mjs'),
   serve: () => import('./commands/serve.mjs'),
+  desktop: () => import('./commands/desktop.mjs'),
   mcp: () => import('./commands/mcp.mjs'),
   llm: () => import('./commands/llm.mjs'),
   store: () => import('./commands/store.mjs'),

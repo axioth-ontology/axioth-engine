@@ -138,7 +138,7 @@ function poster({ address, send, signal, timeoutMs }) {
     try {
       let response;
       const gone = new Promise((_, reject) => { control.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }); });
-      try { response = await Promise.race([send(address + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: control.signal }), gone]); } catch {
+      try { response = await Promise.race([send(address + path, { method: 'POST', redirect: 'error', credentials: 'omit', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: control.signal }), gone]); } catch {
         if (timedOut) throw new PairingError('timeout', `${address}가 ${Math.round(timeoutMs / 1000)}초 안에 답하지 않았습니다.`);
         if (signal?.aborted) throw new PairingError('aborted', '그만두었습니다.');
         throw new PairingError('unreachable', `${address}에 답하는 프로그램이 없습니다.`);
@@ -156,13 +156,13 @@ function poster({ address, send, signal, timeoutMs }) {
 
 /** 토큰을 짝지은 주소로만 보내는 세션. */
 const sessionFor = ({ token, scopes, expiresAt, address, send, remembered = null, ...rest }) => ({
-  token, scopes, expiresAt: String(expiresAt ?? ''), address, remembered, ...rest,
+  token, scopes, expiresAt: String(expiresAt ?? ''), address, port: Number(new URL(address).port), remembered, ...rest,
   fetch(path, init = {}) {
     if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new TypeError('경로는 /로 시작합니다.');
     // 부른 쪽의 머리는 그대로 두고(객체든 Headers든 쌍의 목록이든) 토큰만 더한다.
     const headers = new Headers(init.headers ?? {});
     headers.set('authorization', `Bearer ${token}`);
-    return send(address + path, { ...init, headers });
+    return send(address + path, { ...init, headers, redirect: 'error', credentials: 'omit' });
   },
 });
 
@@ -200,9 +200,38 @@ const browserStore = {
 const accountName = (account) => { if (typeof account !== 'string' || account.length > 200) throw new TypeError('account는 200자까지의 글입니다.'); return account; };
 const live = (record) => Boolean(record) && typeof record.memory === 'string' && Date.now() < record.expiresAt;
 
+// 앱 호출은 사용자 클릭의 동기 구간에서 한다. HTTP에는 일회용 비밀을 보내지 않는다.
+async function launchDesktop({ client, origin, remember, onLaunch, send, signal }) {
+  if (signal?.aborted) throw new PairingError('aborted', '그만두었습니다.');
+  const secret = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), n => '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'[n & 31]).join('');
+  const query = new URLSearchParams({ origin, client, secret, remember: remember ? '1' : '0' });
+  onLaunch('axioth://connect?' + query, client);
+  const until = Date.now() + 90_000;
+  const ports = Array.from({ length: 20 }, (_, i) => 17881 + ((18 + i) % 20));
+  async function probe(port) {
+    try {
+      const timeout = AbortSignal.timeout(900);
+      const res = await send('http://' + serveAuthority(port) + '/v1/status', {
+        redirect: 'error', credentials: 'omit', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const info = res.ok && await readJson(res);
+      if (info?.launch === client) return { port, cancelled: info.cancelled === true };
+    } catch { /* 앱 기동 중 */ }
+    return null;
+  }
+  while (Date.now() < until) {
+    if (signal?.aborted) throw new PairingError('aborted', '그만두었습니다.');
+    const match = await probe(ports[0]) ?? (await Promise.all(ports.slice(1).map(probe))).find(Boolean);
+    if (match?.cancelled) throw new PairingError('cancelled', '연결 승인을 취소했습니다.');
+    if (match) return { port: match.port, secret };
+    await new Promise(resolve => setTimeout(resolve, 1200));
+  }
+  throw new PairingError('launch', '앱이 응답하지 않습니다. 설치, 앱 열기 및 로컬 네트워크 권한을 확인하세요.');
+}
+
 /**
  * 이 컴퓨터의 axioth serve와 짝짓고 토큰을 받는다.
- * @param {{ port?: number, scopes: string[], readCode: (state: { attemptsLeft: number, expiresIn: number, remember?: boolean }) => string | Promise<string>, remember?: boolean, account?: string, origin?: string, fetch?: typeof fetch, store?: typeof browserStore, signal?: AbortSignal, timeoutMs?: number }} options
+ * @param {{ port?: number, scopes: string[], launch?: boolean, onLaunch?: (url: string, client: string) => void, readCode?: (state: { attemptsLeft: number, expiresIn: number, remember?: boolean }) => string | Promise<string>, remember?: boolean, account?: string, origin?: string, fetch?: typeof fetch, store?: typeof browserStore, signal?: AbortSignal, timeoutMs?: number }} options
  *   port: axioth serve의 포트. 주소는 이 번호에서만 만든다.
  *   scopes: 청할 범위. readCode: 사람이 터미널에서 읽어 적은 코드를 돌려준다. 코드가 틀리면 남은 횟수와 함께 다시 불린다.
  *   remember: 이 브라우저를 기억한다(llm:run만, 30일). scopes에 llm:run이 있어야 한다. 기억하지 못해도 짝짓기는 한다.
@@ -210,23 +239,24 @@ const live = (record) => Boolean(record) && typeof record.memory === 'string' &&
  *   account: 기억의 이름. 한 브라우저를 여럿이 쓰면 사람마다 다르게 준다. 이 브라우저 밖으로 나가지 않는다.
  *   origin: 이 페이지의 출처. 브라우저에서는 주지 않는다(location.origin). fetch, store: 브라우저 밖에서 돌릴 때 넣는다.
  *   signal: 그만두게 할 때. timeoutMs: 요청 하나를 기다리는 시간(기본 15초). 사람이 코드를 적는 동안은 재지 않는다.
- * @returns {Promise<{ token: string, scopes: string[], expiresAt: string, address: string, remembered: { expiresAt: string } | null, rememberProblem?: 'unsupported' | 'program' | 'storage' | null, fetch: (path: string, init?: RequestInit) => Promise<Response> }>}
+ * @returns {Promise<{ token: string, scopes: string[], expiresAt: string, address: string, port: number, remembered: { expiresAt: string } | null, rememberProblem?: 'unsupported' | 'program' | 'storage' | null, fetch: (path: string, init?: RequestInit) => Promise<Response> }>}
  *   remembered: 기억했으면 그 기한. rememberProblem(기억을 청했을 때만): null 기억했다, unsupported 프로그램이 옛 판이다, program 프로그램이 저장하지 못했다, storage 이 브라우저가 저장하지 못했다.
  *   서버의 증명을 확인한 뒤의 토큰. fetch는 그 토큰을 짝지은 주소로만 보낸다(path는 "/v1/…").
  * @throws {PairingError}
  */
-export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, remember = false, account = '', origin = globalThis.location?.origin, fetch: send = globalThis.fetch, store = browserStore, signal, timeoutMs = PAIR_LIMITS.timeoutMs } = {}) {
-  // 주소는 여기서 한 번 만든다. 아래의 모든 요청과 증명이 이 값을 쓴다.
-  const authority = serveAuthority(port);
-  const address = `http://${authority}`;
+export async function pairWithLocal({ port = DEFAULT_PORT, scopes, launch = false, onLaunch = url => globalThis.location.assign(url), readCode, remember = false, account = '', origin = globalThis.location?.origin, fetch: send = globalThis.fetch, store = browserStore, signal, timeoutMs = PAIR_LIMITS.timeoutMs } = {}) {
   if (typeof origin !== 'string' || !origin || origin === 'null') throw new PairingError('origin', '이 페이지의 출처를 알 수 없습니다.');
   if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !PAIR_SCOPES.includes(s))) throw new PairingError('scopes', `범위는 ${PAIR_SCOPES.join(', ')} 가운데서 고릅니다.`);
   const wanted = PAIR_SCOPES.filter((s) => scopes.includes(s));
   if (remember && !REMEMBER_SCOPES.every((s) => wanted.includes(s))) throw new PairingError('scopes', `기억하려면 ${REMEMBER_SCOPES.join(', ')} 범위를 함께 청합니다.`);
   accountName(account);
-  const post = poster({ address, send, signal, timeoutMs });
-
   const client = b64url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+  if (launch && (wanted.length !== 1 || wanted[0] !== 'llm:run')) throw new PairingError('scopes', '앱은 llm:run만 허용합니다.');
+  const desktop = launch ? await launchDesktop({ client, origin, remember, onLaunch, send, signal }) : null;
+  if (desktop) port = desktop.port;
+  const authority = serveAuthority(port);
+  const address = `http://${authority}`;
+  const post = poster({ address, send, signal, timeoutMs });
   // 기억: 키를 먼저 저장해 본다. 저장할 수 없는 브라우저면 프로그램에 청하지 않는다. 전의 키가 있으면 이어 쓴다(프로그램이 옛 기억을 바꿔 넣는다).
   let keys = null, pageKey = null, rememberProblem = null;
   if (remember) {
@@ -237,7 +267,7 @@ export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, rem
       if (!again) await store.put(account, { keys });
     } catch { rememberProblem = 'storage'; pageKey = null; }
   }
-  const asked = await post('/v1/pair', { scopes: wanted, client, version: PAIR_VERSION, ...(pageKey ? { remember: { version: REMEMBER_VERSION, key: pageKey } } : {}) });
+  const asked = await post('/v1/pair', { scopes: wanted, client, ...(launch ? { launch: true } : {}), version: PAIR_VERSION, ...(pageKey ? { remember: { version: REMEMBER_VERSION, key: pageKey } } : {}) });
   if (asked.status !== 202) throw new PairingError('refused', `연결 요청을 받지 않았습니다(${asked.status}).`, { status: asked.status, error: asked.json?.error ?? null });
   const { request, server, salt, version } = asked.json ?? {};
   // 계산은 버전에 묶여 있다. 다른 버전을 말하는 상대와는 하지 않는다(응답이 계산을 정하게 두지 않는다).
@@ -255,7 +285,7 @@ export async function pairWithLocal({ port = DEFAULT_PORT, scopes, readCode, rem
 
   let attemptsLeft = PAIR_ATTEMPTS;
   while (attemptsLeft > 0) {
-    const code = await readCode({ attemptsLeft, expiresIn: Number(asked.json.expiresIn) || 0, ...(remember ? { remember: Boolean(kept) } : {}) });
+    const code = desktop?.secret ?? await readCode({ attemptsLeft, expiresIn: Number(asked.json.expiresIn) || 0, ...(remember ? { remember: Boolean(kept) } : {}) });
     let key;
     // salt가 정해진 글자여도 풀리지 않는 꼴일 수 있다. 그것도 상대가 이 버전을 제대로 말하지 않는 것이다.
     try { key = await keyOf(code, salt); } catch { throw new PairingError('version', '상대의 답이 정해진 꼴이 아닙니다.'); }
