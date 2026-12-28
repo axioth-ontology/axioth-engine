@@ -21,6 +21,8 @@ services:
     volumes:
       - keys:/keys
       - vault:/vault
+      - work:/work
 volumes:
   keys:
   vault:
+  work:

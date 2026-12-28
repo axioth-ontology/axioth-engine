@@ -364,6 +364,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     },
     /** 요청이 없어도, 끊은 기억에 기댄 세션과 그것이 돌리던 실행을 끝낸다. */
     async checkMemories() {
+      if (desktop?.vault) sweep();
       for (const id of new Set(sessions.map((s) => s.memory).filter(id => id !== null))) {
         const origin = sessions.find((s) => s.memory === id)?.origin;
         if (origin && memories && !(await memories.find(id, origin).catch(() => null))) endMemory(id);
