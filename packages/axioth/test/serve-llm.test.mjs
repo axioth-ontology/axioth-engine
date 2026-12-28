@@ -148,11 +148,11 @@ test('schemas: only known keywords are accepted, answers are checked against the
 test('off by default: the /v1/llm addresses do not exist and the llm:run scope is not offered', async (t) => {
   const s = await server(t);
   assert.equal(s.llm, false);
-  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run']);
+  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run', 'metrics:write']);
   // llm:run을 청하면 거절한다. 터미널에 아무것도 뜨지 않는다.
   for (const scopes of [['llm:run'], ['graph:read', 'llm:run']]) {
     const asked = await call(s.port, 'POST', '/v1/pair', { origin: DEV, body: { scopes, client: 'c'.repeat(43) } });
-    assert.deepEqual([asked.status, asked.json], [400, { error: 'scopes', allowed: ['graph:read'] }]);
+    assert.deepEqual([asked.status, asked.json], [400, { error: 'scopes', allowed: ['graph:read', 'metrics:write'] }]);
   }
   assert.equal(s.events.length, 0);
   const token = await tokenFor(s, ['graph:read']);
@@ -639,6 +639,6 @@ test('the MCP token and the paired page tokens do not open each other', async (t
   assert.deepEqual([(await call(s.port, 'POST', '/v1/llm/run', { origin: OTHER, token: graph, body: ASK })).status, (await call(s.port, 'GET', '/v1/loads', { origin: DEV, token: llm })).status], [403, 403]);
   // MCP에는 LLM을 부르는 도구가 없다.
   const tools = (await call(s.port, 'POST', '/mcp', { token: mcp, body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } })).json.result.tools.map((x) => x.name);
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 16);
   assert.ok(!tools.some((x) => /llm|prompt/.test(x)));
 });

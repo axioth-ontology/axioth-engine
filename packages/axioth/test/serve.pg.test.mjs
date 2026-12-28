@@ -160,7 +160,7 @@ test('when the database cannot be reached or none is set, the answer says so wit
     // DB를 열지 않는 서버는 db 범위의 연결 요청부터 거절한다: 터미널에 "DB의 표본 행"을 허락해 달라고 띄우지 않는다.
     const shown = events.length;
     const refused = await call('POST', '/v1/pair', { body: { scopes: ['db:schema', 'db:sample'], client: randomBytes(32).toString('base64url') } });
-    assert.deepEqual([refused.status, refused.json, events.length], [400, { error: 'scopes', allowed: ['graph:read'] }, shown]);
+    assert.deepEqual([refused.status, refused.json, events.length], [400, { error: 'scopes', allowed: ['graph:read', 'metrics:write'] }, shown]);
     const unset = await pair(['graph:read']);
     assert.equal((await call('GET', '/v1/status', { token: unset })).json.db, null);
     for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {

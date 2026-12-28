@@ -112,7 +112,12 @@ export function graphHost(dir, { timeoutSeconds, startSeconds = 600, hierarchySe
     },
     /** @returns {Promise<{ result: any, load: ReturnType<typeof describe> }>} */
     async ask(op, args) {
-      const slot = await sync();
+      let slot = await sync();
+      // A metric must never use the outgoing load while a new one is opening.
+      if (args?.requireCurrent) {
+        if (switching) slot = await switching;
+        if ((await readCurrent(dir))?.id !== slot.id) throw { status: 409, error: 'load_changed' };
+      }
       const load = describe(slot.manifest);
       if (args?.scope !== 'hierarchy') return { result: await run(slot, op, args), load };
       // 처음이면 계층의 사실을 만든다. 질의의 시간에 넣지 않는다. 둘을 함께 줄 세운다: 그 사이에 적재본이 바뀌어도 같은 일꾼이 답한다.

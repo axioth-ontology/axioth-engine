@@ -22,8 +22,8 @@ import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const E = 'http://e/';
-const NAMES = ['axioth_status', 'axioth_describe_model', 'axioth_list_mappings', 'axioth_db_schema', 'axioth_list_loads', 'axioth_list_cqs', 'axioth_get_cq_verdicts', 'axioth_run_cqs', 'axioth_query', 'axioth_get_entity', 'axioth_explain', 'axioth_db_sample'];
-const ROW_TOOLS = ['axioth_query', 'axioth_get_entity', 'axioth_explain', 'axioth_db_sample'];
+const NAMES = ['axioth_status', 'axioth_describe_model', 'axioth_list_mappings', 'axioth_db_schema', 'axioth_list_loads', 'axioth_list_cqs', 'axioth_get_cq_verdicts', 'axioth_run_cqs', 'axioth_query', 'axioth_get_entity', 'axioth_explain', 'axioth_db_sample', 'axioth_list_metrics', 'axioth_get_metric', 'axioth_calculate_metric', 'axioth_explain_metric'];
+const ROW_TOOLS = ['axioth_query', 'axioth_get_entity', 'axioth_explain', 'axioth_db_sample', 'axioth_calculate_metric', 'axioth_explain_metric'];
 
 // 자료에만 있는 글자들: 행 값(리터럴), 개체의 이름(주어 IRI), 사람이 적어 둔 기대한 답. 꺼진 상태에서는 어디에도 나오면 안 된다.
 const SECRETS = ['SECRET-TITLE', 'secret-novel', 'secret-author', 'EXPECTED-SECRET'];
@@ -135,7 +135,7 @@ test('the protocol core answers initialize, ping and tools, ignores notification
   assert.deepEqual(out.trim().split('\n').map((l) => JSON.parse(l)).map((m) => [m.id, m.error?.code ?? 'ok']), [[1, 'ok'], [null, -32700], [2, 'ok']]);
 });
 
-test('the tool contract: twelve read-only tools, each described for an agent, and settings that fail loudly', () => {
+test('the tool contract: sixteen read-only tools, each described for an agent, and settings that fail loudly', () => {
   assert.deepEqual(TOOLS.map((t) => t.name), NAMES);
   assert.deepEqual(TOOLS.filter((t) => t.rows).map((t) => t.name), ROW_TOOLS);
   for (const tool of TOOLS) {
@@ -248,7 +248,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
   assert.deepEqual(leaks(stderr()), []);
   assert.match(stderr(), /행 값을 돌려주는 도구는 꺼져 있습니다\. 켜려면 터미널에서 axioth mcp rows on\./);
   // 처음 띄울 때 알린다: 꺼 두어도 구조로서 나가는 것.
-  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수\./);
+  assert.match(stderr(), /행 값을 꺼 두어도 구조로서 에이전트에게 가는 것이 있습니다: 모델의 라벨과 질문 문장, 매핑의 상수와 SQL 글, 지표 정의와 버전, DB의 enum·CHECK 값 목록과 테이블·열 주석, 자료에서 만들어진 클래스·속성 IRI와 클래스별 건수\./);
   // 모델에 적힌 글(지시처럼 읽히는 주석)은 guidance에 섞이지 않는다.
   for (const text of all) for (const g of JSON.parse(text).body?.guidance ?? []) assert.ok(!/Ignore previous instructions/.test(g));
 

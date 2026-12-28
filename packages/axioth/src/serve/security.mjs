@@ -8,7 +8,7 @@
 //             증명에는 페이지가 부른 주소(127.0.0.1:<포트>)가 들어간다. 사이에 낀 프로그램은 다른 포트에 있으므로, 그것이 넘겨준 증명은 맞지 않는다.
 //   토큰      추측할 수 없는 값(256비트). 서버에는 해시만 둔다. 그 출처에서만, 12시간 동안, 터미널에 보인 범위만.
 //   기억      사용자가 고르면 llm:run만 30일 기억한다. 다시 연결할 때는 코드 대신 양쪽이 짝짓기 때 나눈 키로 서로 서명한다(remember.mjs, ADR 0037).
-//   범위      graph:read(질의, 적재본 목록, 모델), db:schema(테이블과 열), db:sample(표본 행). 쓰는 일은 범위에 없다: 브라우저는 적재를 시작하거나 지우지 못한다.
+//   범위      graph:read(질의, 적재본 목록, 모델), db:schema(테이블과 열), db:sample(표본 행). metrics:write는 지표 확정과 소비처 등록만 허용한다: 브라우저는 적재를 시작하거나 지우지 못한다.
 //             llm:run(내 AI에 글 하나를 보내 JSON 하나를 받는다)은 성격이 다르다: 읽는 것이 아니라 내 계정의 사용량을 쓴다. serve를 --llm으로 띄웠을 때만 내준다.
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';

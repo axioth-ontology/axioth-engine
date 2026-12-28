@@ -9,7 +9,7 @@ Axioth의 명령줄 도구다. 열한 가지 일을 한다.
 | `axioth r2rml` | R2RML 매핑을 그 PostgreSQL에 실행해 N-Quads로 낸다 | 내 DB에만 접속한다 |
 | `axioth load`, `loads`, `infer`, `query`, `explain` | 매핑을 실행해 이 컴퓨터의 로컬 그래프에 적재하고 추론하고, 적재본을 바꾸고 되돌리고, 읽기 전용 SPARQL로 묻고, 사실의 근거를 본다 | 내 DB에 접속한다. Workspace에 연결한 폴더에서는 `load`와 `infer`가 프로젝트의 매핑과 모델을 받는다(보내는 자료는 없다). 질의는 네트워크를 쓰지 않는다 |
 | `axioth store` | 큰 자료용 디스크 저장소(네이티브 Oxigraph)를 설치하고 이 프로젝트에서 쓸지 정한다. 안 써도 된다 | `install`을 실행했을 때만 Oxigraph의 공식 GitHub 릴리스에서 받는다 |
-| `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 읽기 전용 API를 연다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
+| `axioth serve` | 이 컴퓨터의 브라우저가 로컬 그래프와 DB의 구조를 읽도록 127.0.0.1에 API를 연다. 지표 변경은 별도 허가가 필요하다 | 이 컴퓨터 안에서만 닿는다. Axioth의 서버는 닿지 않는다 |
 | `axioth mcp` | 에이전트(Claude Code, Claude Desktop, Cursor)가 모델과 로컬 그래프를 읽는 MCP 서버. 행 값은 기본으로 내주지 않는다 | 쓰지 않는다. 어떤 LLM도 부르지 않는다 |
 | `axioth serve --llm`, `axioth llm` | 켰을 때만: 짝지은 페이지가 보낸 글 하나를 **내 AI**(이 컴퓨터에 깔고 로그인해 둔 Codex·Claude Code, ChatGPT 로그인, 내가 넣은 API 키, 로컬 모델)로 실행해 JSON 하나를 돌려준다. 기본은 꺼져 있다 | 내가 고른 AI의 제공자에게만, 내 자격으로 간다. Axioth의 서버로 가는 것은 없다 |
 | `axioth cq run` | 프로젝트의 역량 질문을 지금 쓰는 적재본에 실행해 판정하고 판정 보고서를 쓴다 | 쓰지 않는다 |
@@ -380,7 +380,7 @@ CI에서 쓰는 꼴이다. 프로젝트는 `AXIOTH_PROJECT`나 `AXIOTH_DSN`으�
 | `axioth serve` | http://127.0.0.1:17880 에 연다 |
 | `axioth serve --allow-origin http://127.0.0.1:3178` | 개발 중인 페이지의 출처를 더한다 |
 
-Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth serve`를 직접 부른다. 그래프와 DB는 이 컴퓨터를 떠나지 않고, Axioth의 서버는 이 주소에 닿지 않는다. **읽기만 한다**: 적재를 시작하거나 적재본을 지우는 주소가 없다. 그 일은 터미널의 `axioth load`, `loads`로만 한다.
+Workspace와 Studio의 페이지가 브라우저에서 이 컴퓨터의 `axioth serve`를 직접 부른다. 그래프와 DB는 이 컴퓨터를 떠나지 않고, Axioth의 서버는 이 주소에 닿지 않는다. 그래프와 DB는 읽기만 한다. 적재를 시작하거나 적재본을 지우는 주소가 없다. 그 일은 터미널의 `axioth load`, `loads`로만 한다.
 
 AI는 기본으로 부르지 않는다. `--llm`을 주고 띄웠을 때만, 내가 승인한 페이지가 보낸 글을 내 AI로 실행한다(아래 "LLM 실행").
 
@@ -400,6 +400,8 @@ AI는 기본으로 부르지 않는다. `--llm`을 주고 띄웠을 때만, 내�
 | `graph:read` | `GET /v1/loads`, `POST /v1/query`, `POST /v1/explain`, `GET /v1/model` |
 | `db:schema` | `GET /v1/db/schema` (테이블, 열, 키, 주석. 행의 값은 없다) |
 | `db:sample` | `POST /v1/db/sample` (표본 행. **행의 값이 페이지로 간다**) |
+| `graph:read` | `/v1/metrics` 지표 목록, 정의와 검증 사례, 계산과 근거, 후보 검증 |
+| `graph:read` + `metrics:write` | `POST /v1/metrics/confirm`, `POST /v1/metrics/reference` 로컬 지표 확정과 소비처 등록 |
 | `llm:run` | `GET /v1/llm`, `POST /v1/llm/run`, `POST /v1/llm/cancel` (**내 AI의 사용량을 쓴다**. `--llm`으로 띄웠을 때만 있는 범위다) |
 
 `GET /v1/status`는 토큰 없이도 이름과 버전을 준다(페이지가 프로그램이 떠 있는지 알아보는 데 쓴다). 토큰이 있으면 프로젝트 이름, 지금 쓰는 적재본, LLM 실행이 켜졌는지(`llm`), 내 범위와 만료 시각을 더 준다.
@@ -784,6 +786,8 @@ Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모�
 | `axioth_list_cqs` | 역량 질문(id, 질문, 층, 무엇이 답하는지, 상태) | 기대한 답은 켰을 때만 |
 | `axioth_get_cq_verdicts` | 폴더에 저장된 판정 보고서, 낡았는지 | 답의 값은 켰을 때만 |
 | `axioth_run_cqs` | 지금 적재본에서 질문을 실행한 판정과 건수. 아무것도 쓰지 않는다 | 답의 값은 켰을 때만 |
+| `axioth_list_metrics`, `axioth_get_metric` | 지표 정의와 활성 버전. 검증 사례와 소비처는 제외한다 | 없음 |
+| `axioth_calculate_metric`, `axioth_explain_metric` | 지표 계산과 원천 근거 | **있음. 기본 꺼짐** |
 | `axioth_query` | 읽기 전용 SPARQL의 결과 | **있음. 기본 꺼짐** |
 | `axioth_get_entity` | IRI 하나의 타입, 나가는 사실, 들어오는 사실 | **있음. 기본 꺼짐** |
 | `axioth_explain` | 사실 하나가 원본인지 파생인지, 파생이면 규칙과 전제 | **있음. 기본 꺼짐** |

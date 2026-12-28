@@ -84,7 +84,7 @@ test('origins, bind addresses and hosts are checked to the letter', () => {
   assert.deepEqual([formatCode('ABCDE23456'), normalizeCode(' abcde-2345 6\n'), normalizeCode('A0B1CIDO')], ['ABCDE-23456', 'ABCDE23456', 'ABCD']);
   assert.equal(printable('https://evil\x9b2J\x1b[1;1H' + 'x'.repeat(200)).length, 100);
   assert.equal(printable('https://evil\x9b2J\u200b한'), 'https://evil?2J??');
-  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run']);
+  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run', 'metrics:write']);
 });
 
 test('the gatekeeper gives a token only to the page that proves it knows the code shown at the terminal, once, for twelve hours', async () => {
@@ -802,4 +802,26 @@ test('scope "hierarchy" without inference is the facts as they are, and is refus
   for (const until = Date.now() + 20_000; (await ask('all')).json.load.id !== id;) { assert.ok(Date.now() < until); await new Promise((r) => setTimeout(r, 50)); }
   for (let i = 0; i < 2; i++) { const r = await ask('hierarchy'); assert.deepEqual([r.status, r.json.error], [409, 'hierarchy'], r.text); }
   assert.equal((await ask('all')).status, 200);
+});
+
+test('paired metric readers preview but only explicit writers can confirm and pin', async t => {
+  const { project } = sandbox(t);
+  const { id: loadId } = await makeLoad(project, { data: ':r a :Sales ; :day "Monday" ; :unit "USD" ; :gross 45 ; :refund 5 .' });
+  const s = await server(t, project);
+  const reader = await pair(s, APP);
+  const writer = await pair(s, STUDIO, ['graph:read', 'metrics:write']);
+  const request = (page, path, body) => call(s.port, body ? 'POST' : 'GET', '/v1/metrics' + path, { origin: page === reader ? APP : STUDIO, token: page.token, body });
+  const id = 'net', version = 1, dimensions = { day: 'Monday' };
+  const definition = { id, version, dimensions: ['day'], title: 'Net sales', unit: 'USD', type: 'Sales', formula: '[gross]-[refund]' };
+  const candidate = { definition, loadId, checks: [{ question: 'Net on Monday?', dimensions, expected: 40 }] };
+  assert.equal((await request(reader, '/preview', { definition, dimensions })).json.value, 40);
+  assert.equal((await request(reader, '/confirm', candidate)).status, 403);
+  assert.equal((await request(writer, '/confirm', candidate)).json.active, true);
+  const reference = { id, version, consumer: 'report', key: 'daily' };
+  assert.equal((await request(reader, '/reference', reference)).status, 403);
+  assert.deepEqual((await request(writer, '/reference', reference)).json, reference);
+  assert.equal((await request(reader, '')).json.metrics[0].references.length, 1);
+  assert.equal((await request(reader, '/check', { id })).json.passed, true);
+  assert.equal((await request(reader, '/calculate', { id, dimensions })).json.value, 40);
+  assert.equal((await request(reader, '/explain', { id, version, dimensions })).json.inputs.refund, 5);
 });
