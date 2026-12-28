@@ -1,10 +1,11 @@
 import { confirmDesktop } from '../serve/confirm.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { access, mkdir, writeFile } from 'node:fs/promises';
-import { checkOrigin } from '../serve/security.mjs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { checkOrigin, DEFAULT_ORIGINS } from '../serve/security.mjs';
 import { startServer } from './serve.mjs';
 
 const execute = promisify(execFile);
@@ -39,34 +40,64 @@ export default async function desktop(args) {
     }, 5000);
     return 0;
   }
-  if (action !== 'install' || !(args.length === 1 || (option === '--origin' && args.length === 3))) throw new Error('axioth desktop install [--origin https://workspace.axioth.com]');
+  if (!['install', 'setup'].includes(action) || !(args.length === 1 || (option === '--origin' && args.length === 3))) throw new Error('axioth desktop install [--origin https://workspace.axioth.com]');
   const origin = checkOrigin(value ?? DEFAULT);
-  if (process.platform !== 'linux') throw new Error('Linux desktop required. Use axioth serve --llm and manual pairing.');
+  if (action === 'setup' && !DEFAULT_ORIGINS.includes(origin) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) throw new Error('Untrusted Workspace installer origin.');
+  if (process.platform !== 'linux' || !process.env.DISPLAY) throw new Error('Linux desktop with X11 or XWayland required. Use axioth serve --llm and manual pairing.');
   await access('/usr/bin/xmessage').catch(() => { throw new Error('Install x11-utils (xmessage) or use axioth serve --llm.'); });
   const id = 'axioth-workspace.desktop';
   const path = join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'applications', id);
-  const command = [process.execPath, process.argv[1], 'desktop', 'open', origin].map(part => {
-    if (!/^[a-zA-Z0-9_./:@+ ~-]+$/.test(part)) throw new Error('Unsupported install path. Use axioth serve --llm.');
+  const launch = action === 'setup' ? await installedLauncher() : [process.execPath, process.argv[1]];
+  const command = [...launch, 'desktop', 'open', origin].map(part => {
+    if (!/^[a-zA-Z0-9_./:@+ =~-]+$/.test(part)) throw new Error('Unsupported install path. Use axioth serve --llm.');
     return '"' + part + '"';
   }).join(' ');
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `[Desktop Entry]
+  const entry = `[Desktop Entry]
 Type=Application
 Name=Axioth Workspace
 NoDisplay=true
 Exec=${command} %u
 MimeType=x-scheme-handler/axioth;
-`, { mode: 0o600 });
+`;
   const mime = 'x-scheme-handler/axioth';
-  try {
-    if (await access('/usr/bin/xdg-mime').then(() => true, () => false)) {
-      await execute('/usr/bin/xdg-mime', ['default', id, mime]);
-      if ((await execute('/usr/bin/xdg-mime', ['query', 'default', mime])).stdout.trim() !== id) throw new Error();
-    } else {
-      await execute('/usr/bin/gio', ['mime', mime, id]);
-      if (!(await execute('/usr/bin/gio', ['mime', mime])).stdout.split('\n')[0].endsWith(id)) throw new Error();
+  const xdg = await access('/usr/bin/xdg-mime').then(() => true, () => false);
+  const isDefault = async () => xdg
+    ? (await execute('/usr/bin/xdg-mime', ['query', 'default', mime])).stdout.trim() === id
+    : (await execute('/usr/bin/gio', ['mime', mime])).stdout.split('\n')[0].endsWith(id);
+  if (action === 'setup') {
+    const existing = await readFile(path, 'utf8').catch(() => null);
+    if (existing === entry && await isDefault().catch(() => false)) return 0;
+    const allowed = await confirmDesktop(`Register Axioth Workspace as the default handler for axioth: links?\nSite: ${origin}\nThis changes your desktop settings. Connecting a browser requires separate approval.`);
+    if (!allowed) {
+      console.log('Desktop registration skipped. Run the installer again to enable app links.');
+      return 0;
     }
+  }
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = path + '.' + randomUUID();
+  try {
+    await writeFile(tmp, entry, { mode: 0o600, flag: 'wx' });
+    await rename(tmp, path);
+  } finally { await rm(tmp, { force: true }); }
+  try {
+    if (xdg) await execute('/usr/bin/xdg-mime', ['default', id, mime]);
+    else await execute('/usr/bin/gio', ['mime', mime, id]);
+    if (!await isDefault()) throw new Error();
   } catch { throw new Error('Set Axioth Workspace as the axioth: handler or use axioth serve --llm.'); }
   console.log('Axioth Workspace installed for ' + origin);
   return 0;
+}
+
+// The installer atomically updates this path. Never register a version directory
+// that will be deleted after an update, or an unrelated executable from PATH.
+async function installedLauncher() {
+  const home = homedir();
+  const bin = resolve(process.env.AXIOTH_INSTALL_DIR || join(home, '.local/bin'), 'axioth');
+  const version = basename(dirname(dirname(process.argv[1])));
+  const entry = join(home, '.local/lib/axioth/versions', version, 'bin/axioth.mjs');
+  const expected = `#!/bin/sh\n# axioth launcher ${version}\nexec node '${entry}' "$@"\n`;
+  if (process.argv[1] !== entry || await readFile(bin, 'utf8') !== expected) throw new Error('Unexpected Axioth launcher. Reinstall from Workspace.');
+  const paths = [dirname(process.execPath), join(home, '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
+  if (paths.some(dir => dir.includes(':'))) throw new Error('Unsupported desktop PATH.');
+  return ['/usr/bin/env', 'PATH=' + paths.join(':'), bin];
 }
