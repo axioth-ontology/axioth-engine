@@ -163,7 +163,8 @@ export async function dist({ out, npm }: {out: string, npm?: boolean}) {
         writeFileSync(path.join(stage, 'docker', NAME), gz);
         const manifest = readJson(path.join(work, 'package.json'));
         writeFileSync(path.join(stage, 'package.json'), JSON.stringify({
-          ...manifest, name: 'axioth-engine', private: true,
+          ...manifest, name: 'axioth-engine', private: false,
+          repository: 'https://github.com/axioth-ontology/axioth-engine.git',
           files: ['bin', 'lib', 'docker', 'THIRD-PARTY-NOTICES.txt'],
         }, null, 2));
         const { execFileSync } = await import('node:child_process');
