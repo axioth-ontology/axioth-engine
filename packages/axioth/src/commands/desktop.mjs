@@ -49,7 +49,7 @@ export default async function desktop(args) {
   const path = join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'applications', id);
   const launch = action === 'setup' ? await installedLauncher() : [process.execPath, process.argv[1]];
   const command = [...launch, 'desktop', 'open', origin].map(part => {
-    if (!/^[a-zA-Z0-9_./:@+ =~-]+$/.test(part)) throw new Error('Unsupported install path. Use axioth serve --llm.');
+    if (!/^[a-zA-Z0-9가-힣_./:@+ =~-]+$/.test(part)) throw new Error('Unsupported install path. Use axioth serve --llm.');
     return '"' + part + '"';
   }).join(' ');
   const entry = `[Desktop Entry]
@@ -90,13 +90,12 @@ MimeType=x-scheme-handler/axioth;
 
 // The installer atomically updates this path. Never register a version directory
 // that will be deleted after an update, or an unrelated executable from PATH.
-async function installedLauncher() {
-  const home = homedir();
-  const bin = resolve(process.env.AXIOTH_INSTALL_DIR || join(home, '.local/bin'), 'axioth');
-  const version = basename(dirname(dirname(process.argv[1])));
+export async function installedLauncher(home = homedir(), script = process.argv[1], dir = process.env.AXIOTH_INSTALL_DIR) {
+  const bin = resolve(dir || join(home, '.local/bin'), 'axioth');
+  const version = basename(dirname(dirname(script)));
   const entry = join(home, '.local/lib/axioth/versions', version, 'bin/axioth.mjs');
   const expected = `#!/bin/sh\n# axioth launcher ${version}\nexec node '${entry}' "$@"\n`;
-  if (process.argv[1] !== entry || await readFile(bin, 'utf8') !== expected) throw new Error('Unexpected Axioth launcher. Reinstall from Workspace.');
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version) || script !== entry || await readFile(bin, 'utf8') !== expected) throw new Error('Unexpected Axioth launcher. Reinstall from Workspace.');
   const paths = [dirname(process.execPath), join(home, '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
   if (paths.some(dir => dir.includes(':'))) throw new Error('Unsupported desktop PATH.');
   return ['/usr/bin/env', 'PATH=' + paths.join(':'), bin];

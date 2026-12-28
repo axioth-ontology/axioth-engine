@@ -378,7 +378,6 @@ CI에서 쓰는 꼴이다. 프로젝트는 `AXIOTH_PROJECT`나 `AXIOTH_DSN`으�
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `axioth desktop install` | Linux에서 Workspace의 앱 열기와 계정 연결을 등록한다 | 등록은 이 컴퓨터에서만 한다 |
 | `axioth serve` | http://127.0.0.1:17880 에 연다 |
 | `axioth serve --allow-origin http://127.0.0.1:3178` | 개발 중인 페이지의 출처를 더한다 |
 
@@ -771,7 +770,6 @@ Claude Code, Claude Desktop, Cursor 같은 에이전트가 이 컴퓨터의 모�
 | --- | --- |
 | `axioth mcp` | 표준 입출력. 사람이 실행하지 않고, 에이전트에 등록해 두면 에이전트가 띄운다 |
 | `axioth mcp --allow-rows` | 행 값을 돌려주는 도구까지 켠다(아래) |
-| `axioth desktop install` | Linux에서 Workspace의 앱 열기와 계정 연결을 등록한다 | 등록은 이 컴퓨터에서만 한다 |
 | `axioth serve` | 같은 도구를 http://127.0.0.1:17880/mcp 로도 연다(로컬 토큰이 필요하다) |
 | `axioth mcp token` | 그 토큰을 보인다. 없으면 만든다 |
 
@@ -1129,7 +1127,9 @@ pnpm test
 
 ## Workspace에서 내 ChatGPT와 Claude 계정 쓰기
 
-Linux의 그래픽 세션에서 한 번 `axioth desktop install`을 실행한다. 기본 출처는 `https://workspace.axioth.com`이다. 개발 환경에서는 예를 들어 `axioth desktop install --origin http://localhost:3317`로 한 출처를 지정한다. 다시 설치하면 이전 등록을 교체한다. 신뢰하는 출처와 컴퓨터에서만 등록한다. 설치된 Node나 CLI 경로가 바뀌면 다시 등록한다.
+Linux의 X11 또는 XWayland 세션에서 Workspace 설치 스크립트로 CLI를 설치하거나 갱신하면 앱 링크 등록을 묻는다. 출처를 확인한 뒤 Allow를 누른다. 이때 등록하는 것은 앱을 여는 방법뿐이다. 거절해도 CLI는 설치된다. 나중에 등록하려면 설치 스크립트를 다시 실행한다. 같은 출처와 실행 경로로 갱신하면 기존 등록을 유지한다.
+
+기본 출처는 `https://workspace.axioth.com`이다. 설치 스크립트에서 등록할 수 있는 다른 출처는 `https://studio.axioth.com`과 개발용 `http://localhost:포트`, `http://127.0.0.1:포트`뿐이다. 수동 설치한 CLI는 신뢰하는 컴퓨터에서 `axioth desktop install`로 따로 등록할 수 있다.
 
 1. Workspace에서 앱 열기를 누르고 브라우저에서 Axioth와 로컬 네트워크 접근을 허용한다. 시스템 승인창의 출처와 여덟 글자가 화면과 일치할 때만 Allow를 누른다. 다른 사이트도 앱 열기를 요청할 수 있다.
 2. 승인한 브라우저는 12시간 동안 이 컴퓨터의 Codex와 Claude Code를 쓸 수 있다. 기억을 선택하면 30일 동안 재연결할 수 있다. `axioth llm browsers`에서 확인하고 `axioth llm browsers forget 이름`으로 해제한다. 앱은 127.0.0.1의 17881~17900 중 빈 포트를 쓰고 세션이 끝나면 종료한다.

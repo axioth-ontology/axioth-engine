@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { browser } from './helpers/remember.mjs';
 import { createMemories } from '../src/serve/remember.mjs';
 import { pairWithLocal, reconnectLocal, REMEMBER_VERSION } from '@axioth/core/pairing';
-import { openDesktop } from '../src/commands/desktop.mjs';
+import desktop, { installedLauncher, openDesktop } from '../src/commands/desktop.mjs';
 import { gatekeeper } from '../src/serve/security.mjs';
 import { claudeCodeDriver } from '../src/serve/llm/drivers/claude-code.mjs';
 import { createLlm } from '../src/serve/llm/runner.mjs';
@@ -107,4 +107,27 @@ else process.exit(1);
   assert.equal(list.drivers[0].ready, false);
   writeFileSync(mode, 'expired');
   assert.equal((await claudeCodeDriver({ file }).detect()).account, 'expired');
+});
+
+test('installer refuses untrusted origins before any desktop changes', async () => {
+  for (const site of ['https://workspace.axioth.com.evil.example', 'https://evil.example', 'http://localhost.evil.example:3317']) {
+    await assert.rejects(desktop(['setup', '--origin', site]), /Untrusted|출처는 https/);
+  }
+  await assert.rejects(desktop(['setup', '--origin', origin, '--yes']), /desktop install/);
+});
+
+test('updates keep the exact same desktop command and reject an unrelated launcher', { skip: process.platform !== 'linux' }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'axioth-install-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, 'axioth');
+  const commands = [];
+  for (const v of ['0.1.0+first', '0.1.0+next']) {
+    const entry = join(home, '.local/lib/axioth/versions', v, 'bin/axioth.mjs');
+    writeFileSync(bin, `#!/bin/sh\n# axioth launcher ${v}\nexec node '${entry}' "$@"\n`);
+    commands.push(await installedLauncher(home, entry, home));
+    writeFileSync(bin, '#!/bin/sh\nexit 0\n');
+    await assert.rejects(installedLauncher(home, entry, home), /Unexpected/);
+  }
+  assert.deepEqual(commands[0], commands[1]);
+  assert.equal(commands[0].at(-1), bin);
 });
