@@ -7,7 +7,12 @@ Git, [pnpm](https://pnpm.io/installation), Node.js 22 이상, Docker(Compose 포
 ## 1. 설치
 
 ```sh
-git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
+git clone https://github.com/axioth-ontology/axioth-engine.git
+cd axioth-engine
+pnpm install --frozen-lockfile
+pnpm run pack:cli
+npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
+cd ..
 ```
 
 ```sh
@@ -18,7 +23,7 @@ axioth --version
 axioth 0.1.0+b8980f14e3a5
 ```
 
-`npm install -g`가 권한 오류(EACCES)로 멈추면 마지막 명령을 `npm install -g --prefix ~/.npm-global ./dist/cli/axioth-cli.tar.gz`로 바꾸고 `~/.npm-global/bin`을 PATH에 더한다.
+`npm install -g`가 권한 오류(EACCES)로 멈추면 마지막 명령을 `npm install -g --prefix ~/.npm-global ./dist/cli/axioth-engine-0.1.0.tgz`로 바꾸고 `~/.npm-global/bin`을 PATH에 더한다.
 
 다음: 샘플을 내 폴더로 복사한다.
 

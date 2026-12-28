@@ -34,11 +34,12 @@ axioth --version
 Alternatively, build from public GitHub with Git and pnpm 10.33.0.
 
 ```sh
-git clone --branch dev https://github.com/axioth-ontology/axioth-engine.git
+git clone https://github.com/axioth-ontology/axioth-engine.git
 cd axioth-engine
 pnpm install --frozen-lockfile
 pnpm run pack:cli
 npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
+cd ..
 ```
 
 Repeat the install with the new file to update. For source builds run `git pull --ff-only` first and repeat from pnpm install. Remove the CLI with `npm uninstall -g axioth-engine`. Check the executable path and version if another installer also provides `axioth`.
