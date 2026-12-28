@@ -387,7 +387,7 @@ export async function forgetLocal({ account = '', session = null, store = browse
 }
 
 // Call directly from a click. Only the loopback page handles connection details.
-export async function openDatabase({ projectId, scopes = ['db:schema'], preferredPlatform, signal } = {}) {
+export async function openDatabase({ projectId, scopes = ['db:schema'], preferredPlatform, signal, showRecovery } = {}) {
   if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
   if (typeof projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(projectId)) throw new PairingError('project', '프로젝트를 확인하세요.');
   if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
@@ -414,15 +414,33 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
       }
     } catch { /* closed port */ }
   };
+  let recovery;
   try {
-    const until = Date.now() + 45000;
+    let until = Date.now() + 45000;
     let launch;
+    let revision = 0;
+    // The host may render installation help in the waiting window. It never sees
+    // the approval or its credentials here. Switching must discard in-flight probes.
+    function retry(platform = preferredPlatform) {
+      if (signal?.aborted || popup.closed) return;
+      if (platform !== preferredPlatform) {
+        if (!['windows', 'wsl'].includes(preferredPlatform) || !['windows', 'wsl'].includes(platform)) return;
+        preferredPlatform = platform;
+        scopes = ['db:schema'];
+      }
+      revision++;
+      until = Date.now() + 45000;
+    }
     while (Date.now() < until) {
       cancelled();
+      const round = revision;
       const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probe(DEFAULT_PORT + i)));
       cancelled();
+      if (round !== revision) continue;
       const helper = results.find(r => r?.desktop) ?? results.find(Boolean);
       if (helper) {
+        recovery?.dispose?.();
+        recovery = null;
         const { address } = helper;
         return await new Promise((resolve, reject) => {
           const deadline = Date.now() + 600000;
@@ -454,7 +472,14 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
           try { popup.location.replace(address + '/db-helper'); } catch (e) { finish(e); }
         });
       }
-      if (preferredPlatform === 'wsl' || preferredPlatform === 'mac') {
+      if (showRecovery) {
+        if (!recovery) {
+          const container = popup.document.createElement('div');
+          popup.document.body.replaceChildren(container);
+          const launchUrl = 'axioth://db?' + new URLSearchParams({ origin: location.origin });
+          recovery = showRecovery({ container, launchUrl, retry }) || {};
+        }
+      } else if (preferredPlatform === 'wsl' || preferredPlatform === 'mac') {
         message.textContent = (preferredPlatform === 'wsl' ? 'WSL' : 'macOS') + '에서 실행 중인 도우미가 없습니다. 연결 환경을 확인하거나 해당 환경에서 axioth serve를 시작하세요.';
       } else if (!launch) {
         message.textContent = '설치한 Axioth 앱을 열고 브라우저에서 허용해 주세요.';
@@ -462,10 +487,24 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
         launch.href = 'axioth://db?' + new URLSearchParams({ origin: location.origin });
         launch.style.cssText = 'display:inline-block;background:#171717;color:white;padding:12px 20px;border-radius:9px;text-decoration:none';
         launch.textContent = 'Axioth 앱 열기';
+        launch.onclick = () => {
+          message.textContent = '앱 열기를 요청했습니다. 창이 열리지 않으면 Workspace에서 설치와 브라우저 권한을 확인하세요.';
+          launch.textContent = '다시 열기';
+          retry();
+        };
         popup.document.body.append(launch);
       }
       await new Promise(resolve => setTimeout(resolve, 1200));
+      // Keep instructions visible during installation, without scanning forever.
+      if (recovery && Date.now() >= until) {
+        recovery.paused?.();
+        const deadline = Date.now() + 600000;
+        while (Date.now() >= until && Date.now() < deadline) {
+          cancelled();
+          await new Promise(resolve => setTimeout(resolve, 300));
+        }
+      }
     }
     throw new PairingError('unavailable', '앱 설치와 로컬 네트워크 권한을 확인하세요.');
-  } finally { popup.close(); }
+  } finally { recovery?.dispose?.(); popup.close(); }
 }
