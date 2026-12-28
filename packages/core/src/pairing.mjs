@@ -386,6 +386,80 @@ export async function forgetLocal({ account = '', session = null, store = browse
   try { return { program: await tell(await resume(record, options)) }; } catch (e) { return { program: e?.reason === 'forgotten' }; }
 }
 
+async function probeDatabase(port, preferredPlatform, signal) {
+  try {
+    const address = 'http://' + serveAuthority(port);
+    const timeout = AbortSignal.timeout(1200);
+    const suffix = preferredPlatform ? '?dbPlatform=' + preferredPlatform : '';
+    const response = await fetch(address + '/v1/status' + suffix, {
+      redirect: 'error', credentials: 'omit', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    const info = response.ok && await readJson(response);
+    if (info?.name === 'axioth' && info.dbHelper === true && (!preferredPlatform || info.dbPlatform === preferredPlatform)) {
+      return { address, desktop: info.dbDesktop, dbPlatform: info.dbPlatform, inline: info.dbInline === true, background: info.dbBackground === true };
+    }
+  } catch { /* closed port */ }
+}
+
+function databaseSession(data, projectId, scopes, helper) {
+  const { address } = helper;
+  if (data?.type !== 'axioth.db.connected' || data.projectId !== projectId ||
+      typeof data.token !== 'string' || !/^[\w-]{43}$/.test(data.token) || !Array.isArray(data.scopes) ||
+      !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample'].includes(s) || !scopes.includes(s))) return null;
+  return sessionFor({
+    address, dbPlatform: helper.dbPlatform, db: 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
+    send(url, init) {
+      init.headers.set('X-Axioth-Project', projectId);
+      return fetch(url, init);
+    },
+  });
+}
+
+export async function discoverDatabase({ preferredPlatform, signal } = {}) {
+  if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
+  const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probeDatabase(DEFAULT_PORT + i, preferredPlatform, signal)));
+  if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
+  const helpers = results.filter(r => r?.inline);
+  return helpers.find(r => r.background) ?? helpers.find(r => r.desktop) ?? helpers[0] ?? null;
+}
+
+export async function embedDatabase({ iframe, helper, projectId, scopes = ['db:schema'], signal, onReady }) {
+  const peer = iframe?.contentWindow;
+  const address = helper?.address;
+  if (!peer || !Array.from({ length: 21 }, (_, i) => 'http://' + serveAuthority(DEFAULT_PORT + i)).includes(address) ||
+      typeof projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(projectId) ||
+      !Array.isArray(scopes) || !scopes.includes('db:schema') || scopes.some(s => !['db:schema', 'db:sample'].includes(s))) {
+    throw new PairingError('project', '연결 환경과 프로젝트를 확인하세요.');
+  }
+  if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
+  return new Promise((resolve, reject) => {
+    let ready = false;
+    const timer = setTimeout(() => finish(new PairingError('timeout', '다시 연결해 주세요.')), 600000);
+    const abort = () => finish(new PairingError('aborted', '연결을 취소했습니다.'));
+    function finish(error, session) {
+      clearTimeout(timer);
+      window.removeEventListener('message', receive);
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve(session);
+    }
+    function receive({ source, origin, data }) {
+      if (source !== peer || iframe.contentWindow !== peer || origin !== address || data?.projectId !== projectId) return;
+      if (data.type === 'axioth.db.ready') {
+        ready = true;
+        peer.postMessage({ type: 'axioth.db.open', projectId, scopes }, address);
+        onReady?.();
+      } else if (ready) {
+        const session = databaseSession(data, projectId, scopes, helper);
+        if (session) finish(null, session);
+      }
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+    window.addEventListener('message', receive);
+    iframe.src = address + '/db-helper?' + new URLSearchParams({ origin: location.origin, projectId });
+  });
+}
+
 // Call directly from a click. Only the loopback page handles connection details.
 export async function openDatabase({ projectId, scopes = ['db:schema'], preferredPlatform, signal, showRecovery } = {}) {
   if (preferredPlatform && !['windows', 'wsl', 'linux', 'mac'].includes(preferredPlatform)) throw new PairingError('platform', '연결 환경을 확인하세요.');
@@ -400,20 +474,6 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
   message.textContent = '로컬 연결 도우미를 찾는 중입니다…';
   popup.document.body.style.cssText = 'font:16px system-ui;padding:24px';
   popup.document.body.append(message);
-  const probe = async port => {
-    try {
-      const address = 'http://' + serveAuthority(port);
-      const timeout = AbortSignal.timeout(1200);
-      const suffix = preferredPlatform ? '?dbPlatform=' + preferredPlatform : '';
-      const response = await fetch(address + '/v1/status' + suffix, {
-        redirect: 'error', credentials: 'omit', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      const info = response.ok && await readJson(response);
-      if (info?.name === 'axioth' && info.dbHelper === true && (!preferredPlatform || info.dbPlatform === preferredPlatform)) {
-        return { address, desktop: info.dbDesktop, dbPlatform: info.dbPlatform };
-      }
-    } catch { /* closed port */ }
-  };
   let recovery;
   try {
     let until = Date.now() + 45000;
@@ -434,10 +494,10 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
     while (Date.now() < until) {
       cancelled();
       const round = revision;
-      const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probe(DEFAULT_PORT + i)));
+      const results = await Promise.all(Array.from({ length: 21 }, (_, i) => probeDatabase(DEFAULT_PORT + i, preferredPlatform, signal)));
       cancelled();
       if (round !== revision) continue;
-      const helper = results.find(r => r?.desktop) ?? results.find(Boolean);
+      const helper = results.find(r => r?.background) ?? results.find(r => r?.desktop) ?? results.find(Boolean);
       if (helper) {
         recovery?.dispose?.();
         recovery = null;
@@ -453,16 +513,8 @@ export async function openDatabase({ projectId, scopes = ['db:schema'], preferre
           function receive({ source, origin, data }) {
             if (source !== popup || origin !== address || signal?.aborted) return;
             if (data?.type === 'axioth.db.ready') popup.postMessage({ type: 'axioth.db.open', projectId, scopes }, address);
-            if (data?.type !== 'axioth.db.connected' || data.projectId !== projectId ||
-                typeof data.token !== 'string' || !/^[\w-]{43}$/.test(data.token) || !Array.isArray(data.scopes) ||
-                !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample'].includes(s) || !scopes.includes(s))) return;
-            finish(null, sessionFor({
-              address, dbPlatform: helper.dbPlatform, db: 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
-              send(url, init) {
-                init.headers.set('X-Axioth-Project', projectId);
-                return fetch(url, init);
-              },
-            }));
+            const session = databaseSession(data, projectId, scopes, helper);
+            if (session) finish(null, session);
           }
           const timer = setInterval(() => {
             try { cancelled(); } catch (e) { return finish(e); }

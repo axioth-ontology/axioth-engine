@@ -18,6 +18,7 @@ test('DB app link cannot launch AI, accept another origin, or carry credentials'
   const server = await openDesktop(chromeUri, { origin, approve: () => assert.fail() });
   t.after(() => server.close());
   const address = 'http://127.0.0.1:' + server.port;
+  await checkEmbedding(address);
   const status = await fetch(address + '/v1/status', { headers: { origin } });
   assert.deepEqual((await status.json()).dbDesktop, true);
   assert.equal((await fetch(address + '/v1/llm', { headers: { origin } })).status, 404);
@@ -92,3 +93,30 @@ test('PostgreSQL helper grants only the tested project and scopes', { skip: !pro
     assert.equal((await fetch(schema, { headers })).status, 401);
   }
 });
+
+async function checkEmbedding(address) {
+  const get = params => fetch(address + '/db-helper?' + new URLSearchParams(params));
+  for (const params of [{ origin }, { origin, projectId: 'bad/id' }, { origin: origin + '0', projectId }, { origin, projectId, extra: '' }]) {
+    assert.equal((await get(params)).status, 403);
+  }
+  const page = await get({ origin, projectId });
+  assert.equal(page.headers.get('content-security-policy').split('frame-ancestors ')[1].split(';')[0], origin);
+  assert.equal(page.headers.get('x-frame-options'), null);
+  assert.equal(page.headers.get('access-control-allow-origin'), null);
+  const script = (await page.text()).match(/<script[^>]*>([\s\S]+)<\/script>/)[1];
+  let receive, requests = 0;
+  const parent = { postMessage(data, target) {
+    assert.deepEqual(data, { type: 'axioth.db.ready', projectId });
+    assert.equal(target, origin);
+  } };
+  const frame = { parent, top: parent, addEventListener(type, fn) { if (type === 'message') receive = fn; }, removeEventListener() {} };
+  new Function('window', 'document', 'fetch', script)(frame, { getElementById: () => ({}) }, () => { requests++; throw new TypeError(); });
+  const data = { type: 'axioth.db.open', projectId, scopes: ['db:schema'] };
+  const event = { source: parent, origin, data };
+  for (const changed of [{ source: {} }, { origin: origin + '0' }, { data: { ...data, projectId: 'wrong' } }, { data: { ...data, scopes: ['llm:run'] } }]) {
+    await receive({ ...event, ...changed });
+  }
+  assert.equal(requests, 0);
+  await receive(event);
+  assert.equal(requests, 1);
+}

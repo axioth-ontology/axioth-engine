@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 
 // Self-contained browser code, also embedded in the single CLI distribution.
-function helperClient() {
+function helperClient(origins, project) {
+  const peer = project ? window.parent : window.opener;
+  if (!peer || (project && (peer === window || peer !== window.top))) return;
   const el = id => document.getElementById(id);
   const say = text => { el('notice').textContent = text; };
   const errors = {
@@ -14,7 +16,10 @@ function helperClient() {
     busy: '다른 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.',
   };
   async function open(event) {
-    if (!opener || event.source !== opener || event.data?.type !== 'axioth.db.open') return;
+    if (event.source !== peer || !origins.includes(event.origin) || event.data?.type !== 'axioth.db.open' ||
+        typeof event.data.projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(event.data.projectId) ||
+        (project && event.data.projectId !== project) || !Array.isArray(event.data.scopes) ||
+        !event.data.scopes.includes('db:schema') || event.data.scopes.some(s => !['db:schema', 'db:sample'].includes(s))) return;
     window.removeEventListener('message', open);
     const { origin, data: { projectId, scopes } } = event;
     const request = async (action, fields = {}) => {
@@ -87,19 +92,19 @@ function helperClient() {
     };
     el('edit').onclick = edit;
     el('approve').onclick = () => run(async () => {
-      if (!opener || opener.closed) throw new Error('Workspace에서 다시 열어 주세요.');
+      if (peer.closed) throw new Error('Workspace에서 다시 열어 주세요.');
       const session = await request('approve', { ticket, sample: !el('sampleRow').hidden && el('sample').checked, save: !el('saveRow').hidden && el('save').checked });
-      opener.postMessage({ type: 'axioth.db.connected', projectId, ...session }, origin);
+      peer.postMessage({ type: 'axioth.db.connected', projectId, ...session }, origin);
       el('controls').hidden = true;
       say('연결했습니다. Workspace로 돌아가세요.');
     });
   }
   window.addEventListener('message', open);
-  opener?.postMessage({ type: 'axioth.db.ready' }, '*');
+  for (const origin of origins) peer.postMessage({ type: 'axioth.db.ready', projectId: project }, origin);
   window.addEventListener('pagehide', () => { el('password').value = ''; });
 }
 
-export function helperPage() {
+export function helperPage(origins, project = null) {
   const nonce = randomBytes(24).toString('base64');
   return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Axioth · 로컬 연결 도우미</title>
@@ -129,11 +134,11 @@ select,input:not([type=checkbox]){display:block;width:100%;margin-top:4px}button
 <label id="sampleRow"><input id="sample" type="checkbox"> 표본 행 조회도 허용</label>
 <label id="saveRow"><input id="save" type="checkbox"> <span id="duration"></span></label>
 <button id="approve" class="primary">구조 조회 허용하고 연결</button><button id="edit">다시 입력</button>
-</div></fieldset><script nonce="${nonce}">(${helperClient.toString()})()</script></html>`, {
+</div></fieldset><script nonce="${nonce}">(${helperClient.toString()})(${JSON.stringify(origins).replaceAll('<', '\\u003c')},${JSON.stringify(project)})</script></html>`, {
     headers: {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-      'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff',
-      'content-security-policy': `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'`,
+      ...(project ? {} : { 'x-frame-options': 'DENY' }), 'x-content-type-options': 'nosniff',
+      'content-security-policy': `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; frame-ancestors ${project ? origins[0] : "'none'"}; form-action 'none'; base-uri 'none'`,
     },
   });
 }
