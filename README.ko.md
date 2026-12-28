@@ -8,19 +8,33 @@
 
 ## 설치
 
-Git, [pnpm](https://pnpm.io/installation), Node.js 22 이상이 필요하다.
+Node.js 22 이상이 필요하다. Linux와 macOS에서는 이렇게 설치한다.
+
+```sh
+curl -fsSL https://workspace.axioth.com/install.sh | sh
+```
+
+Windows에서는 PowerShell에서 실행한다.
+
+```powershell
+irm https://workspace.axioth.com/install.ps1 | iex
+```
+
+새 터미널을 열어 `axioth --version`으로 확인한다. 새 판은 같은 명령을 다시 실행해 받는다. npm에는 없다.
+
+### 소스에서 빌드하기
+
+Git과 [pnpm](https://pnpm.io/installation)도 필요하다.
 
 ```sh
 git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
 ```
 
-`axioth --version`으로 확인한다. 새 판은 그 폴더에서 `git pull`을 한 뒤 `cd` 다음의 명령을 다시 실행해 받는다.
-
-npm에는 없다. `workspace.axioth.com/install.sh`는 아직 `db`, `load`, `serve`가 없는 이전 판을 줄 수 있다. 그 판에서는 `axioth --version`이 실패한다.
+새 판은 그 폴더에서 `git pull`을 한 뒤 `cd` 다음의 명령을 다시 실행해 받는다.
 
 ## 해 보기
 
-저장소에 작은 도서관 예제가 있다. 질문 여덟, 질의 여섯, 온톨로지 하나, 자료 몇 줄이다. `axioth-engine` 폴더에서:
+저장소에 작은 도서관 예제가 있다. 질문 여덟, 질의 여섯, 온톨로지 하나, 자료 몇 줄이다. 저장소를 복제하고(`git clone https://github.com/axioth-ontology/axioth-engine.git`) `axioth-engine` 폴더에서 실행한다.
 
 ```sh
 cd packages/axioth/test/fixtures/library
