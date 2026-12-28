@@ -396,7 +396,7 @@ async function probeDatabase(port, preferredPlatform, signal) {
     });
     const info = response.ok && await readJson(response);
     if (info?.name === 'axioth' && info.dbHelper === true && (!preferredPlatform || info.dbPlatform === preferredPlatform)) {
-      return { address, desktop: info.dbDesktop, dbPlatform: info.dbPlatform, inline: info.dbInline === true, background: info.dbBackground === true };
+      return { address, desktop: info.dbDesktop, dbPlatform: info.dbPlatform, inline: info.dbInline === true, loadInline: info.loadInline === true, background: info.dbBackground === true };
     }
   } catch { /* closed port */ }
 }
@@ -579,12 +579,14 @@ export async function loadEngines(preferred, signal) {
     (preferred.includes(a.port) ? 0 : Number(!a.background) - Number(!b.background)));
 }
 
-export function approval({ projectId, port, base, files = [], signal, restore = false }) {
+export function approval({ projectId, port, iframe, base, files = [], signal, restore = false }) {
   const origin = address(port);
   if (signal.aborted) throw problem('cancelled');
   const params = new URLSearchParams({ origin: location.origin, projectId, base: base || 'https://example.org/data/' });
   if (restore) params.set('restore', '1');
-  const popup = window.open(origin + '/load-helper?' + params, '_blank', 'popup,width=620,height=780');
+  if (iframe) params.set('inline', '1');
+  const url = origin + '/load-helper?' + params;
+  const popup = iframe ? iframe.contentWindow : window.open(url, '_blank', 'popup,width=620,height=780');
   if (!popup) throw problem('popup');
   return new Promise((resolve, reject) => {
     let ready = false;
@@ -592,7 +594,8 @@ export function approval({ projectId, port, base, files = [], signal, restore = 
       clearInterval(timer);
       window.removeEventListener('message', receive);
       signal.removeEventListener('abort', cancel);
-      popup.close();
+      if (iframe) iframe.removeAttribute('src');
+      else popup.close();
       if (error) reject(problem(error));
       else resolve({
         port, scopes: ['graph:read'],
@@ -624,5 +627,6 @@ export function approval({ projectId, port, base, files = [], signal, restore = 
     }, 350);
     window.addEventListener('message', receive);
     signal.addEventListener('abort', cancel, { once: true });
+    if (iframe) iframe.src = url;
   });
 }

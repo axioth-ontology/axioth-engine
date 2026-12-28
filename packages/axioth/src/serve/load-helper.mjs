@@ -31,7 +31,7 @@ export function loadHelper({ gate, port, db, vault }) {
   return async request => {
     if (request.method === 'GET') {
       const params = new URL(request.url).searchParams;
-      return allowed(gate, params.get('origin'), params.get('projectId')) ? loadPage() : fail('origin', 403);
+      return allowed(gate, params.get('origin'), params.get('projectId')) ? loadPage(vault.localHost && params.get('inline') === '1' ? params.get('origin') : null) : fail('origin', 403);
     }
     if (request.method !== 'POST' || request.headers.get('origin') !== local ||
         request.headers.get('content-type') !== 'application/json') return fail('origin', 403);
@@ -102,7 +102,7 @@ export function loadHelper({ gate, port, db, vault }) {
       if (tickets.size >= 8) tickets.delete(tickets.keys().next().value);
       tickets.set(id, { key, projectId, prepared, conn, emptyAsNull: emptyAsNull === true, until: Date.now() + 120000 });
       setTimeout(() => tickets.delete(id), 120000).unref();
-      return reply({ ticket: id, target: describe(conn), steps: steps.length });
+      return reply({ ticket: id, target: describe(conn), steps: steps.length, tables: prepared.tables, queries: prepared.queries });
     } catch { return fail(error); }
     finally { checking = false; }
   };
