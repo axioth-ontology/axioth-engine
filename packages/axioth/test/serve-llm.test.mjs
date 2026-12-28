@@ -169,6 +169,11 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   resetConfig();
   const s = await server(t, { llm: { echo: true } });
   assert.equal(s.llm, true);
+  assert.equal((await call(s.port, 'GET', '/v1/status', { origin: DEV })).json.dbHelper, undefined);
+  const platform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac' : process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP ? 'wsl' : 'linux';
+  const explicit = (await call(s.port, 'GET', '/v1/status?dbPlatform=' + platform, { origin: DEV })).json;
+  assert.equal(explicit.dbPlatform, platform);
+  assert.equal(explicit.dbHelper, true);
   const reader = await tokenFor(s, ['graph:read']);
   // 터미널에는 범위가 보인다.
   const token = await tokenFor(s, ['llm:run']);

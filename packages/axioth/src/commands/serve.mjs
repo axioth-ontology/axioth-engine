@@ -131,7 +131,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
   // 열리지 않을 것은 내주지 않는다: DB를 열지 않는 프로젝트에서는 db 범위를, LLM 실행을 켜지 않았으면 llm:run을 청해도 거절한다(터미널에 허락해 달라고 띄우지 않는다).
   // 기억된 브라우저는 LLM 실행을 켰을 때만 본다. 기억을 끊으면 그 연결이 돌리던 실행도 멈춘다.
   const memories = llm ? createMemories({ now, onNotice: log }) : null;
-  const gate = gatekeeper({ desktop, origins: allowed, port: bound, notify, now, memories, onEnd: (session) => { llm?.cancel(session, {}); llm?.stopLogin(session); }, scopes: desktop ? ['llm:run'] : SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
+  const gate = gatekeeper({ desktop, origins: allowed, port: bound, notify, now, memories, onEnd: (session) => { llm?.cancel(session, {}); llm?.stopLogin(session); }, scopes: desktop ? (llm ? ['llm:run'] : []) : SCOPES.filter((s) => (db || !s.startsWith('db:')) && (llm || s !== 'llm:run')) });
   if (desktop) {
     handle = createApp({ desktop, port: bound, version: await version(), gate, dir, root, llm });
     const check = setInterval(() => gate.checkMemories().catch(() => {}), 2000);
@@ -141,7 +141,7 @@ export async function startServer({ desktop, root, port, origins = [], notify, q
       async close() {
         clearInterval(check);
         server.closeAllConnections();
-        await Promise.all([llm.close(), new Promise(resolve => server.close(resolve))]);
+        await Promise.all([llm?.close(), new Promise(resolve => server.close(resolve))]);
       },
     };
   }

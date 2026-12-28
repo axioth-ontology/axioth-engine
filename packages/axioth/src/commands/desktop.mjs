@@ -13,9 +13,13 @@ const DEFAULT = 'https://workspace.axioth.com';
 const invalid = () => new Error('Invalid Axioth launch request.');
 
 export async function openDesktop(raw, { origin = DEFAULT, approveLogin, approve = confirmDesktop } = {}) {
-  if (typeof raw !== 'string' || raw.length > 1024 || !raw.startsWith('axioth://connect?')) throw invalid();
+  if (typeof raw !== 'string' || raw.length > 1024 || !/^axioth:\/\/(connect|db)\/?\?/.test(raw)) throw invalid();
   let url;
   try { url = new URL(raw); } catch { throw invalid(); }
+  if (url.host === 'db') {
+    if (url.hash || url.searchParams.size !== 1 || url.searchParams.get('origin') !== checkOrigin(origin)) throw invalid();
+    return startServer({ root: homedir(), desktop: { origin, database: true } });
+  }
   const { client, secret, remember } = Object.fromEntries(url.searchParams);
   if (url.hash || url.searchParams.size !== 4 || url.searchParams.get('origin') !== checkOrigin(origin) ||
     !/^[\w-]{43}$/.test(client) || !/^[2-9A-HJ-NP-Z]{32}$/.test(secret) || !/^[01]$/.test(remember)) throw invalid();
@@ -31,9 +35,11 @@ export default async function desktop(args) {
   const [action, option, value] = args;
   if (action === 'open' && args.length === 3) {
     const server = await openDesktop(value, { origin: option });
-    const started = Date.now();
+    const idle = value.startsWith('axioth://db') ? 660000 : 120000;
+    let started = Date.now();
     const timer = setInterval(() => {
-      if (Date.now() - started >= 120000 && !server.sessions()) {
+      if (server.sessions()) started = Date.now();
+      if (Date.now() - started >= idle) {
         clearInterval(timer);
         void server.close();
       }
@@ -43,6 +49,7 @@ export default async function desktop(args) {
   if (!['install', 'setup'].includes(action) || !(args.length === 1 || (option === '--origin' && args.length === 3))) throw new Error('axioth desktop install [--origin https://workspace.axioth.com]');
   const origin = checkOrigin(value ?? DEFAULT);
   if (action === 'setup' && !DEFAULT_ORIGINS.includes(origin) && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) throw new Error('Untrusted Workspace installer origin.');
+  if (process.platform === 'win32') return registerWindows(origin, action);
   if (process.platform !== 'linux' || !process.env.DISPLAY) throw new Error('Linux desktop with X11 or XWayland required. Use axioth serve --llm and manual pairing.');
   await access('/usr/bin/xmessage').catch(() => { throw new Error('Install x11-utils (xmessage) or use axioth serve --llm.'); });
   const id = 'axioth-workspace.desktop';
@@ -99,4 +106,70 @@ export async function installedLauncher(home = homedir(), script = process.argv[
   const paths = [dirname(process.execPath), join(home, '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
   if (paths.some(dir => dir.includes(':'))) throw new Error('Unsupported desktop PATH.');
   return ['/usr/bin/env', 'PATH=' + paths.join(':'), bin];
+}
+
+// Never interpolate the URI into cmd.exe or PowerShell. Resolve the version
+// from the installer's strict launcher format, including after a rollback.
+export function windowsLauncher(origin, entry) {
+  return `const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { spawn } = require('node:child_process');
+const uri = process.argv[2];
+if (process.argv.length !== 3 || !/^axioth:\\/\\/(connect|db)\\/?\\?/.test(uri) || uri.length > 1024) process.exit(1);
+let entry = ${JSON.stringify(entry)};
+if (!entry) {
+  const cmd = readFileSync(join(__dirname, 'axioth.cmd'), 'utf8').trim();
+  const version = /^@node "%~dp0versions\\\\([0-9A-Za-z][0-9A-Za-z.+-]*)\\\\bin\\\\axioth\\.mjs" %\\*$/.exec(cmd)?.[1];
+  if (!version) process.exit(1);
+  entry = join(__dirname, 'versions', version, 'bin', 'axioth.mjs');
+}
+spawn(process.execPath, [entry, 'desktop', 'open', ${JSON.stringify(origin)}, uri],
+  { cwd: __dirname, windowsHide: true, stdio: 'ignore', detached: true }).unref();
+`;
+}
+
+async function registerWindows(origin, action) {
+  const dir = join(process.env.LOCALAPPDATA, 'axioth');
+  const file = join(dir, 'desktop.cjs');
+  const script = process.argv[1];
+  if (action === 'setup') {
+    const version = basename(dirname(dirname(script)));
+    if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version) ||
+        script !== join(dir, 'versions', version, 'bin', 'axioth.mjs') ||
+        (await readFile(join(dir, 'axioth.cmd'), 'utf8')).trim() !== `@node "%~dp0versions\\${version}\\bin\\axioth.mjs" %*`) throw invalid();
+  }
+  const launcher = windowsLauncher(origin, action === 'setup' ? null : script);
+  const command = `"${process.execPath}" "${file}" "%1"`;
+  if (await readFile(file, 'utf8').catch(() => null) === launcher) {
+    // The script pins the trusted origin. Compare the current user's registration
+    // and the active handler. A missing or different association needs consent.
+    const probe = String.raw`$ErrorActionPreference='Stop'
+$base='HKCU:\Software\Classes\axioth'
+if (!(Test-Path $base) -or $null -eq (Get-Item $base).GetValue('URL Protocol')) {exit 1}
+$choice='HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\axioth\UserChoice'
+if ((Test-Path $choice) -and (Get-Item $choice).GetValue('ProgId') -ne 'axioth') {exit 1}
+$value=(Get-Item "$base\shell\open\command").GetValue('')
+if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\axioth\shell\open\command').GetValue('') -cne $value) {exit 1}
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))`;
+    const current = await execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', probe], { timeout: 10000, windowsHide: true }).catch(() => null);
+    if (current?.stdout.trim() === Buffer.from(command).toString('base64')) return 0;
+  }
+  if (!await confirmDesktop(`Register Axioth as the default app for axioth: links from ${origin}?\nDatabase and AI access require separate approval.`)) {
+    console.log('Desktop registration skipped.');
+    return 0;
+  }
+  await mkdir(dir, { recursive: true });
+  const tmp = file + '.' + randomUUID();
+  try {
+    await writeFile(tmp, launcher, { flag: 'wx' });
+    await rename(tmp, file);
+  } finally { await rm(tmp, { force: true }); }
+  const key = 'HKCU\\Software\\Classes\\axioth';
+  const reg = (...args) => execute(join(process.env.SystemRoot, 'System32/reg.exe'), ['add', ...args, '/f'], { windowsHide: true });
+  await reg(key, '/ve', '/d', 'URL:Axioth Workspace');
+  await reg(key, '/v', 'URL Protocol', '/d', '');
+  await reg(key + '\\shell\\open\\command', '/ve', '/d', command);
+  console.log('Axioth Workspace installed for ' + origin);
+  return 0;
 }
