@@ -161,6 +161,17 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
   return counts;
 }
 
+// Each primary step is followed by its own joins. Local names can repeat
+// across mapping documents, so they cannot identify a source or its warnings.
+export function countsByMap(steps: readonly PlanStep[], counts: readonly PlanCount[]) {
+  const maps: PlanCount[] = [];
+  for (const [i, count] of counts.entries()) {
+    if (steps[i].joinStep) maps[maps.length - 1].quads += count.quads;
+    else maps.push({ ...count });
+  }
+  return maps;
+}
+
 const LEFT_OUT = { empty: '빈 문자열', number: '유한하지 않은 수(NaN, Infinity, -Infinity)', infinity: '무한대인 날짜(infinity, -infinity)', bc: '기원전 날짜' };
 /** 뺀 값을 알리는 글: 어느 TriplesMap의 어느 열에서 몇 개인가. 값이 있던 행은 적지 않는다. @param {Awaited<ReturnType<typeof runPlan>>} counts */
 export const skippedWarnings = (counts: readonly PlanCount[]) => counts.flatMap((c) => (c.skipped ?? []).map((s) => s.reason === 'empty'

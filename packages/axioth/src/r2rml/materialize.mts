@@ -10,7 +10,7 @@ import { openReadOnly, type ReadOnlySession as Session } from '../db/session.mjs
 import { FORMAT, candidate, cleanCandidates, listLoads, lock, newId, prune, setCurrent } from '../loads.mjs';
 import { fileHashes, modelPartsOf, modelQuads, runInference, sha256 } from '../inference.mjs';
 import { writeOut } from '../out-file.mjs';
-import { type PlanCount, runPlan, skippedWarnings } from './execute.mjs';
+import { countsByMap, runPlan, skippedWarnings } from './execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
 import type { LoadProgress } from './progress.mjs';
@@ -154,8 +154,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
     warnings.push(...inferred.warnings);
 
     // TriplesMap마다: 행 수는 그 맵의 논리 테이블에서 읽은 것, 쿼드 수는 조인 단계까지 합친 것.
-    const maps: PlanCount[] = [];
-    for (const c of counts) { const m = maps.find((x) => x.map === c.map); if (m) m.quads += c.quads; else maps.push({ ...c }); }
+    const maps = countsByMap(steps, counts);
     const manifest = {
       format: FORMAT, id, asOf, createdAt: new Date().toISOString(),
       source: { kind: 'postgres', connection: conn.name ?? conn.source, fingerprint: 'sha256:' + sha256(`postgres://${conn.host}:${conn.port}/${conn.database}`) },
