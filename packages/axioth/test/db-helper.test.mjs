@@ -9,11 +9,13 @@ import { join } from 'node:path';
 
 const origin = 'http://localhost:3179';
 const uri = 'axioth://db?' + new URLSearchParams({ origin });
+// Chrome on Windows canonicalizes the authority before dispatching the URI.
+const chromeUri = uri.replace('db?', 'db/?');
 const projectId = 'project-1';
 
 test('DB app link cannot launch AI, accept another origin, or carry credentials', async t => {
-  for (const raw of [uri + '&password=a', uri + '#a', uri.replace('3179', '3333')]) await assert.rejects(openDesktop(raw, { origin }), /Invalid/);
-  const server = await openDesktop(uri, { origin, approve: () => assert.fail() });
+  for (const raw of [uri + '&password=a', uri + '#a', uri.replace('db?', 'db/untrusted?'), uri.replace('3179', '3333')]) await assert.rejects(openDesktop(raw, { origin }), /Invalid/);
+  const server = await openDesktop(chromeUri, { origin, approve: () => assert.fail() });
   t.after(() => server.close());
   const address = 'http://127.0.0.1:' + server.port;
   const status = await fetch(address + '/v1/status', { headers: { origin } });
@@ -37,8 +39,8 @@ test('Windows app launcher resolves only the current installer command and forwa
   const calls = [];
   const cmd = '@node "%~dp0versions\\1.2.0+abc\\bin\\axioth.mjs" %*\r\n';
   const fake = { readFileSync: () => cmd, join, spawn(...args) { calls.push(args); return { unref() {} }; } };
-  launch(() => fake, { argv: ['node', 'desktop.cjs', uri], execPath: 'node' }, 'app');
-  assert.deepEqual(calls[0][1], [join('app', 'versions', '1.2.0+abc', 'bin', 'axioth.mjs'), 'desktop', 'open', origin, uri]);
+  launch(() => fake, { argv: ['node', 'desktop.cjs', chromeUri], execPath: 'node' }, 'app');
+  assert.deepEqual(calls[0][1], [join('app', 'versions', '1.2.0+abc', 'bin', 'axioth.mjs'), 'desktop', 'open', origin, chromeUri]);
 });
 
 test('saved secrets are isolated and either encrypted or process-only', async () => {

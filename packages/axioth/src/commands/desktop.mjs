@@ -13,7 +13,7 @@ const DEFAULT = 'https://workspace.axioth.com';
 const invalid = () => new Error('Invalid Axioth launch request.');
 
 export async function openDesktop(raw, { origin = DEFAULT, approveLogin, approve = confirmDesktop } = {}) {
-  if (typeof raw !== 'string' || raw.length > 1024 || !/^axioth:\/\/(connect|db)\?/.test(raw)) throw invalid();
+  if (typeof raw !== 'string' || raw.length > 1024 || !/^axioth:\/\/(connect|db)\/?\?/.test(raw)) throw invalid();
   let url;
   try { url = new URL(raw); } catch { throw invalid(); }
   if (url.host === 'db') {
@@ -35,7 +35,7 @@ export default async function desktop(args) {
   const [action, option, value] = args;
   if (action === 'open' && args.length === 3) {
     const server = await openDesktop(value, { origin: option });
-    const idle = value.startsWith('axioth://db?') ? 660000 : 120000;
+    const idle = value.startsWith('axioth://db') ? 660000 : 120000;
     let started = Date.now();
     const timer = setInterval(() => {
       if (server.sessions()) started = Date.now();
@@ -115,7 +115,7 @@ export function windowsLauncher(origin, entry) {
 const { join } = require('node:path');
 const { spawn } = require('node:child_process');
 const uri = process.argv[2];
-if (process.argv.length !== 3 || !/^axioth:\\/\\/(connect|db)\\?/.test(uri) || uri.length > 1024) process.exit(1);
+if (process.argv.length !== 3 || !/^axioth:\\/\\/(connect|db)\\/?\\?/.test(uri) || uri.length > 1024) process.exit(1);
 let entry = ${JSON.stringify(entry)};
 if (!entry) {
   const cmd = readFileSync(join(__dirname, 'axioth.cmd'), 'utf8').trim();
