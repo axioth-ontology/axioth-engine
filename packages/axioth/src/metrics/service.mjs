@@ -49,14 +49,17 @@ export function metricService(dir, graph) {
     if (action === 'preview' || action === 'confirm') {
       const plan = compile(args.definition);
       const data = await snapshot(graph, plan);
-      if (action === 'preview') return calculate(plan, args.dimensions, data, true);
+      if (action === 'preview') return calculate(plan, args.dimensions, data, { explain: true, period: args.period });
       const { id, version } = plan.definition;
       const current = metrics.find(m => m.id === id && m.active);
       requireMetric(version === (current?.version ?? 0) + 1, 'version_conflict', 409);
       requireMetric(args.loadId === data.loadId, 'load_changed', 409);
       const report = verify(plan, args.checks, data);
       if (!report.passed) throw { status: 409, error: 'check_failed', ...report };
-      const checks = args.checks.map(({ question, dimensions, expected }) => ({ question, dimensions, expected }));
+      const checks = args.checks.map(({ question, dimensions, expected, period, expectedNumerator, expectedDenominator }) => ({
+        question, dimensions, expected, ...(period ? { period } : {}),
+        ...(expectedNumerator !== undefined ? { expectedNumerator, expectedDenominator } : {}),
+      }));
       const entry = { ...plan.definition, checks, loadId: data.loadId };
       await publish(folder, `v-${id}-${version}.json`, entry);
       return { ...entry, active: true, references: [] };
@@ -75,6 +78,6 @@ export function metricService(dir, graph) {
     const plan = compile(metric);
     const data = await snapshot(graph, plan, policy.mask);
     if (action === 'check') return verify(plan, metric.checks, data);
-    return calculate(plan, args.dimensions, data, action === 'explain', policy.maxRows);
+    return calculate(plan, args.dimensions, data, { explain: action === 'explain', maxRows: policy.maxRows, period: args.period });
   };
 }

@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/commands/serve.mjs';
 import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
-import { describe, describeSettings } from '../src/serve/graph-host.mjs';
+import { createTools } from '../src/mcp/tools.mjs';
+import { describe, describeSettings, graphHost } from '../src/serve/graph-host.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
@@ -824,4 +825,47 @@ test('paired metric readers preview but only explicit writers can confirm and pi
   assert.equal((await request(reader, '/check', { id })).json.passed, true);
   assert.equal((await request(reader, '/calculate', { id, dimensions })).json.value, 40);
   assert.equal((await request(reader, '/explain', { id, version, dimensions })).json.inputs.refund, 5);
+});
+
+test('period ratios require graph scope and agree across HTTP and MCP', async t => {
+  const { project } = sandbox(t);
+  // SECOM daily label counts, 2008-09-29 through 2008-10-12.
+  const counts = [[1,21],[1,21],[1,17],[5,35],[0,25],[1,18],[6,32],[5,48],[1,28],[0,26],[2,8],[0,10],[0,11],[0,7]];
+  const data = counts.map(([failed, tested], i) => {
+    const date = new Date(Date.UTC(2008, 8, 29 + i)).toISOString().slice(0, 10);
+    return `:day${i} a :Day ; :date "${date}" ; :unit "건" ; :failed ${failed} ; :tested ${tested} .`;
+  }).join('\n');
+  const { dir, id: loadId } = await makeLoad(project, { data });
+  const s = await server(t, project);
+  const denied = await pair(s, APP, ['metrics:write']);
+  const writer = await pair(s, STUDIO, ['graph:read', 'metrics:write']);
+  const post = (page, action, body) => call(s.port, 'POST', '/v1/metrics/' + action, { origin: page === denied ? APP : STUDIO, token: page.token, body });
+  const definition = {
+    id: 'fail_rate', version: 1, title: 'Fail rate', type: 'Day', unit: '%', dimensions: [],
+    formula: { kind: 'ratio', date: 'date', numerator: 'failed', denominator: 'tested', inputUnit: '건', precision: 2 },
+  };
+  const checks = [
+    ['2008-09-29', '2008-10-05', 15, 169, 8.88],
+    ['2008-10-06', '2008-10-12', 8, 138, 5.8],
+  ].map(([start, end, expectedNumerator, expectedDenominator, expected]) => ({
+    question: start, period: { start, end }, dimensions: {}, expectedNumerator, expectedDenominator, expected,
+  }));
+  const candidate = { definition, checks, loadId };
+  assert.equal((await post(denied, 'confirm', candidate)).status, 403);
+  assert.equal((await post(writer, 'confirm', candidate)).json.active, true);
+  const graph = graphHost(dir, { timeoutSeconds: 10 });
+  t.after(() => graph.close());
+  const mcp = allowRows => createTools({ root: project, dir, graph, allowRows, transport: 'stdio' }).call;
+  for (const { period, expected } of checks) {
+    const args = { id: definition.id, version: 1, dimensions: {}, period };
+    for (const action of ['calculate', 'explain']) {
+      const tool = 'axioth_' + action + '_metric';
+      assert.equal((await post(denied, action, args)).status, 403);
+      assert.equal((await mcp(false)(tool, args)).isError, true);
+      const { json } = await post(writer, action, args);
+      assert.equal(json.value, expected);
+      assert.equal(json.source.loadId, loadId);
+      assert.deepEqual((await mcp(true)(tool, args)).structuredContent.data, json);
+    }
+  }
 });
