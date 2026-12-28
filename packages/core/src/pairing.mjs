@@ -26,7 +26,7 @@ export const PAIR_KDF = Object.freeze({ name: 'PBKDF2', hash: 'SHA-256', iterati
 /** 코드 하나에 틀릴 수 있는 횟수. */
 export const PAIR_ATTEMPTS = 3;
 /** 청할 수 있는 범위. 기록에는 이 차례로 적는다. */
-export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample', 'llm:run']);
+export const PAIR_SCOPES = Object.freeze(['graph:read', 'db:schema', 'db:sample', 'llm:run', 'metrics:write']);
 export const DEFAULT_PORT = 17880;
 /** 기억의 버전. 아래 서명(ECDSA P-256, SHA-256)과 기록의 꼴이 이 글자에 묶여 있다. */
 export const REMEMBER_VERSION = 'axioth-remember/1';

@@ -22,7 +22,7 @@ import { createMemories } from '../serve/remember.mjs';
 import { REMEMBER_DAYS } from '@axioth/core/pairing';
 import { DEFAULT_ORIGINS, DEFAULT_PORT, PAIRING, PORT_TRIES, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, gatekeeper } from '../serve/security.mjs';
 
-const SCOPE_TEXT = { 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
+const SCOPE_TEXT = { 'metrics:write': '로컬 지표 버전 확정과 소비처 등록', 'graph:read': '그래프 읽기(질의, 모델, 적재본 목록)', 'db:schema': 'DB의 구조(테이블과 열)', 'db:sample': 'DB의 표본 행(행의 값이 페이지로 갑니다)',
   'llm:run': '내 AI에 요청 보내기(이 페이지가 보낸 글이 내 AI로 가고, 내 계정의 사용량을 씁니다)' };
 
 export const HELP = `axioth serve [옵션]
@@ -48,7 +48,7 @@ export const HELP = `axioth serve [옵션]
                          Workspace를 이 컴퓨터에서 개발할 때 쓴다. 적은 출처는 --allow-origin으로도 더한 것이 된다. 약관 때문에 Axioth의 화면에만 켠다
   --llm-echo             가짜 드라이버 echo를 더한다(AI를 부르지 않고 스키마에 맞는 고정 답을 준다. 연결을 시험할 때만)
 
-범위: graph:read(질의, 적재본 목록, 모델 요약, 사실의 근거), db:schema(테이블과 열), db:sample(표본 행).
+범위: graph:read(질의, 적재본 목록, 모델 요약, 사실의 근거), db:schema(테이블과 열), db:sample(표본 행), metrics:write(지표 버전 확정과 소비처 등록).
 브라우저는 읽기만 한다. 적재하고 지우는 일은 이 터미널의 명령(axioth load, loads)으로만 한다.
 --llm을 주면 범위 llm:run이 더해진다. 읽는 범위와 따로 승인하고, 그래프와 DB에는 닿지 않는다. 페이지가 정하는 것은 드라이버와 모델의 이름, 글, 스키마뿐이다.
 DB는 프로젝트 설정(.axioth/project.json의 db)에 연결 이름을 적어 두었을 때만 연다. 적지 않았으면 db 범위의 연결 요청도 받지 않는다.
@@ -172,7 +172,7 @@ export default async function serve(argv) {
       console.log(`\n연결 요청: ${e.origin}`);
       for (const scope of e.scopes) console.log(`  범위   ${scope}  ${SCOPE_TEXT[scope] ?? ''}`);
       console.log(`  코드   ${e.code}`);
-      console.log(`  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요. ${TOKEN_HOURS}시간 동안 이 출처의 페이지가 위 범위를 ${e.scopes.includes('llm:run') ? '씁니다' : '읽습니다'}.`);
+      console.log(`  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요. ${TOKEN_HOURS}시간 동안 이 출처의 페이지가 위 범위를 ${e.scopes.some((scope) => scope === 'llm:run' || scope === 'metrics:write') ? '씁니다' : '읽습니다'}.`);
       if (e.remember) console.log(`  기억   이 브라우저를 ${REMEMBER_DAYS}일 동안 기억해 달라고 합니다. 그동안 코드 없이 다시 연결해 내 AI를 씁니다(llm:run만). 끊으려면 axioth llm browsers`);
       else if (e.remember === false) console.log('  기억   이 브라우저를 기억해 달라고 했지만, 안전하게 저장할 수 없어 기억하지 않습니다.');
       console.log(`  ${e.seconds}초 동안, ${PAIRING.attempts}번까지만 통합니다. 청한 적이 없으면 아무것도 하지 마세요.${e.waiting > 1 ? ` (떠 있는 연결 요청 ${e.waiting}개. 코드는 요청마다 다릅니다)` : ''}\n`);

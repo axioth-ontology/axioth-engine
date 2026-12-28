@@ -148,7 +148,7 @@ test('schemas: only known keywords are accepted, answers are checked against the
 test('off by default: the /v1/llm addresses do not exist and the llm:run scope is not offered', async (t) => {
   const s = await server(t);
   assert.equal(s.llm, false);
-  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run']);
+  assert.deepEqual(SCOPES, ['graph:read', 'db:schema', 'db:sample', 'llm:run', 'metrics:write']);
   // llm:run을 청하면 거절한다. 터미널에 아무것도 뜨지 않는다.
   for (const scopes of [['llm:run'], ['graph:read', 'llm:run']]) {
     const asked = await call(s.port, 'POST', '/v1/pair', { origin: DEV, body: { scopes, client: 'c'.repeat(43) } });
