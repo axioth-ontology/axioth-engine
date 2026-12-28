@@ -81,3 +81,30 @@ test('reject executable syntax, ambiguous sources, repeated values and partial s
   await makeLoad(project, { data, sample: true });
   await assert.rejects(preview(), e => e.error === 'incomplete_source');
 });
+
+test('MCP distinguishes measured zero from no match and cautions against inferring coverage or adequacy', async t => {
+  const { project } = sandbox(t);
+  const { dir, id: loadId } = await makeLoad(project, { data: data.replace('onHand 60', 'onHand 10').replace('onHand 40', 'onHand 10') });
+  const graph = graphHost(dir, { timeoutSeconds: 10 });
+  t.after(() => graph.close());
+  await metricService(dir, graph)('confirm', { definition, checks: [{ ...check, expected: 0 }], loadId });
+  const { call, tools } = createTools({ root: project, dir, graph, allowRows: true, transport: 'stdio' });
+  for (const name of ['axioth_calculate_metric', 'axioth_explain_metric', 'axioth_query']) {
+    assert.match(tools.find(tool => tool.name === name).description, /date coverage.*denominators and uncertainty/);
+    const query = name === 'axioth_query';
+    const { data: result, guidance } = (await call(name, query ? { query: 'SELECT ?d WHERE { ?s <http://e/asOf> ?d }', limit: 1 } : args)).structuredContent;
+    if (query) {
+      assert.equal(result.truncated, true);
+      assert.match(guidance[0], /cap/);
+    } else {
+      assert.deepEqual([result.value, result.source.count], [0, 2]);
+      assert.match(guidance[0], /subjects.*not necessarily distinct dates/);
+    }
+    assert.match(guidance.join(' '), /absent date.*not a measured zero.*work calendar/);
+    assert.match(guidance.join(' '), /denominator.*decision criterion.*uncertainty.*undetermined/);
+  }
+  const missing = await call('axioth_calculate_metric', { ...args, dimensions: { ...dimensions, warehouse: 'other' } });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.structuredContent.data, null);
+  assert.match(missing.structuredContent.guidance.join(' '), /no_match.*Do not report zero/);
+});

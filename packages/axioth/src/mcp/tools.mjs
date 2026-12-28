@@ -57,6 +57,12 @@ const str = (description, extra = {}) => ({ type: 'string', description, ...extr
 const TERM_SCHEMA = { type: 'object', description: 'An RDF term in SPARQL JSON form.', properties: { type: { type: 'string', enum: ['uri', 'literal'] }, value: { type: 'string' }, datatype: { type: 'string' }, 'xml:lang': { type: 'string' } }, required: ['type', 'value'], additionalProperties: false };
 const ROWS_NOTE = ' Returns values from the data, so it is disabled unless the user enabled row values.';
 
+const ANALYSIS_NOTE = ' For time comparisons verify date coverage. For rates report denominators and uncertainty.';
+const ANALYSIS_GUIDANCE = [
+  'For every period including baselines, check distinct observation dates against stated bounds. Report observed days and gaps or unknown coverage. An absent date is not a measured zero. Do not infer closures without a work calendar.',
+  'For rates show numerator and denominator. Before calling a sample sufficient, state the decision criterion and assess uncertainty against it. Without these, say sufficiency is undetermined. Flag exploratory comparisons.',
+];
+
 /** 도구 목록. rows: 행 값을 돌려주는 도구. */
 const metricActions = {
   axioth_list_metrics: ['list', 'List metrics', 'Lists confirmed metric definitions and their versions, including which version is active.'],
@@ -68,7 +74,7 @@ const metricTools = Object.entries(metricActions).map(([name, [action, title, te
   const rows = ['calculate', 'explain'].includes(action);
   const properties = action === 'list' ? {} : { id: str('Confirmed metric ID'), version: { type: 'integer', minimum: 1 } };
   if (rows) properties.dimensions = { type: 'object', additionalProperties: { type: 'string' } };
-  return { name, title, rows, description: text + (rows ? ROWS_NOTE : ''),
+  return { name, title, rows, description: text + (rows ? ANALYSIS_NOTE + ROWS_NOTE : ''),
     inputSchema: { type: 'object', properties, required: Object.keys(properties).filter(k => k !== 'version'), additionalProperties: false } };
 });
 
@@ -98,7 +104,7 @@ export const TOOLS = [
     description: 'Runs every competency question on the current load now and returns pass/fail/error/todo per question with counts (how many answers, how many expected values were found, missing or extra). Nothing is written. While row values are disabled it runs only if the question list, queries, shapes and model files are exactly those the user last ran with "axioth cq run"; otherwise it runs nothing and says so. With "compare_inference" it also runs without inferred facts and lists the questions that depend on inference. Answer values are included only when row values are enabled.',
     inputSchema: { type: 'object', properties: { compare_inference: { type: 'boolean', description: 'Also run without inferred facts and list the questions whose verdict or answer changes.' } }, additionalProperties: false } },
   { name: 'axioth_query', title: 'SPARQL query', rows: true,
-    description: 'Runs one read-only SPARQL query (SELECT, ASK, CONSTRUCT or DESCRIBE) on the current load. No updates, no SERVICE, no FROM. scope "all" (default) sees asserted and inferred facts, "asserted" only what the database and the model state. Rows are capped; "truncated" says there were more. Write full IRIs or declare PREFIXes yourself.' + ROWS_NOTE,
+    description: 'Runs one read-only SPARQL query (SELECT, ASK, CONSTRUCT or DESCRIBE) on the current load. No updates, no SERVICE, no FROM. scope "all" (default) sees asserted and inferred facts, "asserted" only what the database and the model state. Rows are capped; "truncated" says there were more. Write full IRIs or declare PREFIXes yourself.' + ANALYSIS_NOTE + ROWS_NOTE,
     inputSchema: { type: 'object', properties: { query: str('The SPARQL query.'), scope: { type: 'string', enum: ['all', 'asserted'] }, limit: { type: 'integer', minimum: 1, description: 'Maximum rows (default and ceiling: the project\'s row cap, 100 unless changed).' } }, required: ['query'], additionalProperties: false } },
   { name: 'axioth_get_entity', title: 'Look at one entity', rows: true,
     description: 'Everything the graph says about one IRI: its types, its outgoing properties with values, and which entities point to it. Good for checking one record after a query.' + ROWS_NOTE,
@@ -271,9 +277,14 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
     ...Object.fromEntries(Object.entries(metricActions).map(([name, [action]]) => [name, async (args, s) => {
       try {
         const data = await metrics(action, args, { mcp: true, mask: s.mask, maxRows: s.maxRows });
-        return { data, rows: data.source?.count ?? 0 };
+        if (!data.source) return { data };
+        return { data, rows: data.source.count, guidance: [
+          'source.count counts matching subjects, not necessarily distinct dates or independent observations.',
+          ...ANALYSIS_GUIDANCE,
+        ] };
       } catch (e) {
         if (e instanceof NoLoad) throw noLoad();
+        if (e.error === 'no_match') throw new ToolProblem('Metric request refused: no_match', ['No matching observations. Do not report zero.']);
         if (e.status && e.error) throw new ToolProblem('Metric request refused: ' + e.error);
         throw e;
       }
@@ -432,6 +443,7 @@ export function createTools({ root, dir, graph, version, transport, allowRows, n
       const rows = result.form === 'SELECT' ? result.rows.length : result.form === 'ASK' ? 1 : result.ntriples.split('\n').filter(Boolean).length;
       return { rows, data: { ...result, scope, load: { id: load.id, asOf: load.asOf, sample: load.sample, partial: load.partial } }, guidance: [
         ...(result.truncated ? [`There were more rows than the cap (${limit}). Narrow the query or aggregate (COUNT, GROUP BY) instead of listing.`] : []), ...loadCaveats(load),
+        ...(result.form === 'SELECT' ? ANALYSIS_GUIDANCE : []),
         ...(s.mask.length ? ['Column masks do not apply to SPARQL results: the graph holds whatever the mappings put in it.'] : []),
       ] };
     },
