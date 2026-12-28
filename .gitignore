@@ -11,3 +11,4 @@ dist/
 *.mjs
 packages/core/src/ddl.js
 packages/core/src/draft.js
+packages/core/src/cq/board-client.js
