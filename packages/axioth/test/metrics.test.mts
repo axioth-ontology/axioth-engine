@@ -33,10 +33,10 @@ test('one snapshot, pinned consumers, candidate CQ gate and private MCP evidence
   await run('confirm', { definition, checks: [check], loadId });
   for (const consumer of ['workspace', 'studio']) await run('reference', { id: args.id, version: 1, consumer, key: 'project' });
   const next = { ...definition, version: 2, formula: definition.formula + ' - [safetyStock]' };
-  await assert.rejects(run('confirm', { definition: next, checks: [check], loadId }), e => e.error === 'check_failed');
+  await assert.rejects(run('confirm', { definition: next, checks: [check], loadId }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'check_failed');
   assert.equal((await run('calculate', args)).value, 80);
   const candidate = { definition: next, checks: [{ ...check, expected: 70 }], loadId };
-  await assert.rejects(run('confirm', { ...candidate, loadId: 'stale' }), e => e.error === 'load_changed');
+  await assert.rejects(run('confirm', { ...candidate, loadId: 'stale' }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'load_changed');
   const races = await Promise.allSettled([run('confirm', candidate), run('confirm', candidate)]);
   assert.equal(races.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal((await run('definition', { ...args, version: 1 })).references.length, 2);
@@ -45,22 +45,24 @@ test('one snapshot, pinned consumers, candidate CQ gate and private MCP evidence
   const cli = () => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url)), 'cq', 'run', '--metrics', '--json'], { cwd: project, env, encoding: 'utf8' });
   const regression = cli();
   assert.equal(regression.status, 0, regression.stderr);
-  assert.deepEqual(JSON.parse(regression.stdout).results.map(r => r.passed), [true, true]);
+  assert.deepEqual(JSON.parse(regression.stdout).results.map((r: { passed: boolean }) => r.passed), [true, true]);
   assert.doesNotMatch(regression.stdout, /2026-01-01|Available|actual/);
-  const mcp = allowRows => createTools({ root: project, dir, graph, allowRows, transport: 'stdio' }).call;
-  for (const name of ['axioth_calculate_metric', 'axioth_explain_metric']) assert.equal((await mcp(false)(name, args)).isError, true);
+  const mcp = (allowRows: boolean) => createTools({ root: project, dir, graph, allowRows, transport: 'stdio' }).call;
+  for (const name of ['axioth_calculate_metric', 'axioth_explain_metric']) { const denied = await mcp(false)(name, args); assert.ok('isError' in denied); assert.equal(denied.isError, true); }
   assert.doesNotMatch(JSON.stringify(await mcp(false)('axioth_list_metrics', {})), /Available\?|2026-01-01|workspace/);
   assert.deepEqual((await mcp(true)('axioth_explain_metric', args)).structuredContent.data, await run('explain', args));
-  assert.equal((await mcp(true)('axioth_calculate_metric', { ...args, version: 1 })).structuredContent.data.value, 80);
-  for (const [patch, error] of [[{ warehouse: 'W2' }, 'missing_value'], [{ item: 'B' }, 'unit_mismatch'], [{ asOf: '2026-02-30' }, 'invalid_dimensions'], [{ extra: 'A' }, 'invalid_dimensions'], [{ warehouse: 'other' }, 'no_match']]) {
-    await assert.rejects(run('calculate', { ...args, dimensions: { ...dimensions, ...patch } }), e => e.error === error);
+  const calculated = (await mcp(true)('axioth_calculate_metric', { ...args, version: 1 })).structuredContent.data;
+  assert.ok(calculated && typeof calculated === 'object' && 'value' in calculated);
+  assert.equal(calculated.value, 80);
+  for (const [patch, error] of [[{ warehouse: 'W2' }, 'missing_value'], [{ item: 'B' }, 'unit_mismatch'], [{ asOf: '2026-02-30' }, 'invalid_dimensions'], [{ extra: 'A' }, 'invalid_dimensions'], [{ warehouse: 'other' }, 'no_match']] as const) {
+    await assert.rejects(run('calculate', { ...args, dimensions: { ...dimensions, ...patch } }), e => !!e && typeof e === 'object' && 'error' in e && e.error === error);
   }
-  await assert.rejects(run('calculate', args, { mask: ['http://e/reserved'] }), e => e.error === 'masked');
-  await assert.rejects(run('calculate', args, { maxRows: 1 }), e => e.error === 'row_limit');
+  await assert.rejects(run('calculate', args, { mask: ['http://e/reserved'] }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'masked');
+  await assert.rejects(run('calculate', args, { maxRows: 1 }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'row_limit');
   await makeLoad(project, { data: data.replace('safetyStock 6', 'safetyStock 9') });
   const changed = cli();
   assert.equal(changed.status, 1);
-  assert.deepEqual(JSON.parse(changed.stdout).results.map(r => r.passed), [true, false]);
+  assert.deepEqual(JSON.parse(changed.stdout).results.map((r: { passed: boolean }) => r.passed), [true, false]);
 });
 
 test('reject executable syntax, ambiguous sources, repeated values and partial sums', async t => {
@@ -71,15 +73,15 @@ test('reject executable syntax, ambiguous sources, repeated values and partial s
   const run = metricService(dir, graph);
   const preview = (patch = {}) => run('preview', { definition: { ...definition, ...patch }, dimensions });
   for (const formula of ['', 'process.exit()', '[onHand] * 2', '[reserved][onHand]', '[constructor]', '[item]', '[onHand] -']) {
-    await assert.rejects(preview({ formula }), e => e.error === 'invalid_formula');
+    await assert.rejects(preview({ formula }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'invalid_formula');
   }
-  await assert.rejects(preview({ type: 'Stock"} SERVICE' }), e => e.error === 'invalid_definition');
+  await assert.rejects(preview({ type: 'Stock"} SERVICE' }), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'invalid_definition');
   for (const [extra, error] of [[':lot1 :onHand 1 .', 'duplicate_value'], [':lot1 <urn:other:onHand> 1 .', 'ambiguous_source'], [':lot6 a :Stock ; :unit "EA" .', 'missing_dimension']]) {
     await makeLoad(project, { data: data + extra });
-    await assert.rejects(preview(), e => e.error === error);
+    await assert.rejects(preview(), e => !!e && typeof e === 'object' && 'error' in e && e.error === error);
   }
   await makeLoad(project, { data, sample: true });
-  await assert.rejects(preview(), e => e.error === 'incomplete_source');
+  await assert.rejects(preview(), e => !!e && typeof e === 'object' && 'error' in e && e.error === 'incomplete_source');
 });
 
 test('MCP distinguishes measured zero from no match and cautions against inferring coverage or adequacy', async t => {
@@ -90,13 +92,18 @@ test('MCP distinguishes measured zero from no match and cautions against inferri
   await metricService(dir, graph)('confirm', { definition, checks: [{ ...check, expected: 0 }], loadId });
   const { call, tools } = createTools({ root: project, dir, graph, allowRows: true, transport: 'stdio' });
   for (const name of ['axioth_calculate_metric', 'axioth_explain_metric', 'axioth_query']) {
-    assert.match(tools.find(tool => tool.name === name).description, /date coverage.*denominators and uncertainty/);
+    const tool = tools.find(tool => tool.name === name);
+    assert.ok(tool);
+    assert.match(tool.description, /date coverage.*denominators and uncertainty/);
     const query = name === 'axioth_query';
     const { data: result, guidance } = (await call(name, query ? { query: 'SELECT ?d WHERE { ?s <http://e/asOf> ?d }', limit: 1 } : args)).structuredContent;
+    assert.ok(result && typeof result === 'object');
     if (query) {
+      assert.ok('truncated' in result);
       assert.equal(result.truncated, true);
       assert.match(guidance[0], /cap/);
     } else {
+      assert.ok('value' in result && 'source' in result && result.source && typeof result.source === 'object' && 'count' in result.source);
       assert.deepEqual([result.value, result.source.count], [0, 2]);
       assert.match(guidance[0], /subjects.*not necessarily distinct dates/);
     }
@@ -104,6 +111,7 @@ test('MCP distinguishes measured zero from no match and cautions against inferri
     assert.match(guidance.join(' '), /denominator.*decision criterion.*uncertainty.*undetermined/);
   }
   const missing = await call('axioth_calculate_metric', { ...args, dimensions: { ...dimensions, warehouse: 'other' } });
+  assert.ok('isError' in missing);
   assert.equal(missing.isError, true);
   assert.equal(missing.structuredContent.data, null);
   assert.match(missing.structuredContent.guidance.join(' '), /no_match.*Do not report zero/);
@@ -140,7 +148,7 @@ test('ratio of sums rounds once, keeps daily coverage and checks pinned totals a
     { date: '2024-03-02', count: 2, numerator: 0, denominator: 31 },
   ]);
   const cq = { question: 'Returns?', dimensions: request.dimensions, period, expected: 3.13, expectedNumerator: 1, expectedDenominator: 32 };
-  const confirm = (definition, checks, load = loadId) => run('confirm', { definition, checks, loadId: load });
+  const confirm = (definition: object, checks: object[], load = loadId) => run('confirm', { definition, checks, loadId: load });
   await assert.rejects(confirm(ratio, [{ ...cq, expected: 50 }]), { error: 'check_failed' });
   await assert.rejects(confirm(ratio, [{ ...cq, expected: 3.125 }]), { error: 'invalid_checks' });
   await confirm(ratio, [cq]);
@@ -161,7 +169,7 @@ test('ratio of sums rounds once, keeps daily coverage and checks pinned totals a
   assert.equal((await run('calculate', pinned)).source.loadId, changed.id);
   const report = cli();
   assert.equal(report.status, 1);
-  assert.deepEqual(JSON.parse(report.stdout).results.map(r => r.passed), [false, true]);
+  assert.deepEqual(JSON.parse(report.stdout).results.map((r: { passed: boolean }) => r.passed), [false, true]);
   assert.doesNotMatch(report.stdout, /2024-02|numerator|denominator|actual/i);
 });
 
@@ -178,7 +186,7 @@ test('invalid ratio inputs and unknown dates fail closed', async t => {
   for (const invalid of [undefined, { ...period, start: '2024-02-30' }, { ...period, end: '2024-01-01' }, { ...period, end: '2026-01-01' }]) {
     await assert.rejects(preview({ period: invalid }), { error: 'invalid_period' });
   }
-  const day = date => preview({ period: { start: date, end: date } });
+  const day = (date: string) => preview({ period: { start: date, end: date } });
   await assert.rejects(day('2024-02-29'), { error: 'zero_denominator' });
   await assert.rejects(day('2024-03-01'), { error: 'no_match' });
   assert.equal((await day('2024-03-02')).value, 0);

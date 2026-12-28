@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { connectWithRetry } from '../src/commands/refresh.mjs';
 
 test('only transient connection failures retry with bounded backoff', async () => {
-  const delays = [];
+  const delays: number[] = [];
   let calls = 0;
   const open = () => {
     if (++calls < 3) throw Object.assign(Error('private'), { code: 'ECONNREFUSED' });
@@ -27,7 +27,7 @@ test('refresh rejects unsafe options and invalid settings with one redacted repo
       { encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.equal(result.stderr, '');
-    const { durationMs, ...report } = JSON.parse(result.stdout);
+    const { durationMs, ...report }: { durationMs: number, stage: string, ok: boolean, switched: boolean, attempts: number } = JSON.parse(result.stdout);
     assert.ok(durationMs >= 0);
     assert.deepEqual(report, { stage: 'settings', ok: false, switched: false, attempts: 0 });
   }

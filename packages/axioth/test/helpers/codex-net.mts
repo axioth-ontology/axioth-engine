@@ -16,7 +16,10 @@ const SELF = fileURLToPath(import.meta.url);
  * @param {{ codex: string, codexHome: string, resolv: string, args?: string[] }} o resolv: "nameserver 127.0.0.1"을 적은 파일
  * @returns {{ status: number, names: string[], unrouted: number, requests: string[] }}
  */
-export function outside({ codex, codexHome, resolv, args = CODEX_ARGS }) {
+export function outside({ codex, codexHome, resolv, args = CODEX_ARGS }: { codex: string, codexHome: string, resolv: string, args?: readonly string[] }): {
+  status: number, body?: unknown, names: string[], unrouted: number, requests: string[]
+} {
+  if (!BWRAP) throw new Error('Missing bubblewrap');
   const r = spawnSync(BWRAP, ['--unshare-user', '--uid', '0', '--gid', '0', '--unshare-net', '--die-with-parent', '--cap-add', 'ALL', '--dev-bind', '/', '/', '--ro-bind', resolv, realpathSync('/etc/resolv.conf'),
     '--', '/bin/sh', '-ec', 'echo 0 > /proc/sys/net/ipv4/ip_unprivileged_port_start; exec "$@"', 'sh',
     BWRAP, '--unshare-user', '--uid', '1000', '--gid', '1000', '--cap-drop', 'ALL', '--die-with-parent', '--dev-bind', '/', '/', '--', process.execPath, SELF, JSON.stringify({ codex, args })],
@@ -33,7 +36,7 @@ function noRoutes() {
 }
 
 if (process.argv[1] === SELF) {
-  const { codex, args } = JSON.parse(process.argv[2]), names = new Set(), requests = [];
+  const { codex, args }: { codex: string, args: string[] } = JSON.parse(process.argv[2]), names = new Set<string>(), requests: string[] = [];
   const dns = createSocket('udp4');
   dns.on('message', (q, from) => {
     const labels = [];
@@ -43,9 +46,10 @@ if (process.argv[1] === SELF) {
     const a = Buffer.from(q); a[2] |= 0x80; a[3] = 0x83;
     dns.send(a, from.port, from.address);
   });
-  await new Promise((r) => dns.bind(53, '127.0.0.1', r));
+  await new Promise<void>((r) => dns.bind(53, '127.0.0.1', r));
   const srv = createServer(async (req, res) => {
     for await (const _ of req);
+    if (!req.url) throw new Error("Missing request URL");
     requests.push(req.url);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const e of [{ type: 'response.created', response: { id: 'r' } },
@@ -53,8 +57,10 @@ if (process.argv[1] === SELF) {
       { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }]) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     res.end();
   });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  const provider = `model_providers.fake={name="fake",base_url="http://127.0.0.1:${srv.address().port}/v1",wire_api="responses",requires_openai_auth=true,supports_websockets=false}`;
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const address = srv.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+  const provider = `model_providers.fake={name="fake",base_url="http://127.0.0.1:${address.port}/v1",wire_api="responses",requires_openai_auth=true,supports_websockets=false}`;
   const llm = createLlm({ drivers: [codexDriver({ file: codex, args: [args[0], '-c', 'model_provider="fake"', '-c', provider, ...args.slice(1)] })] });
   const before = noRoutes();
   const { status, body } = await llm.run({}, { driver: 'codex', system: '', user: 'u', schema: { type: 'object', properties: { report: { type: 'string' } }, required: ['report'], additionalProperties: false } });

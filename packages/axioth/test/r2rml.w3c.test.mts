@@ -18,39 +18,41 @@ import { BASE, SUITE_SHA256, SUITE_URL, forPostgres, loadSuite, r2rmlCases } fro
 
 const RESULTS = new URL('./w3c/results.json', import.meta.url);
 /** 돌리지 않는 케이스와 그 이유. 이유 없이 빼지 않는다. 지금은 없다. */
-const EXCLUDED = {};
+const EXCLUDED: Record<string, string> = {};
 
-let cases = [];
-let unavailable = skip;
+let cases: ReturnType<typeof r2rmlCases> = [];
+let unavailable: string | boolean = skip;
 before(async () => {
   if (skip) return;
   try {
     cases = r2rmlCases(await loadSuite());
   } catch (e) {
     // 받지 못했으면(네트워크 없음) 건너뛴다. CI에서는 실패다.
-    if (required) throw e;
+    if (required || !(e instanceof Error)) throw e;
     unavailable = `W3C 테스트 묶음을 받지 못해 건너뜁니다: ${e.message}`;
   }
 });
 
 /** 오류가 어떤 종류인가: 우리 검사가 낸 것, PostgreSQL이 낸 것(SQLSTATE), 그 밖(환경 문제나 실행기의 고장). */
-function errorKind(e) {
+function errorKind(e: Error & { code?: unknown, severity?: unknown }) {
   if (e.name === 'R2rmlError' || e.name === 'R2rmlDataError') return { kind: e.name };
   if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && e.severity) return { kind: 'PostgreSQL', sqlstate: e.code };
   return { kind: 'other', name: e.name };
 }
 
 /** 케이스 하나를 돌린다. @returns {Promise<{ result: 'pass' | 'fail', error?: object, detail: string }>} */
-async function run(c) {
+async function run(c: typeof cases[number]) {
   const db = await tempDatabase('w3c');
   try {
     await sql(forPostgres(c.sql), db.name);
     let output = '', error = null;
     try {
       const steps = planR2rml(readR2rml([{ path: c.mappingFile, text: c.mapping }]), { base: BASE });
-      const session = await openReadOnly(db.conn);
+      assert.ok(db.conn.user);
+      const session = await openReadOnly({ ...db.conn, user: db.conn.user });
       try { await runPlan(session, steps, (text) => { output += text; }); } finally { await session.close(); }
     } catch (e) {
+      if (!(e instanceof Error)) throw e;
       error = e;
     }
     const why = error && String(error.message).split('\n')[0];
@@ -71,10 +73,10 @@ async function run(c) {
 mustNotSkip(test);
 
 test('W3C R2RML test cases', { skip }, async (t) => {
-  if (unavailable) return t.skip(unavailable);
+  if (typeof unavailable === 'string') return t.skip(unavailable);
   assert.ok(cases.length >= 60, `케이스가 ${cases.length}개뿐이다`);
-  const recorded = Object.fromEntries(JSON.parse(readFileSync(RESULTS, 'utf8')).cases.map((c) => [c.id, c]));
-  const outcome = [];
+  const recorded = Object.fromEntries(JSON.parse(readFileSync(RESULTS, 'utf8')).cases.map((c: { id: string, result: string, error?: unknown }) => [c.id, c]));
+  const outcome: { id: string, title: string, expects: string, result: string, detail: string | null, error?: object }[] = [];
   for (const c of cases) {
     const row = { id: c.id, title: c.title, expects: c.expected === null ? 'error' : 'output' };
     if (EXCLUDED[c.id]) { outcome.push({ ...row, result: 'excluded', detail: EXCLUDED[c.id] }); continue; }
@@ -88,7 +90,7 @@ test('W3C R2RML test cases', { skip }, async (t) => {
       assert.deepEqual(r.error ?? null, recorded[c.id].error ?? null, `${c.id} (${c.title}): ${r.detail}`);
     });
   }
-  const count = (result) => outcome.filter((c) => c.result === result).length;
+  const count = (result: string) => outcome.filter((c) => c.result === result).length;
   const summary = { total: outcome.length, pass: count('pass'), fail: count('fail'), excluded: count('excluded') };
   if (process.env.AXIOTH_W3C_WRITE) {
     writeFileSync(RESULTS, JSON.stringify({ suite: SUITE_URL, sha256: SUITE_SHA256, database: 'PostgreSQL 16, 17, 18', summary, cases: outcome }, null, 2) + '\n');

@@ -31,7 +31,7 @@ test('licenseOf: 옛 표기도 읽는다', () => {
 test('closure와 check: 배포되는 의존성만 따라가고, 예외는 적어 둔 라이선스에만 통한다', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'licenses-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const pkg = (dir, json) => { mkdirSync(path.join(root, dir), { recursive: true }); writeFileSync(path.join(root, dir, 'package.json'), JSON.stringify(json)); };
+  const pkg = (dir: string, json: object) => { mkdirSync(path.join(root, dir), { recursive: true }); writeFileSync(path.join(root, dir, 'package.json'), JSON.stringify(json)); };
   pkg('.', { name: 'root', dependencies: { a: '1', copyleft: '1' }, devDependencies: { tool: '1' }, optionalDependencies: { 'not-installed': '1' } });
   pkg('node_modules/a', { name: 'a', version: '1.0.0', license: 'MIT', dependencies: { b: '1' } });
   pkg('node_modules/a/node_modules/b', { name: 'b', version: '2.0.0', license: 'ISC', peerDependencies: { a: '1' } });

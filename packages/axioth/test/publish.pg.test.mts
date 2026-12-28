@@ -19,13 +19,19 @@ const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', X = 'http://example.com/ns#';
 const work = mkdtempSync(join(tmpdir(), 'axioth-publish-'));
 const project = join(work, 'project');
-let db, env, ws;
-const axioth = (...args) => new Promise((done) => {
+let db: Awaited<ReturnType<typeof tempDatabase>>, env: NodeJS.ProcessEnv, ws: Awaited<ReturnType<typeof fakeWorkspace>>;
+const axioth = (...args: string[]) => new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => {
   execFile(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', env, maxBuffer: 1e8 }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
 });
-const rows = async (text) => Number((await sql(text, db.name)).rows[0].n);
-const asked = async (pattern) => Number((await axioth('query', '-e', `PREFIX ex: <${X}> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ${pattern} }`)).stdout.trim().split('\n')[1]);
-const manifest = () => checkManifest(ws.files.get('data/snapshot.manifest.json').text).manifest;
+const rows = async (text: string) => Number((await sql(text, db.name)).rows[0].n);
+const asked = async (pattern: string) => Number((await axioth('query', '-e', `PREFIX ex: <${X}> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ${pattern} }`)).stdout.trim().split('\n')[1]);
+const manifest = () => {
+  const file = ws.files.get('data/snapshot.manifest.json');
+  assert.ok(file);
+  const result = checkManifest(file.text);
+  assert.ok('manifest' in result && result.manifest);
+  return result.manifest;
+};
 const published = () => [...ws.files].filter(([p]) => p.startsWith('data/snapshot/')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
 
 before(async () => {
@@ -52,6 +58,7 @@ before(async () => {
     <#S> rr:logicalTable [ rr:tableName "staff" ] ; rr:subjectMap [ rr:template "staff/{id}" ; rr:class ex:Staff ] ; rr:predicateObjectMap [ rr:predicate ex:name ; rr:objectMap [ rr:column "name" ] ] .`);
   writeFileSync(join(project, 'shop.ttl'), `@prefix ex: <${X}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
     ex:Customer a owl:Class ; rdfs:subClassOf ex:Party . ex:Staff a owl:Class ; rdfs:subClassOf ex:Party . ex:Order a owl:Class . ex:Party a owl:Class . ex:Refund a owl:Class . ex:orderedBy owl:inverseOf ex:ordered .`);
+  assert.ok(admin && admin.password !== undefined);
   env = { AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT, PATH: process.env.PATH, HOME: work, AXIOTH_DATA_DIR: join(work, 'data'), AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_TOKEN: TOKEN,
     AXIOTH_PG_URL: `postgres://${admin.user}:${encodeURIComponent(admin.password)}@${admin.host}:${admin.port}/${db.name}` };
   const r = await axioth('load');
@@ -73,25 +80,26 @@ test('from the database to the project: a sampled class, a whole class, an empty
   assert.deepEqual([orders.total, customers.total, refunds.total], [await rows('SELECT count(*) n FROM orders'), await rows('SELECT count(*) n FROM customer'), 0]);
   assert.deepEqual([orders.total, customers.total], await Promise.all([asked('?s a ex:Order'), asked('?s a ex:Customer')]));
   // 담은 수는 조각을 따로 읽어 센 수다.
-  const count = (c) => new Set(facts.filter((q) => q.predicate.value === TYPE && q.object.value === c).map((q) => q.subject.value)).size;
+  const count = (c: string) => new Set(facts.filter((q) => q.predicate.value === TYPE && q.object.value === c).map((q) => q.subject.value)).size;
   assert.deepEqual(m.coverage.map((c) => c.included), m.coverage.map((c) => count(c.class)));
   assert.deepEqual([orders.complete, orders.reasons, customers.complete, refunds.complete], [false, ['budget'], true, true]);
   assert.match(r.stdout, /표본\s+Order\s+[\d,]+ \/ 20,000\s+http\S+\s+크기 한도로 골라 담음/);
   assert.match(r.stdout, /전체\s+Customer\s+300 \/ 300/);
   // 담은 주문 하나하나가 데이터베이스의 행과 같다.
   const ids = [...new Set(facts.filter((q) => q.object.value === X + 'Order').map((q) => Number(q.subject.value.split('/').pop())))];
-  assert.equal(await rows(`SELECT count(customer_id) n FROM orders WHERE id IN (${ids})`), m.properties.find((p) => p.property === X + 'orderedBy').triples);
+  assert.equal(await rows(`SELECT count(customer_id) n FROM orders WHERE id IN (${ids})`), m.properties.find((p) => p.property === X + 'orderedBy')?.triples);
   assert.equal(facts.filter((q) => q.predicate.value === X + 'amount').reduce((n, q) => n + Math.round(Number(q.object.value) * 100), 0), await rows(`SELECT sum(amount) * 100 n FROM orders WHERE id IN (${ids})`));
   assert.ok(facts.some((q) => q.object.value === '고객 "7" \\ é日本🎉') && facts.some((q) => /^첫 줄\n둘째 줄 \d+$/.test(q.object.value)));
   // 뺀 속성, 고르지 않은 클래스, 접속 정보는 어느 요청에도 없다.
   const sent = ws.requests.map((x) => JSON.stringify(x.body ?? '')).join('\n');
+  assert.ok(admin && admin.password !== undefined);
   for (const secret of ['private.example', 'STAFF-ONLY', X + 'Party', db.name, admin.password.length > 3 ? admin.password : '\u0000']) assert.ok(!sent.includes(secret), secret);
   // 자료는 요청 하나로 가고, 서버와 플랫폼의 한도 아래다.
   const put = ws.requests.filter((x) => x.body?.files?.some((f) => f.path.endsWith('.nt')));
   assert.equal(put.length, 1);
   assert.ok(put[0].length < 4 * 1024 * 1024 && put[0].bytes < 4_500_000, String(put[0].bytes));
   assert.ok(m.parts.reduce((n, p) => n + p.bytes, 0) <= 3_500_000);
-  assert.deepEqual(m.basis.mappings.map((f) => [f.path, /^axioth-content\/1:/.test(f.contentHash)]), [['shop/shop.r2rml.ttl', true]]);
+  assert.deepEqual(m.basis.mappings.map((f) => [f.path, /^axioth-content\/1:/.test(f.contentHash ?? '')]), [['shop/shop.r2rml.ttl', true]]);
 });
 
 test('publishing again after a reload gives the same bytes, and a smaller choice leaves no old part', { skip }, async () => {

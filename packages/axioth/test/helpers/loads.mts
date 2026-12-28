@@ -19,7 +19,7 @@ if (native?.skip) throw new Error('AXIOTH_TEST_STORE=native인데 AXIOTH_TEST_OX
 export const PREFIXES = '@prefix : <http://e/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
 
 /** 빈 프로젝트 폴더와 자료 폴더. AXIOTH_DATA_DIR을 이 테스트 동안 그리로 돌린다. */
-export function sandbox(t) {
+export function sandbox(t: import('node:test').TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-infer-'));
   const before = process.env.AXIOTH_DATA_DIR;
   process.env.AXIOTH_DATA_DIR = join(dir, 'data');
@@ -35,11 +35,14 @@ export function sandbox(t) {
 
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 /** Turtle 자료를 그 적재본의 그래프에 든 N-Quads로(빈 노드 이름에는 적재본 ID를 붙인다: load와 같다). */
-export function dataQuads(turtle, id) {
+export function dataQuads(turtle: string, id: string) {
   const scope = id.replace(/[^A-Za-z0-9]/g, '') + '_';
-  const term = (t) => (t.termType === 'NamedNode' ? { type: 'iri', value: t.value } : t.termType === 'BlankNode' ? { type: 'blank', value: scope + t.value.replace(/[^A-Za-z0-9]/g, '_') }
+  const term = (t: import('n3').Term): import('@axioth/core/r2rml-values').Term => {
+    if (t.termType !== 'NamedNode' && t.termType !== 'BlankNode' && t.termType !== 'Literal') throw new Error('Unexpected term');
+    return (t.termType === 'NamedNode' ? { type: 'iri', value: t.value } : t.termType === 'BlankNode' ? { type: 'blank', value: scope + t.value.replace(/[^A-Za-z0-9]/g, '_') }
     : { type: 'literal', value: t.value, language: t.language || null, datatype: t.language || t.datatype.value === XSD_STRING ? null : t.datatype.value });
-  const g = { type: 'iri', value: dataGraph(id) };
+  };
+  const g = { type: 'iri' as const, value: dataGraph(id) };
   return new Parser().parse(PREFIXES + turtle).map((q) => quadLine({ s: term(q.subject), p: term(q.predicate), o: term(q.object), g })).join('');
 }
 
@@ -50,14 +53,18 @@ export function dataQuads(turtle, id) {
  *   data: Turtle(PREFIXES가 앞에 붙는다). model: Turtle 하나이거나 모델 파일들.
  * @returns {Promise<{ dir: string, id: string, manifest: object, files: object }>}
  */
-export async function makeLoad(project, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true, store: kind = KIND, base }) {
+export async function makeLoad(project: string, { data, model = [], mappings = [], inference, profile, limits, sample = false, current = true, store: kind = KIND, base }: {
+  data: string, model?: string | { path: string, kind: string, text: string }[], mappings?: { path: string, text: string }[],
+  inference?: Parameters<typeof inferenceSettings>[0], profile?: string, limits?: Parameters<typeof runInference>[2]['limits'],
+  sample?: boolean, current?: boolean, store?: string, base?: string
+}) {
   const dir = await storeDir(project);
   const id = newId(new Date(), null);
   const made = await candidate(dir, id);
   writeFileSync(made.data, dataQuads(data, id));
   const found = typeof model === 'string' ? [{ path: 'ontology/model.ttl', kind: 'ontology', text: PREFIXES + model }] : model;
   const { files, hash } = modelPartsOf(found);
-  const warnings = [];
+  const warnings: string[] = [];
   const graph = modelGraph(hash.slice(0, 16));
   const part = await modelQuads(files.filter((f) => f.kind !== 'rules'), graph, warnings);
   if (part.triples) writeFileSync(made.model, part.text);
@@ -82,4 +89,4 @@ export async function makeLoad(project, { data, model = [], mappings = [], infer
 }
 
 /** 파일에 든 사실을 "주어 술어 목적어" 글의 정렬된 목록으로(그래프는 뗀다). */
-export const triplesOf = (nquads) => nquads.split('\n').filter(Boolean).map((l) => l.replace(/ <urn:axioth:[^>]+> \.$/, ' .')).sort();
+export const triplesOf = (nquads: string) => nquads.split('\n').filter(Boolean).map((l) => l.replace(/ <urn:axioth:[^>]+> \.$/, ' .')).sort();

@@ -14,7 +14,7 @@ import { readerRoleSql } from '../src/db/session.mjs';
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const SECRET = 'p@ss/word:with#marks';
 
-function configDir(t) {
+function configDir(t: import('node:test').TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-db-'));
   const before = process.env.AXIOTH_CONFIG_DIR;
   process.env.AXIOTH_CONFIG_DIR = join(dir, 'cfg');
@@ -32,7 +32,7 @@ test('fromUrl reads a postgres address, decoding the user and password', () => {
   assert.equal(fromUrl('postgres://u@h/d?sslmode=disable').ssl, 'disable');
   for (const bad of ['', 'localhost:5432/shop', 'mysql://u@h/d', 'https://u@h/d']) assert.throws(() => fromUrl(bad), /postgres:\/\//, bad);
   // 잘못된 주소를 알릴 때 주소(비밀번호가 들었을 수 있다)를 되풀이하지 않는다.
-  assert.throws(() => fromUrl(`mysql://u:${SECRET}@h/d`), (e) => !e.message.includes(SECRET));
+  assert.throws(() => fromUrl(`mysql://u:${SECRET}@h/d`), (e) => e instanceof Error && !e.message.includes(SECRET));
 });
 
 test('encryption defaults to off on this computer and to a verified certificate elsewhere', () => {
@@ -100,12 +100,12 @@ test('readerRoleSql grants SELECT only and leaves the password to the administra
 test('the command line explains itself and fails with exit code 1 before touching the network', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-db-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const run = (args, env = {}) => spawnSync(process.execPath, [bin, 'db', ...args], { cwd: dir, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg'), ...env } });
+  const run = (args: string[], env: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [bin, 'db', ...args], { cwd: dir, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg'), ...env } });
   const help = run(['--help']);
   assert.equal(help.status, 0);
   for (const word of ['db add', 'db test', 'db schema', 'db sample', '--mask', 'PGPASSWORD', 'AXIOTH_PG_URL']) assert.ok(help.stdout.includes(word), word);
   assert.equal(run([]).status, 1);
-  const cases = [
+  const cases: [string[], RegExp][] = [
     [['frobnicate'], /모르는 명령/], [['schema'], /저장한 연결이 없습니다/], [['sample'], /쓰는 법/], [['sample', 'book', '-n', '2001'], /1에서 2000 사이/],
     [['sample', 'book', '-n', '0'], /1에서 2000 사이/], [['add'], /쓰는 법/], [['add', 'bad name'], /연결 이름/], [['add', 'main', '--host', 'localhost'], /--database가 필요합니다/],
     [['add', 'main', '--url', 'postgres://u@h/d', '--ssl', 'maybe', '--no-test'], /--ssl은/], [['schema', '--timeout', '0'], /--timeout/], [['schema', '--bogus'], /--bogus/],
@@ -138,7 +138,7 @@ test('the command line explains itself and fails with exit code 1 before touchin
 test('db add names the connection as the default DB of the project, once, without touching the other settings or writing any address', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-db-project-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const add = (cwd, name, ...more) => spawnSync(process.execPath, [bin, 'db', 'add', name, '--url', `postgres://reader:${encodeURIComponent(SECRET)}@db.example.com/shop`, '--no-test', ...more], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') } });
+  const add = (cwd: string, name: string, ...more: string[]) => spawnSync(process.execPath, [bin, 'db', 'add', name, '--url', `postgres://reader:${encodeURIComponent(SECRET)}@db.example.com/shop`, '--no-test', ...more], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') } });
   const project = join(dir, 'project'), file = join(project, '.axioth', 'project.json');
   mkdirSync(join(project, 'models', 'deep'), { recursive: true });
 
@@ -163,7 +163,7 @@ test('db add names the connection as the default DB of the project, once, withou
 
   // 비어 있으면 다른 설정과 Workspace 연결을 두고 이름만 더한다. 아래 폴더에서 돌려도(--project 없이) 그 프로젝트의 것이고, 어느 폴더에 적었는지 말한다.
   const rest = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: 'models', base: 'https://example.org/data/', keep: 5, inference: { profile: 'rdfs' }, mcp: { maxRows: 10 }, later: { unknown: true } };
-  for (const [empty, cwd, more] of [[{}, project, []], [{ db: '' }, join(project, 'models', 'deep'), []], [{ db: null }, project, ['--project']]]) {
+  for (const [empty, cwd, more] of [[{}, project, []], [{ db: '' }, join(project, 'models', 'deep'), []], [{ db: null }, project, ['--project']]] as const) {
     writeFileSync(file, JSON.stringify({ ...rest, ...empty }));
     const r = add(cwd, 'main', ...more);
     assert.equal(r.status, 0);
@@ -187,9 +187,9 @@ test('db add names the connection as the default DB of the project, once, withou
 test('with a project in the home folder, --project makes this folder the project and says what it hides; without it the parent is named', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'axioth-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const run = (cwd, ...args) => spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AXIOTH_CONFIG_DIR: join(home, 'cfg'), AXIOTH_DATA_DIR: join(home, 'data') } });
-  const add = (cwd, ...more) => run(cwd, 'db', 'add', 'main', '--url', 'postgres://reader@db.example.com/shop', '--no-test', ...more);
-  const settings = (dir) => JSON.parse(readFileSync(join(dir, '.axioth', 'project.json'), 'utf8'));
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', input: '', env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AXIOTH_CONFIG_DIR: join(home, 'cfg'), AXIOTH_DATA_DIR: join(home, 'data') } });
+  const add = (cwd: string, ...more: string[]) => run(cwd, 'db', 'add', 'main', '--url', 'postgres://reader@db.example.com/shop', '--no-test', ...more);
+  const settings = (dir: string) => JSON.parse(readFileSync(join(dir, '.axioth', 'project.json'), 'utf8'));
   const linked = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: '.', base: 'https://example.org/data/' };
   const fresh = join(home, 'fresh'), other = join(home, 'other');
   for (const d of [join(home, '.axioth'), fresh, other]) mkdirSync(d);

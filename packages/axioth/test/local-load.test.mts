@@ -11,7 +11,7 @@ import { checkStatements } from '../src/serve/load-policy.mjs';
 import { skip, sql, tempDatabase } from './helpers/pg.mjs';
 
 test('only restricted relational statements can reach load preflight', async () => {
-  const check = sql => checkStatements([{ sql, views: [] }]);
+  const check = (sql: string) => checkStatements([{ sql, views: [] }]);
   await check('SELECT id, lower(name) FROM books');
   for (const text of ['SELECT pg_sleep(1)', 'SELECT * FROM pg_catalog.pg_authid', 'SELECT 1; SELECT 2',
     "SELECT set_config('x','y',true)", 'SELECT * INTO other FROM books', 'SELECT public.lower(name) FROM books',
@@ -23,7 +23,7 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
   Object.assign(process.env, { AXIOTH_DATA_DIR: join(work, 'data'), AXIOTH_CONFIG_DIR: join(work, 'cfg') });
   const db = await tempDatabase('approval');
   const user = 'reader_' + randomBytes(6).toString('hex'), password = randomBytes(18).toString('hex');
-  let server;
+  let server: import('../src/commands/serve.mjs').DesktopServer;
   t.after(async () => {
     await server?.close();
     await db.drop();
@@ -37,12 +37,12 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
   const origin = 'https://workspace.axioth.com', projectId = 'library';
   server = await startServer({ root: work, desktop: { origin, database: true, background: true } });
   const local = 'http://127.0.0.1:' + server.port;
-  async function request(path, body, token, project = projectId, site = origin) {
+  async function request(path: string, body?: unknown, token?: string | null, project = projectId, site = origin) {
     const response = await fetch(local + path, { method: body ? 'POST' : 'GET', body: JSON.stringify(body),
       headers: { origin: site, 'x-axioth-project': project, authorization: 'Bearer ' + token, 'content-type': 'application/json' } });
     return response.json();
   }
-  const helper = (path, args) => request(path, { origin, projectId, ...args }, null, projectId, local);
+  const helper = (path: string, args: object) => request(path, { origin, projectId, ...args }, null, projectId, local);
   const info = await request('/v1/status');
   assert.ok(info.dbInline && info.localLoad);
   const tested = await helper('/db-helper', { action: 'test', ...db.conn, user, password });
@@ -56,7 +56,7 @@ test('inline DB approval and one-use local load coexist, pin graph and preserve 
   assert.equal((await request('/load-helper', { origin, projectId, ...check })).error, 'origin');
   assert.equal((await helper('/load-helper', { ...check, files: [{ ...files[0], path: '../outside.ttl' }] })).error, 'mapping');
   assert.equal((await helper('/load-helper', { ...check, files: [{ ...files[0], text: files[0].text.replace('books', 'missing') }] })).error, 'schema');
-  async function run(emptyAsNull, cancel = false) {
+  async function run(emptyAsNull: boolean, cancel = false) {
     const { ticket } = await helper('/load-helper', { ...check, emptyAsNull });
     assert.ok(ticket);
     const approve = { action: 'approve', ticket };

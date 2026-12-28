@@ -13,7 +13,7 @@
 // 설치 줄도 그대로 돌리되, 저장소의 주소는 이 저장소의 지금 커밋으로 돌린다(git의 insteadOf). 커밋하지 않은 프로그램과 예제는 보지 않는다.
 // Docker가 필요하다. 문서가 띄우는 샘플 DB가 이미 있으면 건드리지 않고 멈춘다.
 import { STARTED_IN } from '../../packages/axioth/test/helpers/guard.mjs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -27,7 +27,7 @@ const PROJECT = 'axioth-tutorial'; // examples/company/compose.yaml의 name
 const HOME_IN_DOC = '/home/me';
 
 /** 매번 달라지는 것. 문서와 실제 출력에 똑같이 쓴다. */
-const MASKS = [
+const MASKS: [RegExp, string][] = [
   [/\bL-\d{8}-\d{9}-[0-9a-f]{4}\b/g, '<적재본>'],
   [/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, '<시각>'],
   [/\b(axioth \d+\.\d+\.\d+\+)[0-9a-f]{12}\b/g, '$1<커밋>'],
@@ -37,12 +37,15 @@ const MASKS = [
   [/( https:\/\/\S+ )\d+ms$/gm, '$1<걸린 시간>'], // 요청 기록의 끝
   [/( {2}코드 {3})[0-9A-Z]{5}-[0-9A-Z]{5}$/gm, '$1<코드>'],
 ];
-export const masked = (text) => MASKS.reduce((t, [pattern, to]) => t.replace(pattern, to), text).replace(/[ \t]+$/gm, '').trim();
+export const masked = (text: string) => MASKS.reduce((t, [pattern, to]) => t.replace(pattern, to), text).replace(/[ \t]+$/gm, '').trim();
 
 /** 문서를 실행할 차례로 읽는다. 뜻을 모르는 묶음이나 표시가 있으면 던진다(조용히 건너뛰지 않는다). */
-export function readSteps(text) {
-  const steps = [], lines = text.split('\n');
-  let mark = null, section = '', last = null;
+type Block = {line: number, section: string, body: string};
+type Step = Block & {kind: string, why?: string, output: Block | null};
+type Server = {child: ChildProcess, log: string, section: string, gone: Promise<number | NodeJS.Signals | null>};
+export function readSteps(text: string) {
+  const steps: Step[] = [], lines = text.split('\n');
+  let mark = null, section = '', last: Step | null = null;
   for (let i = 0; i < lines.length; i++) {
     const at = i + 1, comment = /^<!-- check: (\S+)\s*(.*?) -->$/.exec(lines[i]);
     if (/^## /.test(lines[i])) { section = lines[i].slice(3); last = null; }
@@ -71,23 +74,23 @@ export function readSteps(text) {
 }
 
 /** 적힌 출력과 실제 출력의 다른 줄. 같으면 null. */
-export function difference(written, actual) {
+export function difference(written: string, actual: string) {
   const [want, got] = [written, actual].map((t) => masked(t).split('\n'));
   if (want.join('\n') === got.join('\n')) return null;
   const at = want.findIndex((l, i) => l !== got[i]), i = at < 0 ? want.length : at;
   return `  문서: ${want[i] ?? '(여기서 끝난다)'}\n  실제: ${got[i] ?? '(여기서 끝난다)'}`;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function check(file, write) {
+async function check(file: string, write: boolean) {
   const steps = readSteps(readFileSync(file, 'utf8'));
   // README의 설치 줄은 문서의 첫 명령과 같아야 한다. 그래서 README의 설치도 여기서 확인된다.
   for (const name of ['README.md', 'README.ko.md']) {
     const readme = readFileSync(path.join(ROOT, name), 'utf8');
     if (!readme.includes('```sh\n' + steps[0].body + '\n```')) throw new Error(`${name}의 설치 줄이 문서의 첫 명령과 다릅니다`);
   }
-  const docker = (...args) => spawnSync('docker', args, { encoding: 'utf8' });
+  const docker = (...args: string[]) => spawnSync('docker', args, { encoding: 'utf8' });
   const there = docker('ps', '-aq', '--filter', `label=com.docker.compose.project=${PROJECT}`);
   if (there.status !== 0) throw new Error(`Docker를 쓸 수 없습니다: ${there.error?.message ?? there.stderr}`);
   if (there.stdout.trim()) throw new Error(`샘플 DB(${PROJECT})가 이미 있습니다. 쓰던 것이 아니면 docker compose -p ${PROJECT} down -v로 지운 뒤 다시 실행하세요`);
@@ -97,13 +100,13 @@ async function check(file, write) {
   writeFileSync(path.join(home, '.gitconfig'), `[url ${JSON.stringify('file://' + ROOT)}]\n\tinsteadOf = ${REPOSITORY}\n[safe]\n\tdirectory = *\n`);
   // 빈 환경: PATH와 Docker를 찾는 데 필요한 것뿐이다. npm install -g는 이 HOME 안에 놓는다.
   const env = { HOME: home, npm_config_prefix: path.join(home, 'npm'), LANG: 'C.UTF-8', PATH: `${path.join(home, 'npm', 'bin')}:${process.env.PATH}`, ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}) };
-  const tidy = (text) => text.replaceAll(home, HOME_IN_DOC);
-  const fixes = [];
-  let cwd = home, server = null, failed = 0;
+  const tidy = (text: string) => text.replaceAll(home, HOME_IN_DOC);
+  const fixes: (Block & {text: string})[] = [];
+  let cwd = home, server: Server | null = null, failed = 0;
 
-  const compare = (step, actual) => {
+  const compare = (step: Step, actual: string) => {
     const diff = step.output && difference(step.output.body, actual);
-    if (!diff) return true;
+    if (!diff || !step.output) return true;
     if (write) { fixes.push({ ...step.output, text: actual.trimEnd() }); return true; }
     failed++;
     console.error(`다름 ${path.basename(file)}:${step.output.line} 적힌 출력과 다릅니다\n${diff}\n--- 실제 출력 전체\n${actual.trimEnd()}\n---`);
@@ -113,14 +116,16 @@ async function check(file, write) {
     if (!server) return;
     const { child, gone } = server;
     server = null;
-    if (child.exitCode === null) process.kill(-child.pid, 'SIGINT');
+    if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGINT');
     const code = await Promise.race([gone, sleep(10_000).then(() => 'late')]);
-    if (code === 'late') process.kill(-child.pid, 'SIGKILL');
+    if (child.pid && code === 'late') process.kill(-child.pid, 'SIGKILL');
     if (code !== 0) throw new Error(`띄워 둔 명령이 Ctrl+C 뒤에 바르게 끝나지 않았습니다: ${code}`);
   };
   /** 떠 있는 명령이 from부터 낸 글이 적힌 것과 같아질 때까지 기다린다. */
-  const settle = async (step, from, start) => {
-    const read = () => { const t = tidy(readFileSync(server.log, 'utf8')).slice(from), i = start ? t.indexOf(start) : 0; return i < 0 ? '' : t.slice(i); };
+  const settle = async (step: Step, from: number, start?: string) => {
+    if (!server || !step.output) throw new Error("출력을 확인할 명령이 없습니다");
+    const {log} = server;
+    const read = () => { const t = tidy(readFileSync(log, 'utf8')).slice(from), i = start ? t.indexOf(start) : 0; return i < 0 ? '' : t.slice(i); };
     // 써넣을 때는 견줄 것이 없으므로, 글이 나온 뒤 1초 동안 그대로이면 다 나온 것으로 본다.
     let seen = '', since = Date.now();
     for (const end = Date.now() + 20_000; Date.now() < end && server.child.exitCode === null; await sleep(50)) {
@@ -147,11 +152,12 @@ async function check(file, write) {
         same = compare(step, await settle(step, 0));
       } else if (step.kind === 'page') {
         if (!server) throw new Error(`${step.line}번째 줄: 떠 있는 명령이 없습니다`);
-        const from = tidy(readFileSync(server.log, 'utf8')).length, origin = 'https://workspace.axioth.com';
+        const {log} = server;
+        const from = tidy(readFileSync(log, 'utf8')).length, origin = 'https://workspace.axioth.com';
         await pairWithLocal({ port: DEFAULT_PORT, origin, scopes: ['graph:read', 'db:schema'],
           fetch: (address, init = {}) => fetch(address, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers ?? {})), origin } }),
           readCode: async () => {
-            for (const end = Date.now() + 10_000; Date.now() < end; await sleep(50)) { const m = / {2}코드 {3}(\S+)\n/.exec(readFileSync(server.log, 'utf8').slice(from)); if (m) return m[1]; }
+            for (const end = Date.now() + 10_000; Date.now() < end; await sleep(50)) { const m = / {2}코드 {3}(\S+)\n/.exec(readFileSync(log, 'utf8').slice(from)); if (m) return m[1]; }
             throw new Error('터미널에 코드가 뜨지 않았습니다');
           } });
         same = compare(step, await settle(step, from, '연결 요청: '));
@@ -168,7 +174,7 @@ async function check(file, write) {
     }
     await stop();
   } finally {
-    if (server && server.child.exitCode === null) process.kill(-server.child.pid, 'SIGKILL');
+    if (server?.child.pid && server.child.exitCode === null) process.kill(-server.child.pid, 'SIGKILL');
     docker('compose', '-p', PROJECT, 'down', '-v');
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -187,5 +193,5 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
   try {
     await check(file ? path.resolve(STARTED_IN, file) : path.join(ROOT, 'docs/tutorial.md'), args.includes('--write'));
     console.log(`문서대로 끝까지 됩니다. (${Math.round((performance.now() - began) / 1000)}초)`);
-  } catch (e) { console.error(`실패 ${e.message}`); process.exitCode = 1; }
+  } catch (e) { console.error(`실패 ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
 }

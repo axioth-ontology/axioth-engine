@@ -20,6 +20,35 @@ import { TOKEN_PREFIX, bearerMatches, localToken } from '../src/mcp/token.mjs';
 import { INSTRUCTIONS, NOTICE, TOOLS, mcpSettings } from '../src/mcp/tools.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 
+type Box = ReturnType<typeof sandbox>;
+type Project = Awaited<ReturnType<typeof project>>;
+type Args = Record<string, unknown>;
+type LoadInfo = { id: string; sample: boolean; partial: boolean; inference: { profile: string; derivedFacts: number } };
+type QuestionResult = { id: string; count: number; ok: boolean; expected: unknown; actual?: unknown; difference: { extra: string[] }; errorKind?: string };
+type Report = { path: string; readable: boolean; stale: boolean; changedSince: string[]; currentLoad: boolean; values: string; counts: object; results: QuestionResult[]; warnings: string[] };
+type GraphModel = import('../src/serve/graph-host.mjs').GraphModel;
+interface ToolData {
+  axioth_status: { project: string; load: LoadInfo; rowValues: { enabled: boolean }; database: unknown };
+  axioth_describe_model: GraphModel & {
+    load: LoadInfo; totals: { matchedClasses: number }; truncated: boolean;
+  };
+  axioth_list_mappings: { maps: object[] };
+  axioth_list_loads: { current: string; loads: LoadInfo[] };
+  axioth_list_cqs: { questions: { state: string; expected: unknown }[]; verdictsFrom: { stale: boolean } };
+  axioth_run_cqs: { results: QuestionResult[]; dependsOnInference: { id: string }[]; values: string; counts: object; engine: string; inference: { profile: string }; load: LoadInfo };
+  axioth_get_cq_verdicts: { reports: Report[] };
+  axioth_query: { form: string; variables: string[]; rows: { t: { value: string } }[]; truncated: boolean; scope: string; load: LoadInfo; value: boolean };
+  axioth_get_entity: { iri: string; types: string[]; truncated: boolean; outgoing: { p: string; o: { value: string } | null }[]; incoming: { p: string; s: { value: string } }[] };
+  axioth_explain: { asserted: boolean; derived: boolean; derivations: { rule: string }[] };
+}
+type ToolBody<N extends string> = { notice: string; guidance: string[]; data: (N extends keyof ToolData ? ToolData[N] : unknown) & { error: string } };
+function firstText(content: unknown) {
+  assert.ok(Array.isArray(content));
+  const item: unknown = content[0];
+  assert.ok(item && typeof item === 'object' && 'text' in item && typeof item.text === 'string');
+  return item.text;
+}
+
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const E = 'http://e/';
 const NAMES = ['axioth_status', 'axioth_describe_model', 'axioth_list_mappings', 'axioth_db_schema', 'axioth_list_loads', 'axioth_list_cqs', 'axioth_get_cq_verdicts', 'axioth_run_cqs', 'axioth_query', 'axioth_get_entity', 'axioth_explain', 'axioth_db_sample', 'axioth_list_metrics', 'axioth_get_metric', 'axioth_calculate_metric', 'axioth_explain_metric'];
@@ -40,9 +69,9 @@ const MANIFEST = [
 ];
 
 /** 프로젝트 폴더(모델, 매핑, 질문)와 적재본. */
-async function project(t, { settings, load = {} } = {}) {
+async function project(t: import('node:test').TestContext, { settings, load = {} }: { settings?: object; load?: Partial<Parameters<typeof makeLoad>[1]> } = {}) {
   const box = sandbox(t);
-  const write = (path, text) => { mkdirSync(dirname(join(box.project, path)), { recursive: true }); writeFileSync(join(box.project, path), text); };
+  const write = (path: string, text: string) => { mkdirSync(dirname(join(box.project, path)), { recursive: true }); writeFileSync(join(box.project, path), text); };
   write('ontology/model.ttl', MODEL);
   write('mappings/library.r2rml.ttl', MAPPING);
   write('queries/titles.rq', 'PREFIX : <http://e/>\nSELECT ?t WHERE { ?b :title ?t }');
@@ -53,25 +82,30 @@ async function project(t, { settings, load = {} } = {}) {
   return { ...box, write, load: made, audit: () => readFileSync(join(made.dir, 'mcp-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) };
 }
 /** 공식 SDK의 클라이언트로 axioth mcp를 띄워 붙는다(에이전트가 하는 일 그대로). */
-async function agent(t, box, args = []) {
-  const transport = new StdioClientTransport({ command: process.execPath, args: [bin, 'mcp', ...args], cwd: box.project, env: box.env, stderr: 'pipe' });
+async function agent(t: import('node:test').TestContext, box: Box, args: string[] = []) {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [bin, 'mcp', ...args], cwd: box.project, env: Object.fromEntries(Object.entries(box.env).filter((entry): entry is [string, string] => entry[1] !== undefined)), stderr: 'pipe' });
   let stderr = '';
+  assert.ok(transport.stderr);
   transport.stderr.on('data', (d) => { stderr += d; });
   const client = new Client({ name: 'axioth-test', version: '0.0.0' });
   await client.connect(transport);
   t.after(() => client.close());
-  const call = async (name, args_ = {}) => { const r = await client.callTool({ name, arguments: args_ }); return { ...r, body: JSON.parse(r.content[0].text) }; };
+  const call = async <N extends string>(name: N, args_: Args = {}) => {
+    const r = await client.callTool({ name, arguments: args_ });
+    const body: ToolBody<N> = JSON.parse(firstText(r.content));
+    return { ...r, content: r.content, isError: r.isError, structuredContent: r.structuredContent, body };
+  };
   return { client, call, stderr: () => stderr };
 }
 /** 값을 글자의 비트로 묻는 질의들을 폴더에 쓴다(검토에서 재현한 공격). rebuild: 답의 건수가 0이냐 아니냐만으로 값을 되살린다. */
-function spell(box, pattern, length) {
-  const chars = (bit) => Array.from({ length: 95 }, (_, k) => 32 + k).filter((code) => (code >> bit) & 1).map((code) => JSON.stringify(String.fromCharCode(code))).join(', ');
+function spell(box: Project, pattern: string, length: number) {
+  const chars = (bit: number) => Array.from({ length: 95 }, (_, k) => 32 + k).filter((code) => (code >> bit) & 1).map((code) => JSON.stringify(String.fromCharCode(code))).join(', ');
   const list = [];
   for (let i = 1; i <= length; i++) for (let bit = 0; bit < 7; bit++) {
     box.write(`queries/x-${i}-${bit}.rq`, `SELECT ?v WHERE { ${pattern} FILTER(SUBSTR(?v, ${i}, 1) IN (${chars(bit)})) }`);
     list.push({ id: `X-${i}-${bit}`, file: `x-${i}-${bit}.rq` });
   }
-  const rebuild = (results) => {
+  const rebuild = (results: QuestionResult[]) => {
     const by = new Map(results.map((r) => [r.id, (Array.isArray(r.actual) ? r.actual.length : r.count) > 0]));
     let out = '';
     for (let i = 1; i <= length; i++) { let code = 0; for (let bit = 0; bit < 7; bit++) if (by.get(`X-${i}-${bit}`)) code |= 1 << bit; if (!code) break; out += String.fromCharCode(code); }
@@ -80,7 +114,7 @@ function spell(box, pattern, length) {
   return { list, rebuild };
 }
 /** axioth serve의 POST /mcp로 붙는다. */
-async function httpAgent(t, box, options = {}) {
+async function httpAgent(t: import('node:test').TestContext, box: Box, options: { mcpAllowRows?: boolean } = {}) {
   const before = process.env.AXIOTH_CONFIG_DIR;
   process.env.AXIOTH_CONFIG_DIR = box.env.AXIOTH_CONFIG_DIR;
   t.after(() => { if (before === undefined) delete process.env.AXIOTH_CONFIG_DIR; else process.env.AXIOTH_CONFIG_DIR = before; });
@@ -89,41 +123,56 @@ async function httpAgent(t, box, options = {}) {
   const close = async () => { if (open) { open = false; await server.close(); } };
   t.after(close);
   const { token } = await localToken();
-  const call = async (name, args = {}) => {
+  const call = async <N extends string>(name: N, args: Args = {}) => {
     const r = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
-    const { result } = await r.json();
+    const { result }: { result: { isError?: boolean; structuredContent: ToolBody<N> } } = await r.json();
     return { ...result, body: result.structuredContent };
   };
   return { call, close };
 }
-const leaks = (text) => SECRETS.filter((v) => text.includes(v));
+const leaks = (text: string) => SECRETS.filter((v) => text.includes(v));
 
 test('the protocol core answers initialize, ping and tools, ignores notifications, and names what it does not know', async () => {
-  const calls = [];
-  const handle = createMcp({ name: 'axioth', version: '1.2.3', instructions: 'how', tools: [{ name: 't', description: 'd', inputSchema: { type: 'object' } }], call: async (name, args) => { calls.push([name, args]); if (args.boom) throw new Error('SECRET inside'); return { content: [{ type: 'text', text: 'ok' }] }; } });
+  const calls: [string, object][] = [];
+  const handle = createMcp({ name: 'axioth', version: '1.2.3', instructions: 'how', tools: [{ name: 't', description: 'd', inputSchema: { type: 'object' } }], call: async (name, args) => { calls.push([name, args]); if ('boom' in args && args.boom) throw new Error('SECRET inside'); return { content: [{ type: 'text', text: 'ok' }] }; } });
+  const resultOf = async (message: unknown): Promise<Record<string, unknown>> => {
+    const reply = await handle(message);
+    assert.ok(reply && 'result' in reply);
+    return { ...reply.result };
+  };
+  const errorOf = async (message: unknown) => {
+    const reply = await handle(message);
+    assert.ok(reply && 'error' in reply);
+    return reply.error;
+  };
+  const batchOf = async (message: unknown) => {
+    const replies = await handle(message);
+    assert.ok(Array.isArray(replies));
+    return replies;
+  };
   const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'c', version: '0' } } });
   assert.deepEqual(init, { jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'axioth', version: '1.2.3' }, instructions: 'how' } });
   // 모르는 버전을 청하면 가장 새것으로 답한다.
-  assert.equal((await handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } })).result.protocolVersion, PROTOCOL_VERSIONS[0]);
+  assert.equal((await resultOf({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } })).protocolVersion, PROTOCOL_VERSIONS[0]);
   assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
   assert.equal(await handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }), null);
   assert.deepEqual(await handle({ jsonrpc: '2.0', id: 'p', method: 'ping' }), { jsonrpc: '2.0', id: 'p', result: {} });
-  assert.deepEqual((await handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools, [{ name: 't', description: 'd', inputSchema: { type: 'object' } }]);
-  assert.deepEqual((await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 't', arguments: { a: 1 } } })).result, { content: [{ type: 'text', text: 'ok' }] });
+  assert.deepEqual((await resultOf({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).tools, [{ name: 't', description: 'd', inputSchema: { type: 'object' } }]);
+  assert.deepEqual((await resultOf({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 't', arguments: { a: 1 } } })), { content: [{ type: 'text', text: 'ok' }] });
   assert.deepEqual(calls, [['t', { a: 1 }]]);
   for (const [message, code] of [[{ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'nope' } }, -32602], [{ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 't', arguments: [1] } }, -32602],
     [{ jsonrpc: '2.0', id: 6, method: 'resources/list' }, -32601], [{ jsonrpc: '2.0', id: 6, method: 'sampling/createMessage' }, -32601], [{ id: 7, method: 'ping' }, -32600], ['text', -32600], [[], -32600]])
-    assert.equal((await handle(message)).error.code, code, JSON.stringify(message));
+    assert.equal((await errorOf(message)).code, code, JSON.stringify(message));
   // 도구가 던진 것은 밖으로 내지 않는다.
-  assert.deepEqual((await handle({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 't', arguments: { boom: true } } })).error, { code: -32603, message: 'Internal error' });
+  assert.deepEqual((await errorOf({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 't', arguments: { boom: true } } })), { code: -32603, message: 'Internal error' });
   // 묶음: 답할 것만 답한다. 차례로 처리하고, 한 묶음에 받는 수에 끝이 있다(한 요청이 도구 수천 개를 한꺼번에 돌리지 못한다).
-  const order = [];
-  const slow = createMcp({ name: 'a', version: '1', instructions: '', tools: [{ name: 't', description: 'd', inputSchema: { type: 'object' } }], call: async (_n, a) => { order.push('start ' + a.i); await new Promise((r) => setTimeout(r, a.i === 1 ? 30 : 1)); order.push('end ' + a.i); return { content: [] }; } });
+  const order: string[] = [];
+  const slow = createMcp({ name: 'a', version: '1', instructions: '', tools: [{ name: 't', description: 'd', inputSchema: { type: 'object' } }], call: async (_n, a) => { assert.ok('i' in a); order.push('start ' + a.i); await new Promise((r) => setTimeout(r, a.i === 1 ? 30 : 1)); order.push('end ' + a.i); return { content: [] }; } });
   await slow([1, 2, 3].map((i) => ({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 't', arguments: { i } } })));
   assert.deepEqual(order, ['start 1', 'end 1', 'start 2', 'end 2', 'start 3', 'end 3']);
-  assert.equal((await handle(Array.from({ length: MAX_BATCH + 1 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })))).error.code, -32600);
-  assert.equal((await handle(Array.from({ length: MAX_BATCH }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })))).length, MAX_BATCH);
-  assert.deepEqual((await handle([{ jsonrpc: '2.0', id: 9, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }])).map((x) => x.id), [9]);
+  assert.equal((await errorOf(Array.from({ length: MAX_BATCH + 1 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })))).code, -32600);
+  assert.equal((await batchOf(Array.from({ length: MAX_BATCH }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' })))).length, MAX_BATCH);
+  assert.deepEqual((await batchOf([{ jsonrpc: '2.0', id: 9, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }])).map((x) => x.id), [9]);
   // 표준 입출력: 한 줄에 메시지 하나, 깨진 줄에는 파싱 오류로 답하고 계속한다.
   const input = new PassThrough(), output = new PassThrough();
   let out = '';
@@ -158,13 +207,13 @@ test('the tool contract: sixteen read-only tools, each described for an agent, a
 test('over stdio with the official SDK client, row values off: every tool answers in data-and-guidance form and no value leaves by any path', async (t) => {
   const box = await project(t);
   const { client, call, stderr } = await agent(t, box);
-  assert.deepEqual([client.getServerVersion().name, client.getInstructions()], ['axioth', INSTRUCTIONS]);
+  assert.deepEqual([client.getServerVersion()?.name, client.getInstructions()], ['axioth', INSTRUCTIONS]);
   const listed = (await client.listTools()).tools;
   assert.deepEqual(listed.map((x) => x.name), NAMES);
-  assert.ok(listed.every((x) => x.annotations.readOnlyHint === true && x.inputSchema.type === 'object'));
+  assert.ok(listed.every((x) => x.annotations?.readOnlyHint === true && x.inputSchema.type === 'object'));
 
   const all = [];
-  const run = async (name, args) => { const r = await call(name, args); all.push(JSON.stringify(r)); assert.deepEqual([Object.keys(r.body), r.body.notice, r.structuredContent], [['notice', 'guidance', 'data'], NOTICE, r.body], name); return r; };
+  const run = async <N extends string>(name: N, args?: Args) => { const r = await call(name, args); all.push(JSON.stringify(r)); assert.deepEqual([Object.keys(r.body), r.body.notice, r.structuredContent], [['notice', 'guidance', 'data'], NOTICE, r.body], name); return r; };
 
   const status = await run('axioth_status');
   assert.deepEqual([status.isError, status.body.data.project, status.body.data.load.id, status.body.data.load.sample, status.body.data.rowValues, status.body.data.database], [undefined, 'project', box.load.id, false, { enabled: false, maxRows: 100, maskedColumns: 0 }, null]);
@@ -232,7 +281,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
 
   // 값을 돌려주는 도구: 꺼져 있다고, 왜 그런지, 어떻게 켜는지를 답한다. 아무것도 읽지 않는다. 틀린 인자를 줘도 같다.
   for (const [name, args] of [['axioth_query', { query: `SELECT ?t WHERE { ?b <${E}title> ?t }` }], ['axioth_query', { query: 'not sparql SECRET-TITLE' }], ['axioth_query', {}], ['axioth_get_entity', { iri: E + 'secret-novel' }],
-    ['axioth_explain', { s: { type: 'uri', value: E + 'secret-novel' }, p: { type: 'uri', value: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' }, o: { type: 'uri', value: E + 'Book' } }], ['axioth_db_sample', { table: 'book' }]]) {
+    ['axioth_explain', { s: { type: 'uri', value: E + 'secret-novel' }, p: { type: 'uri', value: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' }, o: { type: 'uri', value: E + 'Book' } }], ['axioth_db_sample', { table: 'book' }]] as const) {
     const r = await call(name, args);
     all.push(JSON.stringify({ ...r, echo: undefined }));
     assert.deepEqual([r.isError, r.body.data, r.body.guidance.length], [true, null, 4], name);
@@ -263,7 +312,7 @@ test('over stdio with the official SDK client, row values off: every tool answer
 });
 
 /** axioth 명령을 한 번 실행하고, 쓴 보고서를 읽어 온다. */
-function spawnAxioth(box, args) {
+function spawnAxioth(box: Box, args: string[]) {
   const { spawnSync } = process.getBuiltinModule('node:child_process');
   const r = spawnSync(process.execPath, [bin, ...args], { cwd: box.project, env: box.env, encoding: 'utf8' });
   return { ...r, get file() { return readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8'); } };
@@ -286,7 +335,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
   assert.equal((await call('axioth_query', { query: `ASK { <${E}secret-novel> a <${E}Book> }`, scope: 'asserted' })).body.data.value, false);
   assert.equal((await call('axioth_query', { query: `ASK { <${E}secret-novel> a <${E}Book> }` })).body.data.value, true);
   // 읽는 질의만. 거절의 글은 우리가 쓴 것이다.
-  for (const [query, pattern] of [[`INSERT DATA { <${E}x> <${E}p> <${E}y> }`, /Only read queries/], ['SELECT * { SERVICE <http://example.com/s> { ?s ?p ?o } }', /SERVICE and FROM are not allowed/], ['hello', /must start with SELECT/], ['SELECT * WHERE { ?s ?p', /could not be run/]]) {
+  for (const [query, pattern] of [[`INSERT DATA { <${E}x> <${E}p> <${E}y> }`, /Only read queries/], ['SELECT * { SERVICE <http://example.com/s> { ?s ?p ?o } }', /SERVICE and FROM are not allowed/], ['hello', /must start with SELECT/], ['SELECT * WHERE { ?s ?p', /could not be run/]] as const) {
     const r = await call('axioth_query', { query });
     // 엔진이 낸 글이 있으면 자료 자리(data.error)에만 있다.
     assert.deepEqual([r.isError, Object.keys(r.body.data ?? {})], [true, /could not be run/.test(r.body.guidance[0]) ? ['error'] : []], query);
@@ -303,7 +352,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
   const whole = (await agentWith(t, box, { mcp: { mask: [E + 'title'] } }));
   const full = (await whole.call('axioth_get_entity', { iri: E + 'secret-novel' })).body.data;
   assert.deepEqual(full.outgoing.find((x) => x.p === E + 'title'), { p: E + 'title', o: null, masked: true });
-  assert.deepEqual(full.outgoing.filter((x) => x.p === E + 'writtenBy').map((x) => x.o.value), [E + 'secret-author']);
+  assert.deepEqual(full.outgoing.filter((x) => x.p === E + 'writtenBy').map((x) => x.o?.value), [E + 'secret-author']);
   assert.deepEqual(full.incoming.map((x) => [x.s.value, x.p]), [[E + 'secret-author', E + 'wrote']]);
   assert.ok(!JSON.stringify(full).includes('SECRET-TITLE'));
   assert.equal((await whole.call('axioth_get_entity', { iri: 'not an iri' })).isError, true);
@@ -326,7 +375,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
 
   // 감사 기록: 행 수는 있고 값은 없다.
   const log = box.audit();
-  const rows = (tool) => log.filter((e) => e.tool === tool && e.outcome === 'ok').map((e) => e.rows);
+  const rows = (tool: string) => log.filter((e) => e.tool === tool && e.outcome === 'ok').map((e) => e.rows);
   assert.deepEqual([rows('axioth_query'), rows('axioth_explain'), rows('axioth_run_cqs'), rows('axioth_list_cqs')], [[2, 2, 1, 1], [3], [2], [2]]);
   // 끄면 떠 있는 서버에서도 바로 꺼진다.
   assert.match(spawnAxioth(box, ['mcp', 'rows', 'off']).stdout, /^행 값: 꺼짐\n/);
@@ -339,7 +388,7 @@ test('row values on (--allow-rows or the switch the person sets): values come ba
 });
 
 /** 프로젝트 설정을 바꾸고 에이전트를 새로 붙인다. */
-async function agentWith(t, box, settings, args = []) {
+async function agentWith(t: import('node:test').TestContext, box: Project, settings: object, args: string[] = []) {
   box.write('.axioth/project.json', JSON.stringify(settings));
   return agent(t, box, args);
 }
@@ -371,13 +420,14 @@ test('a sample or partial load, a missing load and a broken setting are said in 
 });
 
 /** 머리를 마음대로 줄 수 있는 HTTP 요청. */
-function raw(port, method, { headers = {}, body, path = '/mcp', host } = {}) {
-  return new Promise((resolve, reject) => {
+function raw(port: number, method: string, { headers = {}, body, path = '/mcp', host }: { headers?: import('node:http').OutgoingHttpHeaders; body?: unknown; path?: string; host?: string } = {}) {
+  type Reply = { error: { code: number }; result: { isError?: boolean; structuredContent: ToolBody<'axioth_query'> } };
+  return new Promise<{ status: number; headers: import('node:http').IncomingHttpHeaders; json: Reply; text: string }>((resolve, reject) => {
     const text = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
     const req = httpRequest({ host: '127.0.0.1', port, method, path, headers: { host: host ?? `127.0.0.1:${port}`, ...(text !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } : {}), ...headers } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
-      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text: data }); });
+      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} assert.ok(res.statusCode); resolve({ status: res.statusCode, headers: res.headers, json, text: data }); });
     });
     req.on('error', reject);
     req.end(text ?? undefined);
@@ -390,12 +440,13 @@ test('/mcp on axioth serve: the local token opens it, a browser cannot reach it,
   process.env.AXIOTH_CONFIG_DIR = join(box.dir, 'cfg');
   t.after(() => { if (saved.AXIOTH_CONFIG_DIR === undefined) delete process.env.AXIOTH_CONFIG_DIR; else process.env.AXIOTH_CONFIG_DIR = saved.AXIOTH_CONFIG_DIR; });
   const APP = 'https://workspace.axioth.com';
-  const events = [], logs = [];
+  const events: { type: string; code?: string }[] = [], logs: string[] = [];
   const serve = await startServer({ root: box.project, port: 0, notify: (e) => events.push(e), log: (l) => logs.push(l) });
   t.after(() => serve.close());
 
   // 토큰: 설정 폴더에, 이 사용자만 읽게. 다시 읽으면 같은 값이고, 돌리면 새 값이다.
   const { token, file } = await localToken();
+  assert.ok(token);
   assert.match(token, new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`));
   assert.deepEqual([file, serve.mcp.tokenFile, (await localToken()).token], [join(box.dir, 'cfg', 'mcp-token.json'), file, token]);
   if (process.platform !== 'win32') assert.deepEqual([statSync(file).mode & 0o777, statSync(dirname(file)).mode & 0o077], [0o600, 0]);
@@ -408,15 +459,15 @@ test('/mcp on axioth serve: the local token opens it, a browser cannot reach it,
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${serve.port}/mcp`), { requestInit: { headers: auth } }));
   t.after(() => client.close());
   assert.deepEqual([(await client.listTools()).tools.map((x) => x.name), client.getInstructions()], [NAMES, INSTRUCTIONS]);
-  const status = JSON.parse((await client.callTool({ name: 'axioth_status', arguments: {} })).content[0].text);
+  const status = JSON.parse(firstText((await client.callTool({ name: 'axioth_status', arguments: {} })).content));
   assert.deepEqual([status.data.load.id, status.data.rowValues.enabled], [box.load.id, false]);
   const off = await client.callTool({ name: 'axioth_query', arguments: { query: 'SELECT * WHERE { ?s ?p ?o }' } });
-  assert.deepEqual([off.isError, /axioth_query is disabled/.test(off.content[0].text), leaks(off.content[0].text)], [true, true, []]);
+  assert.deepEqual([off.isError, /axioth_query is disabled/.test(firstText(off.content)), leaks(firstText(off.content))], [true, true, []]);
   assert.equal(box.audit().at(-1).transport, 'http');
 
   // 토큰이 없거나 틀리면 401. 다른 종류의 비밀은 통하지 않는다: 프로젝트 키(axp_), 로그인 토큰(axw_), 브라우저가 짝지어 받은 토큰.
-  const paired = await pairWithLocal({ port: serve.port, scopes: ['graph:read'], origin: APP, readCode: () => events.findLast((e) => e.type === 'code').code,
-    fetch: async (url, init) => { const u = new URL(url); const r = await raw(serve.port, init.method, { path: u.pathname, headers: { origin: APP }, body: init.body }); return { status: r.status, json: async () => r.json }; } });
+  const paired = await pairWithLocal({ port: serve.port, scopes: ['graph:read'], origin: APP, readCode: () => { const code = events.findLast((e) => e.type === 'code')?.code; assert.ok(code); return code; },
+    fetch: async (url, init) => { assert.ok(init?.method && (typeof url === 'string' || url instanceof URL)); const u = new URL(url); const r = await raw(serve.port, init.method, { path: u.pathname, headers: { origin: APP }, body: init.body }); return new Response(r.text, { status: r.status }); } });
   for (const headers of [{}, { authorization: 'Bearer wrong' }, { authorization: `Bearer ${token.slice(0, -1)}` }, { authorization: `Basic ${token}` }, { authorization: 'Bearer axp_' + 'a'.repeat(43) }, { authorization: 'Bearer axw_' + 'a'.repeat(64) }, { authorization: `Bearer ${paired.token}` }, { cookie: `token=${token}` }]) {
     const r = await raw(serve.port, 'POST', { headers, body: ping });
     assert.deepEqual([r.status, r.json, r.headers['www-authenticate']], [401, { error: 'token' }, 'Bearer'], JSON.stringify(headers).slice(0, 50));
@@ -448,7 +499,7 @@ test('/mcp on axioth serve: the local token opens it, a browser cannot reach it,
   await serve.close();
 
   // 켜는 길은 같다: 명령줄이나 사람이 켜 둔 스위치. 켜면 그렇다고 돌려준다(명령이 터미널에 알린다).
-  const onLogs = [];
+  const onLogs: string[] = [];
   const on = await startServer({ root: box.project, port: 0, mcpAllowRows: true, log: (l) => onLogs.push(l) });
   t.after(() => on.close());
   assert.deepEqual(on.mcp, { tokenFile: file, allowRows: true, maxRows: 100, mask: [], ignoredProjectSwitch: false });
@@ -458,7 +509,9 @@ test('/mcp on axioth serve: the local token opens it, a browser cannot reach it,
   const cq = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'axioth_run_cqs', arguments: {} } };
   const both = await Promise.all([raw(on.port, 'POST', { headers: auth, body: cq }), raw(on.port, 'POST', { headers: auth, body: cq })]);
   assert.deepEqual(both.map((r) => r.json.result.isError === true).sort(), [false, true]);
-  assert.match(both.find((r) => r.json.result.isError).json.result.structuredContent.guidance[0], /already being run/);
+  const failed = both.find((r) => r.json.result.isError);
+  assert.ok(failed);
+  assert.match(failed.json.result.structuredContent.guidance[0], /already being run/);
   // 토큰을 돌리면 옛 토큰은 그때부터 통하지 않는다. 떠 있는 서버에서도 그렇다(서버가 요청마다 파일을 본다).
   const rotated = await localToken({ rotate: true });
   assert.notEqual(rotated.token, token);
@@ -486,7 +539,7 @@ test('/mcp on axioth serve: the local token opens it, a browser cannot reach it,
 
 test('the command line: help, the token subcommand, and the warning when rows are switched on for serve', async (t) => {
   const box = await project(t);
-  const run = (args) => spawnAxioth(box, args);
+  const run = (args: string[]) => spawnAxioth(box, args);
   const help = run(['mcp', '--help']);
   assert.equal(help.status, 0);
   for (const word of ['--allow-rows', '--project', 'axioth mcp token', 'axioth mcp rows on', 'mcp-audit.jsonl', '어떤 LLM도 부르지 않고 API 키를 갖지 않는다']) assert.ok(help.stdout.includes(word), word);
@@ -500,10 +553,10 @@ test('the command line: help, the token subcommand, and the warning when rows ar
   assert.match(turned.stderr, /옛 토큰은 지금부터 통하지 않습니다\(떠 있는 axioth serve에서도\)/);
   // 빈 설정 폴더에서 여러 프로세스가 동시에 처음 만들어도 토큰은 하나다.
   const fresh = { ...box.env, AXIOTH_CONFIG_DIR: join(box.dir, 'race') };
-  const made = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve) => { let out = ''; const c = spawn(process.execPath, [bin, 'mcp', 'token'], { cwd: box.project, env: fresh, stdio: ['ignore', 'pipe', 'ignore'] }); c.stdout.on('data', (d) => { out += d; }); c.on('exit', () => resolve(out.trim())); })));
+  const made = await Promise.all(Array.from({ length: 8 }, () => new Promise<string>((resolve) => { let out = ''; const c = spawn(process.execPath, [bin, 'mcp', 'token'], { cwd: box.project, env: fresh, stdio: ['ignore', 'pipe', 'ignore'] }); c.stdout.on('data', (d) => { out += d; }); c.on('exit', () => resolve(out.trim())); })));
   assert.deepEqual([new Set(made).size, made[0], /^axm_/.test(made[0])], [1, JSON.parse(readFileSync(join(box.dir, 'race', 'mcp-token.json'), 'utf8')).token, true]);
   // 깨진 토큰 파일은 조용히 덮어쓰지 않는다(다른 프로세스가 돌려준 토큰을 죽일 수 있다). 다시 만드는 법을 알린다.
-  writeFileSync(join(box.config ?? box.env.AXIOTH_CONFIG_DIR, 'mcp-token.json'), '{');
+  writeFileSync(join(box.env.AXIOTH_CONFIG_DIR, 'mcp-token.json'), '{');
   assert.match(run(['mcp', 'token']).stderr, /깨졌습니다.*--rotate/);
   assert.match(run(['mcp', 'token', '--rotate']).stdout, /^axm_/);
   assert.equal(run(['mcp', 'token']).status, 0);
@@ -534,13 +587,13 @@ test('an agent that can edit project files cannot read values through counts, fo
   // 기준을 속이는 길 1: 판정 보고서를 지어내 폴더에 둔다(지금 파일들과 맞는 basis와 inputs로). 폴더 안의 보고서는 기준이 아니다.
   const real = JSON.parse(readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8'));
   const { sha256 } = await import('../src/inference.mjs');
-  const now = (path) => sha256(readFileSync(join(box.project, path), 'utf8'));
+  const now = (path: string) => sha256(readFileSync(join(box.project, path), 'utf8'));
   box.write('reports/cq-verification.local.json', JSON.stringify({ ...real, checkedAt: new Date().toISOString(), results: attack.map((a) => ({ id: a.id, ok: true, implemented: true, expected: null, count: 1 })),
     basis: { ...Object.fromEntries(['queries/manifest.json', ...attack.map((a) => 'queries/' + a.file)].map((p) => [p, now(p)])), 'urn:axioth:inference': real.basis['urn:axioth:inference'] } }));
   assert.equal((await call('axioth_run_cqs')).isError, true);
   // 길 2: 프로젝트 설정을 고쳐 행 값을 켠다. 읽지 않는다.
   box.write('.axioth/project.json', JSON.stringify({ mcp: { allowRows: true, maxRows: 10000 } }));
-  for (const [name, args] of [['axioth_query', { query: `SELECT ?t WHERE { ?b <${E}title> ?t }` }], ['axioth_get_entity', { iri: E + 'secret-novel' }], ['axioth_db_sample', { table: 'book' }]]) assert.match((await call(name, args)).body.guidance[0], /is disabled/, name);
+  for (const [name, args] of [['axioth_query', { query: `SELECT ?t WHERE { ?b <${E}title> ?t }` }], ['axioth_get_entity', { iri: E + 'secret-novel' }], ['axioth_db_sample', { table: 'book' }]] as const) assert.match((await call(name, args)).body.guidance[0], /is disabled/, name);
   const status = (await call('axioth_status')).body;
   assert.deepEqual([status.data.rowValues.enabled, status.guidance.some((g) => /"mcp\.allowRows" in \.axioth\/project\.json is not read/.test(g))], [false, true]);
   assert.equal((await call('axioth_run_cqs')).isError, true);
@@ -592,13 +645,13 @@ test('what a report says about itself is not believed, and text from files never
   spawnAxioth(box, ['cq', 'run', '--include-values']);
   const full = JSON.parse(readFileSync(join(box.project, 'reports', 'cq-verification.local.json'), 'utf8'));
   assert.ok(leaks(JSON.stringify(full)).length > 0);
-  box.write('reports/cq-verification.json', JSON.stringify({ ...full, values: 'omitted', note: 'SECRET-TITLE in a note', warnings: ['SHACL 검증기를 돌리지 못했습니다: bad value "SECRET-TITLE One"', 'SECRET-TITLE in a warning'], results: full.results.map((r) => ({ ...r, sample: [{ t: { value: 'SECRET-TITLE One' } }], query: 'SELECT "SECRET-TITLE"' })) }));
+  box.write('reports/cq-verification.json', JSON.stringify({ ...full, values: 'omitted', note: 'SECRET-TITLE in a note', warnings: ['SHACL 검증기를 돌리지 못했습니다: bad value "SECRET-TITLE One"', 'SECRET-TITLE in a warning'], results: full.results.map((r: object) => ({ ...r, sample: [{ t: { value: 'SECRET-TITLE One' } }], query: 'SELECT "SECRET-TITLE"' })) }));
   // 모델에 지시처럼 읽히는 이름의 클래스가 있고, 매핑 파일 하나가 깨져 있다.
   box.write('ontology/model.ttl', MODEL);
   const { call } = await agent(t, box);
   const verdicts = await call('axioth_get_cq_verdicts');
   assert.deepEqual(verdicts.body.data.reports.map((r) => [r.path, r.values, r.results[0].count, 'actual' in r.results[0], 'sample' in r.results[0]]), [['reports/cq-verification.local.json', 'omitted', 2, false, false], ['reports/cq-verification.json', 'omitted', 2, false, false]]);
-  assert.deepEqual(leaks(verdicts.content[0].text), []);
+  assert.deepEqual(leaks(firstText(verdicts.content)), []);
   assert.deepEqual(verdicts.body.data.reports[1].warnings, ['SHACL 검증기를 돌리지 못했습니다.']);
 
   // 예시 질의에 자료의 IRI가 들어가지 않는다.
@@ -623,9 +676,9 @@ test('what a report says about itself is not believed, and text from files never
 });
 
 for (const [kind, connect] of [
-  ['stdio', async (t, box, on) => { const a = await agent(t, box, on ? ['--allow-rows'] : []); return { call: a.call, close: () => a.client.close() }; }],
-  ['POST /mcp', (t, box, on) => httpAgent(t, box, on ? { mcpAllowRows: true } : {})],
-]) test(`what an agent ran while row values were on is never taken for the person's own run (${kind})`, async (t) => {
+  ['stdio', async (t: import('node:test').TestContext, box: Project, on: boolean) => { const a = await agent(t, box, on ? ['--allow-rows'] : []); return { call: a.call, close: () => a.client.close() }; }],
+  ['POST /mcp', (t: import('node:test').TestContext, box: Project, on: boolean) => httpAgent(t, box, on ? { mcpAllowRows: true } : {})],
+] as const) test(`what an agent ran while row values were on is never taken for the person's own run (${kind})`, async (t) => {
   for (const how of ['switch', 'flag']) {
     const box = await project(t);
     const record = () => readFileSync(join(box.load.dir, 'cq-last-run.json'), 'utf8');
@@ -659,8 +712,8 @@ test('labels written by rows stay in while row values are off, and the rows comm
   const box = await project(t, { load: { data: DATA + ' :Kind9 a owl:Class ; rdfs:label "SECRET-TITLE label" . :Book rdfs:label "SECRET-TITLE book"@en . :prop9 a owl:DatatypeProperty ; rdfs:label "SECRET-TITLE prop" .' } });
   const { call } = await agent(t, box);
   const off = await call('axioth_describe_model');
-  assert.deepEqual(leaks(off.content[0].text), []);
-  const label = (r, key, name) => r.body.data[key].find((x) => x.iri === E + name)?.label;
+  assert.deepEqual(leaks(firstText(off.content)), []);
+  const label = (r: { body: ToolBody<'axioth_describe_model'> }, key: 'classes' | 'properties', name: string) => r.body.data[key].find((x) => x.iri === E + name)?.label;
   // 모델에 적힌 라벨은 그대로 나가고, 자료가 만든 클래스와 속성은 IRI만 나간다.
   assert.deepEqual([label(off, 'classes', 'Book'), label(off, 'classes', 'Kind9'), label(off, 'properties', 'title'), label(off, 'properties', 'prop9')], ['Book', null, 'title', null]);
   // 라벨로 찾아도 걸리지 않는다(있는지 없는지도 말하지 않는다).
@@ -690,6 +743,6 @@ test('one malformed report does not take the others down', async (t) => {
     assert.equal(r.isError, undefined);
     assert.deepEqual(r.body.data.reports.map((x) => x.path), ['reports/cq-verification.local.json', 'reports/a.json', 'reports/b.json']);
     assert.equal(r.body.data.reports[0].results.length, 3);
-    if (!args.length) assert.deepEqual(leaks(r.content[0].text), []);
+    if (!args.length) assert.deepEqual(leaks(firstText(r.content)), []);
   }
 });

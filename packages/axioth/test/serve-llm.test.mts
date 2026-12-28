@@ -3,7 +3,7 @@
 // 보는 것: 꺼진 상태(404), 범위(llm:run 없는 토큰 거부), 요청의 꼴(정해진 한 가지만), 한도(동시 1, 시간당 상한, 본문 크기), 취소와 시간 초과가 프로세스를 끝내는지,
 // 키가 응답과 기록에 나오지 않는지, 글과 답이 기록에 남지 않는지.
 import './helpers/guard.mjs';
-import { test } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -11,10 +11,10 @@ import { createServer as createHttpServer, request as httpRequest } from 'node:h
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startServer } from '../src/commands/serve.mjs';
+import { type ServerEvent, type ServerOptions, startServer } from '../src/commands/serve.mjs';
 import { localToken } from '../src/mcp/token.mjs';
 import { MAX_BODY } from '../src/serve/app.mjs';
-import { LLM_ERRORS, LlmError, MODEL_NAME } from '../src/serve/llm/driver.mjs';
+import { type Driver, LLM_ERRORS, LlmError, MODEL_NAME } from '../src/serve/llm/driver.mjs';
 import { apiKeyDriver, PROVIDERS } from '../src/serve/llm/drivers/api-key.mjs';
 import { builtinDrivers } from '../src/serve/llm/drivers/index.mjs';
 import { ollamaUrl } from '../src/serve/llm/drivers/ollama.mjs';
@@ -26,6 +26,24 @@ import { SCOPES, gatekeeper } from '../src/serve/security.mjs';
 import { sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
 
+function portOf(server: import('node:http').Server) {
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return address.port;
+}
+
+export type CallOptions = { origin?: string, token?: string, body?: string | object | null, headers?: import('node:http').OutgoingHttpHeaders };
+type Description = Awaited<ReturnType<ReturnType<typeof createLlm>['describe']>>;
+export interface HttpResult<Path extends string = string> {
+  status: number;
+  text: string;
+  json: Record<string, unknown> & (
+    Path extends '/v1/llm' ? Description :
+    Path extends '/mcp' ? { result: { tools: { name: string }[] } } :
+    unknown
+  );
+}
+
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const DEV = 'http://127.0.0.1:3178', OTHER = 'http://127.0.0.1:3179';
 // 이 파일의 시험은 설정 폴더를 제 것으로 쓴다(사용자의 llm.json을 읽지도 쓰지도 않는다).
@@ -36,9 +54,9 @@ process.on('exit', () => rmSync(CONFIG, { recursive: true, force: true }));
 const resetConfig = () => rmSync(join(CONFIG, 'llm.json'), { force: true });
 
 /** 머리를 마음대로 줄 수 있는 HTTP 요청. abort()로 중간에 끊을 수 있다. */
-function call(port, method, path, { origin, token, body, headers = {} } = {}) {
-  let req;
-  const done = new Promise((resolve, reject) => {
+function call<Path extends string>(port: number, method: string, path: Path, { origin, token, body, headers = {} }: CallOptions = {}) {
+  let req: import('node:http').ClientRequest;
+  const done = new Promise<HttpResult<Path> & { headers: import('node:http').IncomingHttpHeaders }>((resolve, reject) => {
     const text = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
     req = httpRequest({ host: '127.0.0.1', port, method, path, headers: {
       host: `127.0.0.1:${port}`, ...(origin ? { origin } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -46,42 +64,42 @@ function call(port, method, path, { origin, token, body, headers = {} } = {}) {
     } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
-      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text: data }); });
+      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode ?? assert.fail(), headers: res.headers, json, text: data }); });
     });
     req.on('error', reject);
     req.end(text ?? undefined);
   });
-  done.abort = () => req.destroy();
-  return done;
+  return Object.assign(done, { abort: () => req.destroy() });
 }
 
 /** 서버 하나. events: 터미널에 알린 일. logs: 터미널에 낸 기록. */
-async function server(t, { llm, origins = [DEV, OTHER] } = {}) {
+async function server(t: TestContext, { llm, origins = [DEV, OTHER] }: { llm?: Exclude<ServerOptions['llm'], false>, origins?: string[] } = {}) {
   const { project } = sandbox(t);
-  const events = [], logs = [];
-  const s = await startServer({ root: project, port: 0, origins, notify: (e) => events.push(e), log: (line) => logs.push(line), ...(llm === undefined ? {} : { llm: { commands: NO_CLI, ...llm } }) });
+  const events: ServerEvent[] = [], logs: string[] = [];
+  const s = await startServer({ root: project, port: 0, origins, notify: (e) => events.push(e), log: (line: string) => logs.push(line), ...(llm === undefined ? {} : { llm: { commands: NO_CLI, ...llm } }) });
   t.after(() => s.close());
   return { ...s, events, logs };
 }
 
 /** 짝짓기를 끝까지 해 토큰을 받는다(페이지가 하는 일 그대로). */
-async function pair(s, scopes, origin = DEV) {
-  return pagePair({ call, origin, port: s.port, scopes, codes: () => s.events.findLast((e) => e.type === 'code' && e.origin === origin).code });
+async function pair(s: Awaited<ReturnType<typeof server>>, scopes: string[], origin = DEV) {
+  return pagePair({ call, origin, port: s.port, scopes, codes: () => s.events.findLast((e): e is Extract<ServerEvent, { type: 'code' }> => e.type === 'code' && e.origin === origin)?.code });
 }
-const tokenFor = async (s, scopes = ['llm:run'], origin = DEV) => { const r = await pair(s, scopes, origin); assert.ok(r.token, String(r.error?.reason)); return r.token; };
+const tokenFor = async (s: Awaited<ReturnType<typeof server>>, scopes = ['llm:run'], origin = DEV) => { const r = await pair(s, scopes, origin); assert.ok('token' in r && r.token, 'error' in r ? r.error.reason : undefined); return r.token; };
 
 const SCHEMA = { type: 'object', properties: { title: { type: 'string' }, widgets: { type: 'array', items: { type: 'object', properties: { kind: { enum: ['table', 'chart'] }, sparql: { type: 'string' } }, required: ['kind', 'sparql'], additionalProperties: false } } }, required: ['title', 'widgets'], additionalProperties: false };
 const ASK = { driver: 'echo', system: 'SYSTEM-PROMPT-TEXT', user: 'USER-QUESTION-TEXT', schema: SCHEMA };
 /** 이 파일의 시험은 이 컴퓨터에 깔린 진짜 codex와 claude를 실행하지 않는다: 없는 경로를 준다(그 드라이버들의 시험은 serve-llm-cli.test.mjs). */
 const NO_CLI = { codex: '/nonexistent/axioth-test/codex', 'claude-code': '/nonexistent/axioth-test/claude' };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const until = async (check, what) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`기다렸지만 되지 않았다: ${what}`); };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (check: () => unknown, what: string) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`기다렸지만 되지 않았다: ${what}`); };
 
 /**
  * 프로그램을 실행하는 드라이버의 자리(다음 PR의 Codex, Claude Code가 이렇게 생긴다). node를 고정한 인자로 띄운다.
  * hang: 끝나지 않는다(취소와 시간 초과를 본다). 아니면 받은 것(인자, 표준 입력, 작업 폴더, 환경 변수 이름)을 JSON으로 낸다.
  */
-function processDriver(id, { hang = false, seen = [] } = {}) {
+type SpawnRecord = { pid: number, dir: string };
+function processDriver(id: string, { hang = false, seen = [] }: { hang?: boolean, seen?: SpawnRecord[] } = {}): Driver & { seen: SpawnRecord[] } {
   const script = hang
     // 끝내라는 신호(SIGTERM)를 무시해 본다: 그래도 SIGKILL로 끝나야 한다. 손자 프로세스도 하나 띄운다.
     ? `process.on('SIGTERM', () => {}); const g = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync('grandchild.pid', String(g.pid)); setInterval(() => {}, 1000);`
@@ -90,7 +108,7 @@ function processDriver(id, { hang = false, seen = [] } = {}) {
     id, label: id, kind: 'cli', seen,
     detect: async () => ({ installed: true, signedIn: true, models: ['m-1'], defaultModel: null }),
     async run({ model, system, user, signal }) {
-      const r = await runCommand({ file: process.execPath, args: ['-e', script, '--', ...(model ? ['--model', model] : [])], input: `${system}\n${user}`, signal, onSpawn: (child, dir) => seen.push({ pid: child.pid, dir }) });
+      const r = await runCommand({ file: process.execPath, args: ['-e', script, '--', ...(model ? ['--model', model] : [])], input: `${system}\n${user}`, signal, onSpawn: (child, dir) => seen.push({ pid: child.pid ?? assert.fail(), dir }) });
       return { data: { report: JSON.parse(r.stdout) } };
     },
   };
@@ -105,10 +123,10 @@ test('schemas: only known keywords are accepted, answers are checked against the
     [{ type: 'object', properties: { a: { minLength: -1 } } }, 'minLength'], [{ type: 'object', properties: { a: { anyOf: [] } } }, 'anyOf'], [{ type: 'object', properties: { a: true } }, 'not_object'],
     [JSON.parse('{"type":"object","__proto__":{"x":1}}'), 'unsupported']]) assert.equal(checkSchema(bad)?.reason, reason, JSON.stringify(bad));
   // 크기와 깊이.
-  let deep = { type: 'string' };
+  let deep: object = { type: 'string' };
   for (let i = 0; i < SCHEMA_LIMITS.depth + 2; i++) deep = { type: 'array', items: deep };
-  assert.equal(checkSchema({ type: 'object', properties: { a: deep } }).reason, 'too_deep');
-  assert.equal(checkSchema({ type: 'object', properties: Object.fromEntries(Array.from({ length: SCHEMA_LIMITS.nodes + 1 }, (_, i) => ['p' + i, { type: 'string' }])) }).reason, 'too_large');
+  assert.equal(checkSchema({ type: 'object', properties: { a: deep } })?.reason, 'too_deep');
+  assert.equal(checkSchema({ type: 'object', properties: Object.fromEntries(Array.from({ length: SCHEMA_LIMITS.nodes + 1 }, (_, i) => ['p' + i, { type: 'string' }])) })?.reason, 'too_large');
   // format과 pattern은 받되 검사하지 않는다: 페이지가 준 정규식을 돌리지 않는다.
   const loose = { type: 'object', properties: { a: { type: 'string', pattern: '(a+)+$', format: 'email' } } };
   assert.equal(checkSchema(loose), null);
@@ -177,8 +195,8 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   const reader = await tokenFor(s, ['graph:read']);
   // 터미널에는 범위가 보인다.
   const token = await tokenFor(s, ['llm:run']);
-  assert.deepEqual(s.events.findLast((e) => e.type === 'code').scopes, ['llm:run']);
-  for (const [method, path, body] of [['GET', '/v1/llm'], ['POST', '/v1/llm/run', ASK], ['POST', '/v1/llm/cancel', {}]]) {
+  assert.deepEqual(s.events.findLast((e) => e.type === 'code')?.scopes, ['llm:run']);
+  for (const [method, path, body] of [['GET', '/v1/llm'], ['POST', '/v1/llm/run', ASK], ['POST', '/v1/llm/cancel', {}]] as const) {
     // 토큰 없음, 틀린 토큰, 출처 없는 요청, 다른 출처에서 쓴 토큰: 401. 범위 없는 토큰: 403.
     for (const who of [{ origin: DEV }, { origin: DEV, token: token.slice(0, -1) + (token.at(-1) === 'A' ? 'B' : 'A') }, { token }, { origin: OTHER, token }])
       assert.deepEqual([(await call(s.port, method, path, { ...who, body })).status, (await call(s.port, method, path, { ...who, body })).json], [401, { error: 'token' }], `${method} ${path}`);
@@ -189,7 +207,7 @@ test('on: only a token with llm:run reaches it, and that scope reaches nothing e
   }
   assert.equal((await call(s.port, 'GET', '/v1/llm/run', { origin: DEV, token })).status, 405);
   // llm:run만 받은 토큰은 그래프도 DB도 읽지 못한다.
-  for (const [method, path, body] of [['POST', '/v1/query', { query: 'SELECT * WHERE { ?s ?p ?o }' }], ['GET', '/v1/model'], ['GET', '/v1/loads'], ['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 't' }]])
+  for (const [method, path, body] of [['POST', '/v1/query', { query: 'SELECT * WHERE { ?s ?p ?o }' }], ['GET', '/v1/model'], ['GET', '/v1/loads'], ['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 't' }]] as const)
     assert.equal((await call(s.port, method, path, { origin: DEV, token, body })).status, 403, path);
   const status = (await call(s.port, 'GET', '/v1/status', { origin: DEV, token })).json;
   assert.deepEqual([status.llm, status.scopes], [true, ['llm:run']]);
@@ -225,7 +243,7 @@ test('only one shape of request runs: text, a schema, and names from the list', 
   const proc = processDriver('proc');
   const s = await server(t, { llm: { echo: true, drivers: [proc] } });
   const token = await tokenFor(s);
-  const run = (body) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body });
+  const run = (body: object) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body });
   for (const [change, field] of [
     // 드라이버는 목록의 이름만. 경로도 명령도 아니다.
     [{ driver: 'sh' }, 'driver'], [{ driver: '/bin/sh' }, 'driver'], [{ driver: '../echo' }, 'driver'], [{ driver: ['echo'] }, 'driver'], [{ driver: undefined }, 'driver'], [{ driver: 'constructor' }, 'driver'], [{ driver: '__proto__' }, 'driver'],
@@ -237,7 +255,7 @@ test('only one shape of request runs: text, a schema, and names from the list', 
     [{ stream: true }, 'stream'], [{ id: 'short' }, 'id'], [{ id: 'has space in it' }, 'id'],
     // 모르는 이름은 받지 않는다: 실행 파일, 인자, 작업 폴더, 환경 변수, 주소를 정할 자리가 없다.
     [{ command: 'sh' }, 'unknown'], [{ args: ['-c', 'id'] }, 'unknown'], [{ cwd: '/' }, 'unknown'], [{ env: { PATH: '/tmp' } }, 'unknown'], [{ url: 'http://example.com' }, 'unknown'], [{ baseUrl: 'http://example.com' }, 'unknown'], [{ tools: [] }, 'unknown'],
-  ]) {
+  ] as const) {
     const r = await run({ ...ASK, ...change });
     assert.deepEqual([r.status, r.json.ok, r.json.error, r.json.field], [400, false, 'request', field], JSON.stringify(change));
   }
@@ -259,15 +277,21 @@ test('only one shape of request runs: text, a schema, and names from the list', 
   const injected = '"; touch /tmp/axioth-pwned; --model x $(id) `id`';
   const r = await run({ driver: 'proc', model: 'm-1', system: injected, user: injected, schema: REPORT });
   assert.equal(r.status, 200, r.text);
-  const { report } = r.json.data;
+  const { data } = r.json;
+  assert.ok(data && typeof data === 'object' && 'report' in data);
+  const { report } = data;
+  assert.ok(report && typeof report === 'object');
+  assert.ok('argv' in report && 'stdin' in report && 'files' in report);
+  assert.ok('cwd' in report && typeof report.cwd === 'string');
+  assert.ok('env' in report && Array.isArray(report.env) && report.env.every((name: unknown) => typeof name === 'string'));
   assert.deepEqual(report.argv, ['--model', 'm-1']);
   assert.equal(report.stdin, `${injected}\n${injected}`);
   assert.deepEqual(report.files, []);
   assert.match(report.cwd, /axioth-llm-/);
   assert.notEqual(report.cwd, process.cwd());
-  assert.ok(report.env.every((k) => [...PASSED_ENV, RUN_MARK].includes(k)), report.env.join(' '));
+  assert.ok(report.env.every((k: string) => [...PASSED_ENV, RUN_MARK].includes(k)), report.env.join(' '));
   assert.ok(!report.env.includes('AXIOTH_TEST_SECRET') && !report.env.includes('AXIOTH_CONFIG_DIR'));
-  assert.equal(existsSync(proc.seen.at(-1).dir), false);
+  assert.equal(existsSync((proc.seen.at(-1) ?? assert.fail()).dir), false);
   assert.equal(existsSync('/tmp/axioth-pwned'), false);
   // 없는 프로그램은 not_installed.
   await assert.rejects(runCommand({ file: 'axioth-no-such-program-xyz', args: [] }), (e) => e instanceof LlmError && e.code === 'not_installed');
@@ -275,13 +299,13 @@ test('only one shape of request runs: text, a schema, and names from the list', 
 
 test('limits: one at a time, and an hourly ceiling', async (t) => {
   let clock = Date.parse('2026-12-24T00:00:00Z');
-  const gates = [];
+  const gates: Array<() => void> = [];
   /** 놓아줄 때까지 끝나지 않는 드라이버. */
-  const slow = { id: 'slow', label: 'slow', kind: 'test', detect: async () => ({ installed: true, signedIn: true, models: [], defaultModel: null }),
+  const slow: Driver = { id: 'slow', label: 'slow', kind: 'test', detect: async () => ({ installed: true, signedIn: true, models: [], defaultModel: null }),
     run: ({ signal }) => new Promise((resolve, reject) => { gates.push(() => resolve({ text: '{"title":"t","widgets":[]}' })); signal.addEventListener('abort', () => reject(signal.reason)); }) };
   const s = await server(t, { llm: { echo: true, perHour: 3, drivers: [slow], now: () => clock } });
   const token = await tokenFor(s), other = await tokenFor(s, ['llm:run'], OTHER);
-  const run = (body, who = { origin: DEV, token }) => call(s.port, 'POST', '/v1/llm/run', { ...who, body });
+  const run = (body: object, who = { origin: DEV, token }) => call(s.port, 'POST', '/v1/llm/run', { ...who, body });
   const limits = async () => (await call(s.port, 'GET', '/v1/llm', { origin: DEV, token })).json.limits;
 
   // 동시 1건: 하나가 도는 동안에는 같은 페이지도 다른 출처의 페이지도 429 busy. 줄을 서지 않는다.
@@ -319,19 +343,19 @@ test('cancel, timeout and a closed connection end the child process and remove i
   const hang = processDriver('hang', { hang: true });
   const s = await server(t, { llm: { drivers: [hang] } });
   const token = await tokenFor(s), other = await tokenFor(s, ['llm:run'], OTHER);
-  const cancel = (who, body = {}) => call(s.port, 'POST', '/v1/llm/cancel', { ...who, body });
+  const cancel = (who: CallOptions, body = {}) => call(s.port, 'POST', '/v1/llm/cancel', { ...who, body });
   const begin = async (body = {}) => {
     const before = hang.seen.length;
     const pending = call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { driver: 'hang', system: '', user: 'u', schema: REPORT, ...body } });
     await until(() => hang.seen.length > before, '프로세스가 뜬다');
-    const { pid, dir } = hang.seen.at(-1);
+    const { pid, dir } = hang.seen.at(-1) ?? assert.fail();
     // 그 프로그램이 띄운 프로세스(손자)도 함께 끝나야 한다.
     await until(() => existsSync(join(dir, 'grandchild.pid')) && readFileSync(join(dir, 'grandchild.pid'), 'utf8') !== '', '손자 프로세스가 뜬다');
     const grandchild = Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8'));
     assert.ok(alive(pid) && alive(grandchild) && existsSync(dir));
     return { pending, pid, grandchild, dir };
   };
-  const gone = async ({ pid, grandchild, dir }) => { await until(() => !alive(pid) && !alive(grandchild) && !existsSync(dir), '프로세스와 손자가 끝나고 폴더가 지워진다'); };
+  const gone = async ({ pid, grandchild, dir }: SpawnRecord & { grandchild: number }) => { await until(() => !alive(pid) && !alive(grandchild) && !existsSync(dir), '프로세스와 손자가 끝나고 폴더가 지워진다'); };
 
   // 1. 취소. 다른 토큰은 끊지 못하고, 실행이 있는지도 모른다. 다른 id로도 끊기지 않는다.
   const a = await begin({ id: 'run-aaaa-1' });
@@ -375,19 +399,24 @@ test('cancel, timeout and a closed connection end the child process and remove i
 });
 
 /** 가짜 제공자: 받은 요청을 적어 두고, 정해 준 답을 한다. */
-async function fakeUpstream(t, answer) {
-  const seen = [];
+type UpstreamRequest = {
+  method?: string, url?: string, headers: import('node:http').IncomingHttpHeaders,
+  body: { messages: { content: string }[], model: string, max_tokens?: number, max_completion_tokens?: number,
+    response_format: { json_schema: { schema: { properties: { title: { minLength: number } } } } } }
+};
+async function fakeUpstream(t: TestContext, answer: (req: UpstreamRequest, count: number) => { status?: number, headers?: import('node:http').OutgoingHttpHeaders, body: unknown }) {
+  const seen: UpstreamRequest[] = [];
   const srv = createHttpServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     seen.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null });
-    const a = await answer(seen.at(-1), seen.length);
+    const a = await answer(seen[seen.length - 1], seen.length);
     res.writeHead(a.status ?? 200, { 'content-type': 'application/json', ...(a.headers ?? {}) });
     res.end(typeof a.body === 'string' ? a.body : JSON.stringify(a.body ?? {}));
   });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }));
-  return { url: `http://127.0.0.1:${srv.address().port}`, seen };
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise<void>((r) => { srv.closeAllConnections(); srv.close(() => r()); }));
+  return { url: `http://127.0.0.1:${portOf(srv)}`, seen };
 }
 const ANSWER = { title: '판매', widgets: [{ kind: 'chart', sparql: 'SELECT ?x WHERE { ?x a ?y }' }] };
 
@@ -396,11 +425,11 @@ test('API key drivers: the key stays on this computer and goes only into the req
   resetConfig();
   let mode = 'ok';
   const stray = await fakeUpstream(t, () => ({ body: {} }));
-  const reply = (wire) => (req) => {
+  const reply = (wire: string) => (req: UpstreamRequest) => {
     if (mode === '401') return { status: 401, body: { error: { message: `Incorrect API key provided: ${Object.values(KEYS).join(' ')}` } } };
     if (mode === '429') return { status: 429, headers: { 'retry-after': '17' }, body: { error: { message: 'rate limit' } } };
     if (mode === '402') return { status: 402, body: {} };
-    if (mode === '500') return { status: 500, body: { error: { message: `boom ${req.body.messages.at(-1).content}` } } };
+    if (mode === '500') return { status: 500, body: { error: { message: `boom ${req.body.messages.at(-1)?.content}` } } };
     if (mode === 'redirect') return { status: 307, headers: { location: `${stray.url}/steal` }, body: {} };
     if (mode === 'garbage') return { body: 'not json at all' };
     const text = mode === 'wrong' ? '{"title":5,"widgets":[]}' : mode === 'prose' ? 'Here is your JSON: {}' : JSON.stringify(ANSWER);
@@ -410,7 +439,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
   const ups = { anthropic: await fakeUpstream(t, reply('messages')), openai: await fakeUpstream(t, reply('chat')), gemini: await fakeUpstream(t, reply('chat')), openrouter: await fakeUpstream(t, reply('chat')) };
   const s = await server(t, { llm: { endpoints: Object.fromEntries(Object.entries(ups).map(([k, v]) => [k, `${v.url}/v1/x`])) } });
   const token = await tokenFor(s);
-  const run = (body) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { system: 'SYS', user: 'USER-QUESTION', schema: { ...SCHEMA, properties: { ...SCHEMA.properties, title: { type: 'string', minLength: 1 } } }, maxTokens: 777, ...body } });
+  const run = (body: object) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { system: 'SYS', user: 'USER-QUESTION', schema: { ...SCHEMA, properties: { ...SCHEMA.properties, title: { type: 'string', minLength: 1 } } }, maxTokens: 777, ...body } });
   const list = async () => Object.fromEntries((await call(s.port, 'GET', '/v1/llm', { origin: DEV, token })).json.drivers.map((d) => [d.id, d]));
 
   // 키가 없으면 준비되지 않았다. 환경 변수의 키는 쓰지 않는다(사용자가 이 명령으로 넣은 것만).
@@ -452,7 +481,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
   // Gemini: Google이 따로 둔 OpenAI 꼴의 주소. 목록에는 구독 로그인이 아니라 키로만 지원하는 이유가 붙는다.
   const g = await run({ driver: 'gemini' });
   assert.deepEqual([g.status, g.json.data, ups.gemini.seen[0].headers.authorization, ups.gemini.seen[0].body.max_tokens, ups.gemini.seen[0].body.model], [200, ANSWER, `Bearer ${KEYS.gemini}`, 777, 'gemini-test']);
-  assert.match(l.gemini.notice, /Gemini CLI의 Google 로그인은 Google의 약관이 다른 프로그램에서 쓰는 것을 금지해/);
+  assert.match(l.gemini.notice ?? assert.fail(), /Gemini CLI의 Google 로그인은 Google의 약관이 다른 프로그램에서 쓰는 것을 금지해/);
   assert.equal(l.openai.notice, undefined);
   // 사용자가 적지 않은 모델은 고를 수 없다.
   assert.deepEqual([(await run({ driver: 'openai', model: 'gpt-other' })).status, (await run({ driver: 'openai', model: 'gpt-other' })).json.allowed], [400, ['gpt-test']]);
@@ -461,7 +490,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
   const all = [a, o, g, r];
   for (const [m, status, error, extra] of [['401', 409, 'signed_out', { reason: 'signed_out', upstreamStatus: 401 }], ['429', 429, 'upstream_limit', { upstreamStatus: 429, retryAfter: 17 }], ['402', 429, 'upstream_limit', { upstreamStatus: 402 }],
     ['500', 502, 'upstream_error', { upstreamStatus: 500 }], ['garbage', 502, 'bad_output', { detail: 'not_json' }], ['wrong', 502, 'bad_output', { detail: 'schema', path: '/title' }], ['prose', 502, 'bad_output', { detail: 'not_json' }],
-    ['cut', 502, 'bad_output', { detail: 'truncated' }], ['refusal', 502, 'bad_output', { detail: 'refusal' }], ['redirect', 502, 'upstream_error', { detail: 'network' }]]) {
+    ['cut', 502, 'bad_output', { detail: 'truncated' }], ['refusal', 502, 'bad_output', { detail: 'refusal' }], ['redirect', 502, 'upstream_error', { detail: 'network' }]] as const) {
     mode = m;
     for (const driver of Object.keys(PROVIDERS)) {
       const f = await run({ driver });
@@ -489,7 +518,7 @@ test('API key drivers: the key stays on this computer and goes only into the req
   assert.deepEqual(builtinDrivers().map((d) => d.id), ['codex', 'claude-code', 'chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter', 'ollama']);
   // 드라이버를 직접 불러도 키 없이는 요청이 나가지 않는다.
   const lone = apiKeyDriver('anthropic', { settings: async () => ({ keys: {} }), url: `${stray.url}/x` });
-  await assert.rejects(lone.run({ model: 'm', system: '', user: 'u', schema: SCHEMA, maxTokens: 1, signal: new AbortController().signal }), (e) => e.code === 'signed_out');
+  await assert.rejects(lone.run({ model: 'm', system: '', user: 'u', schema: SCHEMA, maxTokens: 1, signal: new AbortController().signal }), (e) => e instanceof LlmError && e.code === 'signed_out');
   assert.equal(stray.seen.length, 0);
 });
 
@@ -503,18 +532,18 @@ test('Ollama driver: the local server is found, its models are the list, and the
   });
   const s = await server(t, { llm: { endpoints: { ollama: up.url } } });
   const token = await tokenFor(s);
-  const run = (body) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { driver: 'ollama', system: 'SYS', user: 'Q', schema: SCHEMA, maxTokens: 300, ...body } });
+  const run = (body: object) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token, body: { driver: 'ollama', system: 'SYS', user: 'Q', schema: SCHEMA, maxTokens: 300, ...body } });
   const d = (await call(s.port, 'GET', '/v1/llm', { origin: DEV, token })).json;
   // 모델 이름으로 쓸 수 없는 것은 목록에 넣지 않는다.
   assert.deepEqual(d.drivers.find((x) => x.id === 'ollama'), { id: 'ollama', label: 'Ollama (로컬 모델)', kind: 'local', installed: true, signedIn: true, models: ['llama3.2:3b', 'qwen2.5-coder:7b'], defaultModel: 'llama3.2:3b', ready: true });
   assert.equal(d.default, 'ollama');
   const ok = await run({ model: 'qwen2.5-coder:7b' });
   assert.deepEqual([ok.status, ok.json.data, ok.json.usage, ok.json.model], [200, ANSWER, { inputTokens: 42, outputTokens: 7 }, 'qwen2.5-coder:7b']);
-  const sent = up.seen.find((x) => x.url === '/api/chat');
+  const sent = up.seen.find((x) => x.url === '/api/chat') ?? assert.fail();
   assert.deepEqual(sent.body, { model: 'qwen2.5-coder:7b', stream: false, format: SCHEMA, options: { num_predict: 300 }, messages: [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Q' }] });
   assert.equal((await run({})).json.model, 'llama3.2:3b');
   assert.equal((await run({ model: 'not-pulled' })).status, 400);
-  for (const [m, error, extra] of [['wrong', 'bad_output', { detail: 'schema', path: '/widgets' }], ['cut', 'bad_output', { detail: 'truncated' }], ['404', 'upstream_error', { upstreamStatus: 404 }]]) {
+  for (const [m, error, extra] of [['wrong', 'bad_output', { detail: 'schema', path: '/widgets' }], ['cut', 'bad_output', { detail: 'truncated' }], ['404', 'upstream_error', { upstreamStatus: 404 }]] as const) {
     mode = m;
     const { ms, ...rest } = (await run({})).json;
     assert.deepEqual(rest, { ok: false, error, ...extra, driver: 'ollama', model: 'llama3.2:3b' });
@@ -523,7 +552,7 @@ test('Ollama driver: the local server is found, its models are the list, and the
   const off = await server(t, { llm: { endpoints: { ollama: 'http://127.0.0.1:9' } } });
   const offToken = await tokenFor(off);
   const gone = (await call(off.port, 'GET', '/v1/llm', { origin: DEV, token: offToken })).json;
-  assert.deepEqual([gone.drivers.find((x) => x.id === 'ollama').installed, gone.default], [false, null]);
+  assert.deepEqual([gone.drivers.find((x) => x.id === 'ollama')?.installed, gone.default], [false, null]);
   const r = await call(off.port, 'POST', '/v1/llm/run', { origin: DEV, token: offToken, body: { driver: 'ollama', system: '', user: 'Q', schema: SCHEMA } });
   assert.deepEqual([r.status, r.json.error], [409, 'not_installed']);
   // OLLAMA_HOST의 여러 꼴.
@@ -532,30 +561,39 @@ test('Ollama driver: the local server is found, its models are the list, and the
 });
 
 test('the runner on its own: a driver that throws or lies is contained', async () => {
-  const mk = (run, detect = async () => ({ installed: true, signedIn: true, models: ['a', 'bad name', 5], defaultModel: 'zzz' })) => createLlm({ drivers: [{ id: 'x', label: 'x', kind: 'test', detect, run }] });
+  // 잘못된 드라이버가 목록에 숫자를 섞어 보낸 경우도 검사한다.
+  const models = () => Object.assign(['a', 'bad name'], { 2: 5 });
+  const mk = (run: Driver['run'], detect: Driver['detect'] = async () => ({ installed: true, signedIn: true, models: models(), defaultModel: 'zzz' })) => createLlm({ drivers: [{ id: 'x', label: 'x', kind: 'test', detect, run }] });
   const ask = { driver: 'x', system: '', user: 'u', schema: SCHEMA };
   const session = {};
   // 드라이버가 던진 모르는 예외: 내용은 밖에 나가지 않는다.
   let r = await mk(async () => { throw new Error('secret path /home/user/.config key=abc'); }).run(session, ask);
   assert.deepEqual([r.status, { ...r.body, ms: 0 }], [502, { ok: false, error: 'upstream_error', driver: 'x', model: null, ms: 0 }]);
   // 모르는 이름의 LlmError도 upstream_error가 된다.
-  r = await mk(async () => { throw new LlmError('made_up'); }).run(session, ask);
+  r = await mk(async () => { throw Object.assign(new LlmError('upstream_error'), { code: 'made_up', message: 'made_up' }); }).run(session, ask);
+  assert.ok(!r.body.ok);
   assert.equal(r.body.error, 'upstream_error');
   // 한도 오류에 붙은 재설정 시각은 그대로 간다.
   r = await mk(async () => { throw new LlmError('upstream_limit', { resetsAt: '2026-12-24T14:30:00.000Z' }); }).run(session, ask);
+  assert.ok(!r.body.ok);
   assert.deepEqual([r.status, r.body.error, r.body.resetsAt], [429, 'upstream_limit', '2026-12-24T14:30:00.000Z']);
   // 너무 큰 답, 빈 답.
   r = await mk(async () => ({ text: JSON.stringify({ title: 'x'.repeat(LLM_LIMITS.outputBytes), widgets: [] }) })).run(session, ask);
+  assert.ok(!r.body.ok);
   assert.deepEqual([r.body.error, r.body.detail], ['bad_output', 'too_large']);
   r = await mk(async () => ({})).run(session, ask);
+  assert.ok(!r.body.ok);
   assert.deepEqual([r.body.error, r.body.detail], ['bad_output', 'empty']);
   // 드라이버가 알려 준 목록에서 모델 이름으로 쓸 수 없는 것은 빠지고, 목록에 없는 기본값은 버린다.
   const llm = mk(async ({ model }) => ({ data: { title: String(model), widgets: [] } }));
   assert.deepEqual((await llm.describe()).drivers[0].models, ['a']);
-  assert.equal((await llm.run(session, ask)).body.model, null);
+  const result = await llm.run(session, ask);
+  assert.ok(result.body.ok);
+  assert.equal(result.body.model, null);
   assert.equal((await llm.run(session, { ...ask, model: 'bad name' })).status, 400);
   // 상태를 묻다 실패한 드라이버는 없는 것으로 본다.
   r = await mk(async () => ({}), async () => { throw new Error('x'); }).run(session, ask);
+  assert.ok(!r.body.ok);
   assert.deepEqual([r.status, r.body.error], [409, 'not_installed']);
   // 문지기: 범위를 주지 않으면 전부, 주면 그것만.
   assert.equal((await gatekeeper({ origins: [DEV], port: 1, scopes: ['graph:read'] }).request(DEV, { scopes: ['llm:run'], client: 'c'.repeat(43) })).status, 400);
@@ -564,7 +602,7 @@ test('the runner on its own: a driver that throws or lies is contained', async (
 
 test('the commands: axioth llm keeps the key out of the screen, and axioth serve --llm says what it opened', async (t) => {
   const { project, env } = sandbox(t);
-  const run = (args, input) => new Promise((resolve) => {
+  const run = (args: string[], input?: string) => new Promise<{ code: number | null, out: string, err: string }>((resolve) => {
     const c = spawn(process.execPath, [bin, ...args], { cwd: project, env: { ...env, PATH: NO_PATH, OLLAMA_HOST: '127.0.0.1:9' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
     c.stdout.on('data', (d) => { out += d; });
@@ -604,13 +642,13 @@ test('the commands: axioth llm keeps the key out of the screen, and axioth serve
   const help = (await run(['serve', '--help'])).out;
   assert.match(help, /--llm  +LLM 실행을 켠다\. 켜지 않으면 \/v1\/llm 주소가 없다\(404\)/);
   // 띄우면 켜졌는지 꺼졌는지를 말하고, 짝짓기 때 범위의 뜻이 터미널에 보인다.
-  const start = (args) => {
+  const start = (args: string[]) => {
     const child = spawn(process.execPath, [bin, 'serve', ...args], { cwd: project, env: { ...env, PATH: NO_PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => child.kill('SIGKILL'));
     const screen = { child, out: '' };
     child.stdout.on('data', (d) => { screen.out += d; });
-    screen.until = async (pattern) => { for (let i = 0; i < 400 && !pattern.test(screen.out); i++) await new Promise((r) => setTimeout(r, 25)); assert.match(screen.out, pattern); return screen.out.match(pattern); };
-    return screen;
+    const waitFor = async (pattern: RegExp) => { for (let i = 0; i < 400 && !pattern.test(screen.out); i++) await new Promise((r) => setTimeout(r, 25)); assert.match(screen.out, pattern); return screen.out.match(pattern) ?? assert.fail(); };
+    return Object.assign(screen, { until: waitFor });
   };
   const offScreen = start(['--port', String(20000 + Math.floor(Math.random() * 2000))]);
   await offScreen.until(/LLM 실행   꺼짐 \(--llm으로 켭니다\)/);
@@ -636,7 +674,7 @@ test('the MCP token and the paired page tokens do not open each other', async (t
     assert.deepEqual([(await call(s.port, 'POST', '/mcp', { token, body: ping })).status, (await call(s.port, 'POST', '/mcp', { origin, token, body: ping })).status], [401, 403]);
   }
   // MCP 토큰으로는 LLM을 실행하거나 상태를 보거나 끊을 수 없다. 출처가 있든 없든.
-  for (const origin of [undefined, DEV, OTHER]) for (const [method, path, body] of [['POST', '/v1/llm/run', ASK], ['GET', '/v1/llm'], ['POST', '/v1/llm/cancel', {}], ['GET', '/v1/loads']]) {
+  for (const origin of [undefined, DEV, OTHER]) for (const [method, path, body] of [['POST', '/v1/llm/run', ASK], ['GET', '/v1/llm'], ['POST', '/v1/llm/cancel', {}], ['GET', '/v1/loads']] as const) {
     const r = await call(s.port, method, path, { origin, token: mcp, body });
     assert.deepEqual([r.status, r.json.error], [401, 'token'], `${method} ${path} ${origin}`);
   }

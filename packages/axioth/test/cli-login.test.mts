@@ -33,11 +33,13 @@ test('browser login sends only the digest of a token made here, and saves the to
   });
   assert.equal(r.status, 0, r.stderr);
   const file = join(dir, 'cfg', 'credentials.json');
-  const { token } = JSON.parse(readFileSync(file, 'utf8'))[dev];
+  const credentials: Record<string, { token: string }> = JSON.parse(readFileSync(file, 'utf8'));
+  const { token } = credentials[dev];
   assert.match(token, /^axw_[0-9a-f]{64}$/);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   const digest = createHash('sha256').update(token).digest('hex');
-  const page = r.stdout.match(/http:\/\/127\.0\.0\.1:3178\/cli\/login\?\S+/)[0];
+  const page = r.stdout.match(/http:\/\/127\.0\.0\.1:3178\/cli\/login\?\S+/)?.[0];
+  assert.ok(page);
   assert.equal(new URL(page).searchParams.get('d'), digest);
   // 터미널과 승인 화면이 같은 코드를 보여 준다: 다이제스트의 앞 여덟 글자.
   assert.ok(r.stdout.includes((digest.slice(0, 4) + '-' + digest.slice(4, 8)).toUpperCase()));
@@ -54,7 +56,7 @@ test('a pasted token is checked against the Workspace before it is saved', (t) =
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const mock = join(dir, 'mock.mjs');
   writeFileSync(mock, `globalThis.fetch = async () => Response.json({ error: 'unauthorized' }, { status: 401 });`);
-  const run = (token) => spawnSync(process.execPath, ['--import', mock, bin, 'login', '--env', 'dev', '--token', token], {
+  const run = (token: string) => spawnSync(process.execPath, ['--import', mock, bin, 'login', '--env', 'dev', '--token', token], {
     cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, AXIOTH_CONFIG_DIR: join(dir, 'cfg') },
   });
   assert.match(run('not-a-token').stderr, /not a Workspace API token/);
@@ -65,9 +67,9 @@ test('a pasted token is checked against the Workspace before it is saved', (t) =
 });
 
 test('guessModelDir finds the folder that holds the model files', async (t) => {
-  const made = [];
+  const made: string[] = [];
   t.after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
-  const repo = (files) => {
+  const repo = (files: string[]) => {
     const root = mkdtempSync(join(tmpdir(), 'guess-'));
     made.push(root);
     for (const f of files) {

@@ -17,21 +17,31 @@ import { openStore } from '../src/store/graph-store.mjs';
 import { PREFIXES, makeLoad, sandbox, triplesOf } from './helpers/loads.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
+function selectResult(result: import('../src/store/graph-store.mjs').QueryResult) {
+  assert.ok(result.form === 'SELECT');
+  return result;
+}
+
+function askResult(result: import('../src/store/graph-store.mjs').QueryResult) {
+  assert.ok(result.form === 'ASK');
+  return result;
+}
+
 const E = 'http://e/', TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#';
 
 /** 파생 사실을 "s p o" 짧은 글로(http://e/ 와 rdf:type을 줄인다). */
-const short = (line) => line.replace(/ \.$/, '').replaceAll(`<${E}`, ':').replaceAll(`<${TYPE}>`, 'a').replaceAll(`<${RDFS}`, 'rdfs:').replace(/>/g, '').replace(/\^\^<?http:\/\/www\.w3\.org\/2001\/XMLSchema#(\w+)/, '^^xsd:$1');
-const derivedOf = (load) => (load.files.derived && existsSync(load.files.derived) ? triplesOf(readFileSync(load.files.derived, 'utf8')).map(short).sort() : []);
+const short = (line: string) => line.replace(/ \.$/, '').replaceAll(`<${E}`, ':').replaceAll(`<${TYPE}>`, 'a').replaceAll(`<${RDFS}`, 'rdfs:').replace(/>/g, '').replace(/\^\^<?http:\/\/www\.w3\.org\/2001\/XMLSchema#(\w+)/, '^^xsd:$1');
+const derivedOf = (load: Awaited<ReturnType<typeof makeLoad>>) => (load.files.derived && existsSync(load.files.derived) ? triplesOf(readFileSync(load.files.derived, 'utf8')).map(short).sort() : []);
 
 /** 모델과 자료로 적재본을 만들어 파생 사실만 돌려준다. */
-async function derive(t, model, data, options = {}) {
+async function derive(t: import('node:test').TestContext, model: Parameters<typeof makeLoad>[1]['model'], data: string, options: Partial<Parameters<typeof makeLoad>[1]> = {}) {
   const { project } = sandbox(t);
   return derivedOf(await makeLoad(project, { model, data, ...options }));
 }
 
 test('each rule derives exactly what it should, and nothing it should not', async (t) => {
-  const cases = [
+  const cases: [string, string, string, string[]][] = [
     ['타입 상속(cax-sco)과 하위 클래스 전이(scm-sco): 깊이 둘, 다른 가지는 건드리지 않는다',
       ':Novel rdfs:subClassOf :Book . :Book rdfs:subClassOf :Work . :Song rdfs:subClassOf :Work . :Person a owl:Class .',
       ':n a :Novel . :b a :Book . :p a :Person . :n :title "N" .',
@@ -94,7 +104,7 @@ test('profiles, switches and exclusions change what is derived', async (t) => {
 });
 
 // 브라우저 추론: 모델과 자료를 한 그래프에 넣고 사이트의 infer()(helpers/browser-infer.mjs의 고정본)를 돌린다.
-function oldInference(modelTurtle, dataTurtle) {
+function oldInference(modelTurtle: string, dataTurtle: string) {
   const store = new oxigraph.Store();
   store.load(modelTurtle, { format: 'text/turtle', base_iri: 'file:///m.ttl' });
   store.load(dataTurtle, { format: 'text/turtle', base_iri: 'file:///d.ttl' });
@@ -102,8 +112,8 @@ function oldInference(modelTurtle, dataTurtle) {
   return new Parser({ format: 'N-Triples' }).parse(store.dump({ format: 'application/n-triples', from_graph_name: oxigraph.defaultGraph() }));
 }
 /** 새 추론: 적재본의 모든 그래프(원본, 모델, 파생)의 사실을 한데 모은다. */
-function newInference(load) {
-  const text = [load.files.data, load.files.model, load.files.derived].filter((f) => f && existsSync(f)).map((f) => readFileSync(f, 'utf8')).join('');
+function newInference(load: Awaited<ReturnType<typeof makeLoad>>) {
+  const text = [load.files.data, load.files.model, load.files.derived].filter((f): f is string => !!f && existsSync(f)).map((f) => readFileSync(f, 'utf8')).join('');
   const seen = new Map();
   for (const q of new Parser({ format: 'N-Quads' }).parse(text)) seen.set(`${q.subject.id} ${q.predicate.id} ${q.object.id}`, DataFactory.quad(q.subject, q.predicate, q.object));
   return [...seen.values()];
@@ -132,14 +142,14 @@ test('with chains off, the result equals the browser\'s infer() on the same mode
       :kim :wrote :n1 ; :age 40 ; :near :lee . :lee :authored :t1 ; :near :park . :park :related :choi . :b2 :writtenBy :lee .
       :kim :wrote "not a resource" . :n1 :near :n1 .`],
   };
-  const derivedCounts = {};
+  const derivedCounts: Record<string, number> = {};
   for (const [name, [model, data]] of Object.entries(fixtures)) {
     const { project } = sandbox(t);
     const load = await makeLoad(project, { model: [{ path: 'ontology/m.ttl', kind: 'ontology', text: model }], data: data.replace(PREFIXES, ''), inference: { rules: { chains: false } } });
     const mine = newInference(load), theirs = oldInference(model, data.startsWith('@prefix') ? data : PREFIXES + data);
     assert.ok(theirs.length > (name === 'library' ? 30 : 150), `${name}: 비교할 것이 ${theirs.length}개뿐이다`);
     if (!isomorphic(mine, theirs)) {
-      const key = (q) => `${q.subject.id} ${q.predicate.id} ${q.object.id}`;
+      const key = (q: import('n3').Quad) => `${q.subject.id} ${q.predicate.id} ${q.object.id}`;
       const a = new Set(mine.map(key)), b = new Set(theirs.map(key));
       assert.fail(`${name}: 새 추론에만 ${[...a].filter((k) => !b.has(k) && !k.includes('_:')).slice(0, 8).join(' | ')} // 기존 추론에만 ${[...b].filter((k) => !a.has(k) && !k.includes('_:')).slice(0, 8).join(' | ')}`);
     }
@@ -157,7 +167,7 @@ test('owl:inverseOf declared once is followed in both directions, here and in th
   // infer()는 한때 적힌 방향으로만 따랐다(두 규칙이 변수 이름만 다른 같은 규칙이었다). 그 회귀를 막는다.
   const model = PREFIXES + ':wrote owl:inverseOf :writtenBy .', data = PREFIXES + ':kim :wrote :one . :two :writtenBy :lee . :three :writtenBy "a name, not a person" .';
   const load = await makeLoad(sandbox(t).project, { model: [{ path: 'ontology/m.ttl', kind: 'ontology', text: model }], data: data.replace(PREFIXES, '') });
-  const key = (q) => `${q.subject.value.replace(E, ':')} ${q.predicate.value.replace(E, ':')} ${q.object.value.replace(E, ':')}`;
+  const key = (q: import('n3').Quad) => `${q.subject.value.replace(E, ':')} ${q.predicate.value.replace(E, ':')} ${q.object.value.replace(E, ':')}`;
   const theirs = oldInference(model, data).map(key).sort(), mine = newInference(load).map(key).sort();
   assert.deepEqual(mine, theirs);
   for (const fact of [':one :writtenBy :kim', ':lee :wrote :two']) assert.ok(theirs.includes(fact), fact);
@@ -191,6 +201,7 @@ test('the limits stop a run and say where: total derived, rounds, and the time o
   const data = Array.from({ length: 40 }, (_, i) => `:i${i} a :Item ; :next :i${i + 1} .`).join(' ');
   // 파생 총량: 딱 그만큼만 만들고 멈춘다.
   const byTotal = await makeLoad(sandbox(t).project, { model, data, inference: { maxDerived: 25 } });
+  assert.ok(byTotal.manifest.inference.capped && 'maxDerived' in byTotal.manifest.inference);
   assert.equal(byTotal.manifest.inference.capped.by, 'maxDerived');
   assert.ok(byTotal.manifest.inference.capped.rule);
   assert.equal(byTotal.manifest.inference.derived, 25);
@@ -200,6 +211,7 @@ test('the limits stop a run and say where: total derived, rounds, and the time o
   assert.deepEqual([80, 60_000, 1_000_000, 4_000_000].map(defaultMaxDerived), [100_000, 120_000, 2_000_000, 5_000_000]);
   // 넉넉하면 끝까지 간다: 타입 40, 역관계 40, 상위 속성 40, 이행으로 닫힌 것 780.
   const whole = await makeLoad(sandbox(t).project, { model, data });
+  assert.ok('maxDerived' in whole.manifest.inference);
   assert.deepEqual([whole.manifest.inference.maxDerived, whole.manifest.inference.capped], [100_000, null]);
   assert.equal(whole.manifest.inference.derived, 40 + 40 + 40 + (41 * 40 / 2 - 40));
   // 회차.
@@ -208,7 +220,7 @@ test('the limits stop a run and say where: total derived, rounds, and the time o
   assert.match(byRounds.manifest.warnings.join('\n'), /1회차 돌려도 끝나지 않았습니다/);
   // 규칙 하나의 시간: 넘긴 규칙이 끝난 뒤에 멈춘다.
   const byTime = await makeLoad(sandbox(t).project, { model, data, inference: { maxDerived: 5000 }, limits: { ruleSeconds: -1 } });
-  assert.equal(byTime.manifest.inference.capped.by, 'ruleSeconds');
+  assert.equal(byTime.manifest.inference.capped?.by, 'ruleSeconds');
   assert.ok(byTime.manifest.inference.derived < whole.manifest.inference.derived);
 });
 
@@ -218,6 +230,7 @@ test('the manifest records the inference, the source graph is untouched, and der
   const data = ':n a :Novel ; :writtenBy :k ; :note _:memo . _:memo :text "fragile" . :m :note _:memo . :other :note [ :text "second" ] .';
   const load = await makeLoad(project, { model, data });
   const i = load.manifest.inference;
+  assert.ok('ruleCount' in i && i.ruleSetHash);
   assert.deepEqual([i.profile, i.graph, i.derived, i.capped, i.ruleCount], ['rdfs-plus', `urn:axioth:load:${load.id}:derived`, 7, null, 7]);
   assert.match(i.ruleSetHash, /^sha256:[0-9a-f]{64}$/);
   assert.ok(Object.values(i.rules).every(Boolean));
@@ -226,6 +239,7 @@ test('the manifest records the inference, the source graph is untouched, and der
   assert.equal(load.manifest.triples.derived, 7);
   assert.ok(typeof i.seconds === 'number' && i.rounds >= 1);
   // 원본 파일에는 파생이 한 줄도 없고, 파생 파일의 모든 줄은 파생 그래프에 있다.
+  assert.ok(load.files.derived);
   const source = readFileSync(load.files.data, 'utf8'), derived = readFileSync(load.files.derived, 'utf8');
   assert.equal(source.split('\n').length - 1, 7);
   assert.ok(!source.includes('wrote') && !source.includes(':derived'));
@@ -236,21 +250,24 @@ test('the manifest records the inference, the source graph is untouched, and der
   try {
     await store.put(load.id, load.files);
     const graphs = graphsOf(load.manifest);
+    assert.ok(graphs.derived);
     assert.equal(await store.count(load.id, graphs.derived), 7);
     assert.equal(await store.count(load.id, load.manifest.graph), 7);
     // _:memo noteOf :n (파생) 과 _:memo text "fragile" (원본)이 한 마디에서 만난다.
     const joined = await store.query(load.id, `SELECT ?who ?text WHERE { ?memo <${E}noteOf> ?who ; <${E}text> ?text } ORDER BY ?who`);
+    assert.ok(joined.form === 'SELECT');
     assert.deepEqual(joined.rows.map((r) => [r.who.value, r.text.value]), [[E + 'm', 'fragile'], [E + 'n', 'fragile'], [E + 'other', 'second']]);
     // 범위: 원본만 보면 파생으로 이은 것이 없다.
-    assert.equal((await store.query(load.id, `SELECT ?who WHERE { ?memo <${E}noteOf> ?who }`, { graphs: graphs.asserted })).rows.length, 0);
-    assert.equal((await store.query(load.id, `ASK { <${E}n> a <${E}Work> }`)).value, true);
-    assert.equal((await store.query(load.id, `ASK { <${E}n> a <${E}Work> }`, { graphs: graphs.asserted })).value, false);
+    assert.equal(selectResult(await store.query(load.id, `SELECT ?who WHERE { ?memo <${E}noteOf> ?who }`, { graphs: graphs.asserted })).rows.length, 0);
+    assert.equal(askResult(await store.query(load.id, `ASK { <${E}n> a <${E}Work> }`)).value, true);
+    assert.equal(askResult(await store.query(load.id, `ASK { <${E}n> a <${E}Work> }`, { graphs: graphs.asserted })).value, false);
   } finally { await store.close(); }
   // 파생 파일의 빈 노드 이름은 원본 파일의 것과 같다.
-  const names = (text) => new Set([...text.matchAll(/_:(\S+)/g)].map((m) => m[1]));
+  const names = (text: string) => new Set([...text.matchAll(/_:(\S+)/g)].map((m) => m[1]));
   assert.ok([...names(derived)].length === 2 && [...names(derived)].every((n) => names(source).has(n)));
   // 표본 적재본에서 추론한 결과에는 그렇다고 적힌다.
   const sample = await makeLoad(sandbox(t).project, { model, data, sample: true });
+  assert.ok('sample' in sample.manifest.inference);
   assert.equal(sample.manifest.inference.sample, true);
   assert.match(sample.manifest.warnings.join('\n'), /표본 적재본에서 추론한 결과입니다. 전체에서 추론한 것과 다릅니다/);
   // 추론을 끈 적재본에는 파생 파일이 없다.
@@ -268,12 +285,13 @@ test('explain says whether a fact is asserted or derived, and walks back one ste
   const store = await openStore();
   await store.put(load.id, load.files);
   t.after(() => store.close());
-  const iri = (name) => ({ type: 'uri', value: E + name });
-  const explain = (s, p, o) => explainTriple(rules, { s: iri(s), p: p === 'a' ? { type: 'uri', value: TYPE } : p.startsWith('rdfs:') ? { type: 'uri', value: RDFS + p.slice(5) } : iri(p), o: typeof o === 'string' ? iri(o) : o }, {
-    ask: async (pattern, scope) => (await store.query(load.id, `ASK { ${pattern} }`, { graphs: scope === 'derived' ? [graphs.derived] : graphs.asserted })).value,
-    select: async (sparql) => (await store.query(load.id, sparql)).rows,
+  const derivedGraph = graphs.derived; assert.ok(derivedGraph);
+  const iri = (name: string) => ({ type: 'uri' as const, value: E + name });
+  const explain = (s: string, p: string, o: string | { type: 'literal' | 'bnode'; value: string; 'xml:lang'?: string }) => explainTriple(rules, { s: iri(s), p: p === 'a' ? { type: 'uri', value: TYPE } : p.startsWith('rdfs:') ? { type: 'uri', value: RDFS + p.slice(5) } : iri(p), o: typeof o === 'string' ? iri(o) : o }, {
+    ask: async (pattern, scope) => askResult(await store.query(load.id, `ASK { ${pattern} }`, { graphs: scope === 'derived' ? [derivedGraph] : graphs.asserted })).value,
+    select: async (sparql) => selectResult(await store.query(load.id, sparql)).rows,
   });
-  const steps = (r) => r.derivations.map((d) => `${d.rule} [${d.axiom.text}] ← ${d.premises.map((p) => `${p.derived ? '추론' : '원본'} ${[p.s, p.p, p.o].map((x) => x.value.replace(E, ':').replace(TYPE, 'a').replace(RDFS, 'rdfs:')).join(' ')}`).join(' + ')}`).sort();
+  const steps = (r: Awaited<ReturnType<typeof explain>>) => r.derivations.map((d) => `${d.rule} [${d.axiom.text}] ← ${d.premises.map((p) => `${p.derived ? '추론' : '원본'} ${[p.s, p.p, p.o].map((x) => x.value.replace(E, ':').replace(TYPE, 'a').replace(RDFS, 'rdfs:')).join(' ')}`).join(' + ')}`).sort();
 
   // 원본 사실, 없는 사실.
   assert.deepEqual(await explain('n', 'a', 'Novel'), { asserted: true, derived: false, derivations: [] });
@@ -300,7 +318,7 @@ test('explain says whether a fact is asserted or derived, and walks back one ste
   await assert.rejects(explain('n', 'a', { type: 'bnode', value: 'b0' }), /빈 노드가 든 사실은 설명하지 못합니다/);
 
   // 명령줄.
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
+  const run = (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
   const shown = run('explain', `<${E}a>`, `${E}grandparent`, `<${E}c>`);
   assert.equal(shown.status, 0, shown.stderr);
   assert.equal(shown.stdout, `추론으로 얻은 사실입니다: <${E}a> <${E}grandparent> <${E}c>\n\n  속성 연쇄 (prp-spo2): parent ∘ parent ⊑ grandparent  [ontology/model.ttl:2]\n    추론  <${E}a> <${E}parent> <${E}b>\n    추론  <${E}b> <${E}parent> <${E}c>\n`);
@@ -313,14 +331,14 @@ test('explain says whether a fact is asserted or derived, and walks back one ste
   assert.match(run('explain', `<${E}n>`, `<${TYPE}>`, `<${E}Nothing>`).stdout, /^이 적재본에 없는 사실입니다/);
   assert.doesNotMatch(run('explain', `<${E}n>`, `<${TYPE}>`, `<${E}Nothing>`).stdout, /줄인 이름/);
   assert.match(run('explain', `${E}n`, 'rdf:type', `${E}Novel`).stdout, /^이 적재본에 없는 사실입니다.*\n {2}rdf:type: 줄인 이름은 풀지 않습니다/);
-  for (const [args, message] of [[['explain', 'a', 'b'], /셋을 적으세요/], [['explain', '_:b', `<${E}p>`, `<${E}o>`], /빈 노드/], [['explain', 'not an iri', `<${E}p>`, `<${E}o>`], /용어를 읽지 못했습니다/], [['explain', '"lit"', `<${E}p>`, `<${E}o>`], /주어와 술어는 IRI/]]) {
+  for (const [args, message] of [[['explain', 'a', 'b'], /셋을 적으세요/], [['explain', '_:b', `<${E}p>`, `<${E}o>`], /빈 노드/], [['explain', 'not an iri', `<${E}p>`, `<${E}o>`], /용어를 읽지 못했습니다/], [['explain', '"lit"', `<${E}p>`, `<${E}o>`], /주어와 술어는 IRI/]] as const) {
     const r = run(...args);
     assert.equal(r.status, 1);
     assert.match(r.stderr, message);
   }
 
   // axioth query의 범위.
-  const count = (...more) => run('query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ?s <${E}parent> ?o }`, ...more);
+  const count = (...more: string[]) => run('query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ?s <${E}parent> ?o }`, ...more);
   assert.equal(count().stdout.split('\n')[1], '2');
   assert.match(count().stderr, /추론으로 얻은 사실 \d+개를 함께 봤습니다/);
   assert.equal(count('--scope', 'asserted').stdout.split('\n')[1], '0');
@@ -330,14 +348,14 @@ test('explain says whether a fact is asserted or derived, and walks back one ste
 
 test('axioth infer re-runs inference on a load\'s facts with the model and settings as they are now, as a new load', async (t) => {
   const { project, env } = sandbox(t);
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
+  const run = (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
   const data = ':n a :Novel . :b a :Book . :k :wrote :n . :a :next :b1 . :b1 :next :c1 . :c1 :next :d1 .';
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ keep: 10 }));
   const first = await makeLoad(project, { model: ':Novel rdfs:subClassOf :Book .', data });
   assert.deepEqual(derivedOf(first), [':n a :Book']);
   const dir = first.dir;
   const latest = async () => (await listLoads(dir)).at(-1);
-  const derivedIn = (m) => triplesOf(readFileSync(join(dir, 'loads', m.id, 'derived.nq'), 'utf8')).map(short).sort();
+  const derivedIn = (m: { id: string }) => triplesOf(readFileSync(join(dir, 'loads', m.id, 'derived.nq'), 'utf8')).map(short).sort();
 
   // 모델이 바뀌었다: 프로젝트 폴더의 파일을 지금 것으로 읽는다. 데이터베이스는 필요 없다.
   mkdirSync(join(project, 'ontology'), { recursive: true });
@@ -345,6 +363,7 @@ test('axioth infer re-runs inference on a load\'s facts with the model and setti
   const again = run('infer');
   assert.equal(again.status, 0, again.stderr);
   const second = await latest();
+  assert.ok(second?.model && second.inference);
   assert.match(again.stdout, new RegExp(`적재본 ${second.id}: ${first.id}의 사실 6개에서 추론 8개\\(rdfs-plus\\)`));
   assert.deepEqual(derivedIn(second), [':Novel rdfs:subClassOf :Work', ':a :next :c1', ':a :next :d1', ':b :a :Work'.replace(':a :Work', 'a :Work'), ':b1 :next :d1', ':n :writtenBy :k', ':n a :Book', ':n a :Work'].sort());
   // 새 적재본: 원본은 같은 그래프와 같은 파일(이름만 하나 더), 기준 시각도 그대로. 지금 쓰는 것이 되고 이전 것으로 되돌릴 수 있다.
@@ -352,7 +371,7 @@ test('axioth infer re-runs inference on a load\'s facts with the model and setti
   assert.notEqual(second.model.hash, first.manifest.model.hash);
   assert.equal(second.inference.graph, `urn:axioth:load:${second.id}:derived`);
   assert.equal(statSync(join(dir, 'loads', second.id, 'data.nq')).ino, statSync(first.files.data).ino);
-  assert.deepEqual(await readCurrent(dir).then((p) => [p.id, p.previous]), [second.id, first.id]);
+  assert.deepEqual(await readCurrent(dir).then((p) => { assert.ok(p); return [p.id, p.previous]; }), [second.id, first.id]);
   assert.equal(readFileSync(first.files.data, 'utf8'), readFileSync(join(dir, 'loads', second.id, 'data.nq'), 'utf8'));
   assert.match(run('loads').stdout, new RegExp(`\\* ${second.id}  사실 6개 \\+ 추론 8개, .*원본: ${first.id}\\n  ${first.id}  사실 6개 \\+ 추론 1개`));
 
@@ -360,10 +379,12 @@ test('axioth infer re-runs inference on a load\'s facts with the model and setti
   const rdfs = run('infer', '--from', first.id, '--inference', 'rdfs');
   assert.equal(rdfs.status, 0, rdfs.stderr);
   const third = await latest();
+  assert.ok(third?.inference);
   assert.deepEqual([third.inference.profile, third.dataFrom, derivedIn(third)], ['rdfs', first.id, [':Novel rdfs:subClassOf :Work', ':b a :Work', ':n a :Book', ':n a :Work']]);
   // 추론한 적재본에서 다시 추론해도 원본은 처음 적재본의 것이다.
   assert.equal(run('infer', '--inference', 'none').status, 0);
   const none = await latest();
+  assert.ok(none?.inference);
   assert.deepEqual([none.dataFrom, none.inference.derived, existsSync(join(dir, 'loads', none.id, 'derived.nq'))], [first.id, 0, false]);
 
   // 프로젝트 설정의 상한에 걸리면: 적재본은 남지만 지금 쓰는 것이 되지 않는다.
@@ -374,6 +395,7 @@ test('axioth infer re-runs inference on a load\'s facts with the model and setti
   assert.match(capped.stdout, /주의: 추론이 상한에 걸려 일부만 되었습니다: 파생 사실이 상한 3개를 넘었습니다/);
   assert.match(capped.stderr, /^axioth: 추론이 상한에 걸려 적재본 L-\S+를 지금 쓰는 것으로 올리지 않았습니다\. 지금 쓰는 적재본은 그대로입니다\./);
   const partial = await latest();
+  assert.ok(partial?.inference?.capped);
   assert.deepEqual([partial.inference.capped.by, partial.inference.derived], ['maxDerived', 3]);
   assert.deepEqual(await readCurrent(dir), before);
   assert.match(run('loads').stdout, new RegExp(`  ${partial.id}  사실 6개 \\+ 추론 3개, .*추론 일부`));
@@ -387,9 +409,9 @@ test('axioth infer re-runs inference on a load\'s facts with the model and setti
   // --allow-partial을 주면 바로 올린다. 되돌리기는 일부만 된 적재본으로도 돌아간다(이미 허락한 것이다).
   const allowed = run('infer', '--from', first.id, '--allow-partial');
   assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal((await readCurrent(dir)).id, (await latest()).id);
+  assert.equal((await readCurrent(dir))?.id, (await latest())?.id);
   assert.equal(run('loads', 'rollback').status, 0);
-  assert.equal((await readCurrent(dir)).id, partial.id);
+  assert.equal((await readCurrent(dir))?.id, partial.id);
 
   // 잘못 적은 설정은 아무것도 하기 전에 알린다.
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ inference: { rules: { sameAs: true } } }));

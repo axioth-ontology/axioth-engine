@@ -13,6 +13,11 @@ import { openStore } from '../src/store/graph-store.mjs';
 import { makeLoad, sandbox } from './helpers/loads.mjs';
 import { KINDS } from './helpers/native.mjs';
 
+function selectResult(result: import('../src/store/graph-store.mjs').QueryResult) {
+  assert.ok(result.form === 'SELECT');
+  return result;
+}
+
 const E = 'http://e/';
 
 for (const kind of KINDS) {
@@ -23,16 +28,18 @@ for (const kind of KINDS) {
     const graphs = graphsOf(load.manifest);
     assert.ok(graphs.derived);
     // 바깥으로 나가는 요청을 받는 자리. 아무것도 오면 안 된다.
-    const hits = [];
+    const hits: (string | undefined)[] = [];
     const listener = createServer((req, res) => { hits.push(req.url); res.end('{"head":{"vars":[]},"results":{"bindings":[]}}'); });
-    await new Promise((r) => listener.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => listener.listen(0, '127.0.0.1', r));
     t.after(() => listener.close());
-    const endpoint = `http://127.0.0.1:${listener.address().port}/sparql`;
+    const address = listener.address();
+    assert.ok(address && typeof address === 'object');
+    const endpoint = `http://127.0.0.1:${address.port}/sparql`;
 
     const store = await openStore(kind);
     t.after(() => store.close());
     await store.put(load.id, load.files);
-    const rows = async (sparql, options) => (await store.query(load.id, sparql, options)).rows.length;
+    const rows = async (sparql: string, options?: Parameters<typeof store.query>[2]) => selectResult(await store.query(load.id, sparql, options)).rows.length;
 
     // SERVICE: 오류로 끝나거나(SILENT면) 빈 결과다. 어느 쪽이든 요청은 나가지 않는다.
     for (const sparql of [
@@ -72,19 +79,23 @@ for (const kind of KINDS) {
     // 행 상한(maxRows): 상한까지만 만들고 더 있었다고 알린다. 열의 차례와 정렬은 원래 질의 그대로다.
     const capped = await store.query(load.id, 'SELECT ?o ?s ?p WHERE { ?s ?p ?o } ORDER BY ?o ?s', { maxRows: 1 });
     const whole = await store.query(load.id, 'SELECT ?o ?s ?p WHERE { ?s ?p ?o } ORDER BY ?o ?s');
+    assert.ok(capped.form === 'SELECT' && whole.form === 'SELECT');
     assert.deepEqual([capped.variables, capped.rows, capped.truncated], [['o', 's', 'p'], whole.rows.slice(0, 1), true]);
     assert.deepEqual([whole.variables, whole.rows.length > 1, whole.truncated], [['o', 's', 'p'], true, undefined]);
-    assert.equal((await store.query(load.id, 'SELECT * WHERE { ?s ?p ?o }', { maxRows: 1000 })).truncated, false);
+    assert.equal(selectResult(await store.query(load.id, 'SELECT * WHERE { ?s ?p ?o }', { maxRows: 1000 })).truncated, false);
     // 곱으로 불어나는 질의도 상한에서 멈춘다(다 만들지 않는다).
     const product = await store.query(load.id, 'SELECT * WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o . ?p ?q ?r . ?s ?t ?u . ?v ?w ?x }', { maxRows: 5 });
+    assert.ok(product.form === 'SELECT');
     assert.deepEqual([product.rows.length, product.truncated], [5, true]);
     // 범위는 상한을 걸어도 그대로이고, 틀린 질의의 오류는 원래 질의의 자리를 가리킨다.
-    assert.equal((await store.query(load.id, `SELECT * FROM <${graphs.derived}> WHERE { GRAPH ?g ${person} }`, { ...asserted, maxRows: 10 }).catch(() => ({ rows: [] }))).rows.length, 0);
+    const scoped = await store.query(load.id, `SELECT * FROM <${graphs.derived}> WHERE { GRAPH ?g ${person} }`, { ...asserted, maxRows: 10 }).catch(() => ({ rows: [] }));
+    assert.ok('rows' in scoped);
+    assert.equal(scoped.rows.length, 0);
     await assert.rejects(store.query(load.id, 'SELECT * WHERE { ?s ?p', { maxRows: 10 }), /error at 1:\d+/);
 
     // 갱신은 질의의 길로 들어오지 않고, 저장소와 파일은 그대로다.
     const before = await store.count(load.id, load.manifest.graph);
-    for (const sparql of [`INSERT DATA { GRAPH <${load.manifest.graph}> { <${E}x> <${E}p> <${E}y> } }`, 'DROP ALL', `SELECT * WHERE { ?s ?p ?o } ; DROP ALL`, `LOAD <${endpoint}>`]) await assert.rejects(store.query(load.id, sparql), undefined, sparql);
+    for (const sparql of [`INSERT DATA { GRAPH <${load.manifest.graph}> { <${E}x> <${E}p> <${E}y> } }`, 'DROP ALL', `SELECT * WHERE { ?s ?p ?o } ; DROP ALL`, `LOAD <${endpoint}>`]) await assert.rejects(store.query(load.id, sparql), sparql);
     assert.equal(await store.count(load.id, load.manifest.graph), before);
     assert.equal(readFileSync(load.files.data, 'utf8').trim().split('\n').length, before);
     assert.deepEqual(hits, []);

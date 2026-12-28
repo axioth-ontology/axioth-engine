@@ -16,14 +16,16 @@ const file = join(dir, 'database.cjs');
 const link = join(home, 'Microsoft/Windows/Start Menu/Programs/Startup/Axioth Database.lnk');
 const origin = 'http://127.0.0.1:27483';
 const projectId = 'ci-project';
-const start = (...args) => execFileSync(process.execPath, [entry, 'desktop', 'startup', ...args], { env });
-const options = { headers: { origin }, redirect: 'error' };
-async function waitForHelper(expected) {
+const start = (...args: string[]) => execFileSync(process.execPath, [entry, 'desktop', 'startup', ...args], { env });
+const options: RequestInit = { headers: { origin }, redirect: 'error' };
+function waitForHelper(expected: true): Promise<string>;
+function waitForHelper(expected: false): Promise<undefined>;
+async function waitForHelper(expected: boolean) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const results = await Promise.all(Array.from({ length: 20 }, async (_, i) => {
       const address = 'http://127.0.0.1:' + (17881 + i);
       try {
-        const status = await (await fetch(address + '/v1/status', { ...options, signal: AbortSignal.timeout(300) })).json();
+        const status: { dbBackground?: boolean; dbInline?: boolean; dbPlatform?: string } = await (await fetch(address + '/v1/status', { ...options, signal: AbortSignal.timeout(300) })).json();
         if (status.dbBackground && status.dbInline && status.dbPlatform === 'windows') return address;
       } catch { /* unused port */ }
     }));
@@ -39,6 +41,7 @@ try {
   mkdirSync(cwd, { recursive: true });
   // Git Bash's tar interprets the drive letter as a remote host. Keep paths
   // out of tar arguments so the system code page cannot corrupt user names.
+  assert.ok(process.env.SystemRoot);
   execFileSync(join(process.env.SystemRoot, 'System32/tar.exe'), ['-xzf', '-', '--strip-components', '1'], {
     cwd, input: readFileSync(process.argv[2]),
   });
@@ -46,8 +49,9 @@ try {
   start('on', '--origin', origin);
   let address = await waitForHelper(true);
   const page = await fetch(address + '/db-helper?' + new URLSearchParams({ origin, projectId }));
-  assert.equal(page.headers.get('content-security-policy').split('frame-ancestors ')[1].split(';')[0], origin);
-  const local = async (action, fields = {}) => {
+  assert.equal(page.headers.get('content-security-policy')?.split('frame-ancestors ')[1].split(';')[0], origin);
+  type HelperResult = { secure?: boolean; error?: string; ticket?: string; token?: string; saved?: boolean };
+  const local = async (action: 'options' | 'test' | 'approve', fields: Record<string, unknown> = {}): Promise<HelperResult> => {
     const res = await fetch(address + '/db-helper', {
       method: 'POST', headers: { origin: address, 'content-type': 'application/json' },
       body: JSON.stringify({ origin, projectId, action, ...fields }),
@@ -61,7 +65,9 @@ try {
   assert.ok(ticket);
   const { token } = await local('approve', { ticket, save: true });
   assert.ok(token);
-  assert.ok(!readFileSync(join(config, readdirSync(config).find(f => f.endsWith('.dpapi'))), 'utf8').includes(conn.password));
+  const saved = readdirSync(config).find(f => f.endsWith('.dpapi'));
+  assert.ok(saved);
+  assert.ok(!readFileSync(join(config, saved), 'utf8').includes(conn.password));
   const launcher = readFileSync(file);
   rmSync(file);
   await waitForHelper(false);

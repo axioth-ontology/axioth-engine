@@ -10,7 +10,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseDdl } from '@axioth/core/ddl';
-import { startServer } from '../src/commands/serve.mjs';
+import { type ServerEvent as Event, startServer } from '../src/commands/serve.mjs';
 import { removeConnection, saveConnection } from '../src/db/connections.mjs';
 import { DB_SESSIONS, MAX_SAMPLE_BYTES } from '../src/serve/app.mjs';
 import { admin, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
@@ -22,25 +22,36 @@ const APP = 'https://workspace.axioth.com';
 const work = mkdtempSync(join(tmpdir(), 'axioth-serve-pg-'));
 const project = join(work, 'project');
 const saved = { AXIOTH_CONFIG_DIR: process.env.AXIOTH_CONFIG_DIR, AXIOTH_DATA_DIR: process.env.AXIOTH_DATA_DIR, AXIOTH_PG_URL: process.env.AXIOTH_PG_URL, PGPASSWORD: process.env.PGPASSWORD };
-let db, server;
-const logs = [];
+let db: Awaited<ReturnType<typeof tempDatabase>>, server: Awaited<ReturnType<typeof startServer>>;
+interface DbReply {
+  status: number;
+  text: string;
+  json: {
+    schema: { tables: { name: string; columns: unknown[]; primaryKey: string[]; comment: string | null }[] };
+    ddl: string; problems: unknown[]; limits: object; table: string; rows: unknown[][];
+    columns: { name: string }[]; asOf: string; truncated?: boolean; maxBytes: number;
+    error?: string; db: string | null;
+  };
+}
+const logs: string[] = [];
 
-function call(method, path, { token, body, origin = APP } = {}) {
-  return new Promise((resolve, reject) => {
+function call(method: string, path: string, { token, body, origin = APP }: { token?: string; body?: unknown; origin?: string } = {}) {
+  return new Promise<DbReply>((resolve, reject) => {
     const text = body === undefined ? null : JSON.stringify(body);
     const req = httpRequest({ host: '127.0.0.1', port: server.port, method, path, headers: { host: `127.0.0.1:${server.port}`, origin, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(text ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } : {}) } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
-      res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(data || 'null'), text: data }));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, json: JSON.parse(data || 'null'), text: data }));
     });
     req.on('error', reject);
     req.end(text ?? undefined);
   });
 }
-const events = [];
+const events: Event[] = [];
 /** 페이지가 하는 짝짓기 그대로(helpers/pairing.mjs). 사람은 터미널에 뜬 코드를 읽어 적는다. */
-async function pair(scopes) {
-  const r = await pagePair({ call: (port, method, path, options) => call(method, path, { body: options.body && JSON.parse(options.body) }), origin: APP, port: server.port, scopes, codes: () => events.findLast((e) => e.type === 'code').code });
+async function pair(scopes: string[]) {
+  const r = await pagePair({ call: (port, method, path, options) => call(method, path, { body: options.body && JSON.parse(options.body) }), origin: APP, port: server.port, scopes, codes: () => events.findLast((e) => e.type === 'code')?.code });
+  assert.ok('token' in r && r.token);
   return r.token;
 }
 const start = () => startServer({ root: project, port: 0, notify: (e) => events.push(e), log: (line) => logs.push(line) });
@@ -61,8 +72,10 @@ before(async () => {
   Object.assign(process.env, { AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_DATA_DIR: join(work, 'data') });
   delete process.env.AXIOTH_PG_URL;
   delete process.env.PGPASSWORD;
-  await saveConnection('library', { ...db.conn });
-  await saveConnection('broken', { ...db.conn, password: 'wrong-' + randomBytes(6).toString('hex') });
+  const { user } = db.conn;
+  assert.ok(user);
+  await saveConnection('library', { ...db.conn, user });
+  await saveConnection('broken', { ...db.conn, user, password: 'wrong-' + randomBytes(6).toString('hex') });
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'library' }));
   server = await start();
 });
@@ -74,6 +87,7 @@ after(async () => {
 });
 
 test('db:schema opens the tables, keys and comments as JSON and as DDL the parser reads; db:sample opens rows within the limits', { skip }, async () => {
+  assert.ok(admin && db.conn.password);
   const schemaToken = await pair(['db:schema']), sampleToken = await pair(['db:sample']), graphToken = await pair(['graph:read']);
   const schema = await call('GET', '/v1/db/schema', { token: schemaToken });
   assert.equal(schema.status, 200);
@@ -112,7 +126,7 @@ test('db:schema opens the tables, keys and comments as JSON and as DDL the parse
   const open = Number((await sql("SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'axioth' AND datname = current_database()", db.name)).rows[0].n);
   const answers = await Promise.all(burst);
   assert.deepEqual(answers.map((r) => r.status).sort(), [200, 200, 429, 429, 429, 429, 429, 429]);
-  assert.equal(answers.find((r) => r.status === 429).json.error, 'db_busy');
+  assert.equal(answers.find((r) => r.status === 429)?.json.error, 'db_busy');
   assert.ok(open >= 1 && open <= DB_SESSIONS, `열린 세션 ${open}개`);
   assert.equal((await call('POST', '/v1/db/sample', { token: sampleToken, body: { table: 'author' } })).status, 200);
 
@@ -134,7 +148,7 @@ test('when the database cannot be reached or none is set, the answer says so wit
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'broken' }));
   server = await start();
   const again = await pair(['db:schema', 'db:sample']);
-  for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {
+  for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]] as const) {
     const r = await call(method, path, { token: again, body });
     assert.deepEqual([r.status, r.json], [502, { error: 'db_unreachable' }]);
   }
@@ -153,6 +167,7 @@ test('when the database cannot be reached or none is set, the answer says so wit
   // (검토에서는 설정이 없는데도 하나뿐인 저장 연결의 행이 읽혔다.) status가 말하는 것과 실제가 같다.
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({}));
   await removeConnection('broken');
+  assert.ok(db.conn.password);
   process.env.AXIOTH_PG_URL = `postgres://${db.conn.user}:${encodeURIComponent(db.conn.password)}@${db.conn.host}:${db.conn.port}/${db.conn.database}`;
   try {
     server = await start();
@@ -163,7 +178,7 @@ test('when the database cannot be reached or none is set, the answer says so wit
     assert.deepEqual([refused.status, refused.json, events.length], [400, { error: 'scopes', allowed: ['graph:read', 'metrics:write'] }, shown]);
     const unset = await pair(['graph:read']);
     assert.equal((await call('GET', '/v1/status', { token: unset })).json.db, null);
-    for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]]) {
+    for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'author' }]] as const) {
       const r = await call(method, path, { token: unset, body });
       assert.deepEqual([r.status, r.json.error, r.text.includes('Author 1')], [403, 'scope', false], path);
     }

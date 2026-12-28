@@ -1,12 +1,13 @@
 // 추론 규칙 컴파일러: 설정 읽기, 모델에서 공리 읽기(두 가지 연쇄 표기 포함), 규칙으로 컴파일하기, SPARQL로 쓰기. 저장소 없이 돈다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PROFILES, SWITCHES, compileRules, inferenceSettings, readAxioms, ruleSetHash, ruleUpdate, termSparql } from '@axioth/core/inference';
+import { type InferenceConfig, PROFILES, SWITCHES, compileRules, inferenceSettings, readAxioms, ruleSetHash, ruleUpdate, termSparql } from '@axioth/core/inference';
 
 const P = '@prefix : <http://e/> . @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix owl: <http://www.w3.org/2002/07/owl#> .\n';
-const model = (text, extra = []) => [{ path: 'ontology/m.ttl', kind: 'ontology', text: P + text }, ...extra];
-const compile = async (text, settings = {}, extra) => compileRules((await readAxioms(model(text, extra))).axioms, inferenceSettings(settings));
-const ids = (c) => c.rules.map((r) => r.id);
+type ModelFiles = Parameters<typeof readAxioms>[0];
+const model = (text: string, extra: ModelFiles = []): ModelFiles => [{ path: 'ontology/m.ttl', kind: 'ontology', text: P + text }, ...extra];
+const compile = async (text: string, settings: InferenceConfig = {}, extra?: ModelFiles) => compileRules((await readAxioms(model(text, extra))).axioms, inferenceSettings(settings));
+const ids = (c: ReturnType<typeof compileRules>) => c.rules.map((r) => r.id);
 
 test('profiles and switches decide which rules run; mistakes in the settings are named', () => {
   assert.deepEqual(Object.keys(PROFILES), ['none', 'rdfs', 'rdfs-plus']);
@@ -26,7 +27,7 @@ test('profiles and switches decide which rules run; mistakes in the settings are
 });
 
 test('axioms are read from the model: hierarchies, equivalences, domains, inverses, characteristics, and chains in both notations', async () => {
-  const rules = { path: 'rules.json', kind: 'rules', text: JSON.stringify({
+  const rules = { path: 'rules.json', kind: 'rules' as const, text: JSON.stringify({
     subclasses: { Reader: 'Person' }, properties: { borrowed: { subPropertyOf: 'uses', inverse: 'borrowedBy' }, plain: {} },
     chains: [{ id: 'c1', left: 'borrowed', right: 'writtenBy', result: 'readsAuthor' }, { left: 'http://x/a', right: 'http://x/b', result: 'http://x/c' }, { left: 'only-left' }],
   }, null, 1) };
@@ -38,7 +39,7 @@ test('axioms are read from the model: hierarchies, equivalences, domains, invers
     :grandparent owl:propertyChainAxiom ( :parent :parent ) . :uncle owl:propertyChainAxiom ( :parent :sibling :male ) .
     :bad owl:propertyChainAxiom ( :parent [ owl:inverseOf :child ] ) . :one owl:propertyChainAxiom ( :parent ) .
     :title rdfs:label "not an axiom" .`, [rules]));
-  const by = (type) => axioms.filter((a) => a.type === type).map((a) => a.text).sort();
+  const by = (type: string) => axioms.filter((a) => a.type === type).map((a) => a.text).sort();
   assert.deepEqual(by('subClassOf'), ['Novel ⊑ Book', 'Reader ⊑ Person']);
   assert.deepEqual(by('subPropertyOf'), ['borrowed ⊑ uses']);
   assert.deepEqual(by('equivalentClass'), ['Tome ≡ Book']);
@@ -48,10 +49,10 @@ test('axioms are read from the model: hierarchies, equivalences, domains, invers
   assert.deepEqual([by('symmetric'), by('transitive')], [['near 대칭'], ['partOf 이행']]);
   // owl:propertyChainAxiom(길이 둘과 셋)과 rules.json의 chains(짧은 이름은 모델의 이름 공간에, 온전한 IRI는 그대로).
   assert.deepEqual(by('chain'), ['a ∘ b ⊑ c', 'borrowed ∘ writtenBy ⊑ readsAuthor', 'parent ∘ parent ⊑ grandparent', 'parent ∘ sibling ∘ male ⊑ uncle']);
-  assert.deepEqual(axioms.find((a) => a.text === 'borrowed ∘ writtenBy ⊑ readsAuthor').terms, ['http://e/readsAuthor', ['http://e/borrowed', 'http://e/writtenBy']]);
+  assert.deepEqual(axioms.find((a) => a.text === 'borrowed ∘ writtenBy ⊑ readsAuthor')?.terms, ['http://e/readsAuthor', ['http://e/borrowed', 'http://e/writtenBy']]);
   // 어디에 적혀 있는지: 파일과 줄.
-  assert.deepEqual([axioms.find((a) => a.text === 'Novel ⊑ Book').file, axioms.find((a) => a.text === 'Novel ⊑ Book').line], ['ontology/m.ttl', 3]);
-  assert.deepEqual([axioms.find((a) => a.text === 'Reader ⊑ Person').file, axioms.find((a) => a.text === 'Reader ⊑ Person').line], ['rules.json', 3]);
+  assert.deepEqual([axioms.find((a) => a.text === 'Novel ⊑ Book')?.file, axioms.find((a) => a.text === 'Novel ⊑ Book')?.line], ['ontology/m.ttl', 3]);
+  assert.deepEqual([axioms.find((a) => a.text === 'Reader ⊑ Person')?.file, axioms.find((a) => a.text === 'Reader ⊑ Person')?.line], ['rules.json', 3]);
   // 다루지 않는 연쇄는 이유와 함께 뺀다.
   assert.equal(warnings.filter((w) => /속성 연쇄는 이름 있는 속성 둘 이상/.test(w)).length, 2);
   // 읽지 못한 파일과 이름 공간을 알 수 없는 rules.json.
@@ -65,7 +66,12 @@ test('hierarchies are closed before compiling: one rule per super term, through 
     :X owl:equivalentClass :Y . :Y rdfs:subClassOf :Z .
     :R rdfs:subClassOf [ a owl:Restriction ; rdfs:subClassOf :Top ] .
     :p rdfs:subPropertyOf :q . :q rdfs:subPropertyOf :r . :q2 owl:equivalentProperty :q .`);
-  const rule = (id) => c.rules.find((r) => r.id === id);
+  const rule = (id: string) => {
+    const found = c.rules.find((r) => r.id === id);
+    assert.ok(found, id);
+    assert.ok(found.values && found.axioms);
+    return { values: found.values, axioms: found.axioms };
+  };
   // 순환 A ⊑ B ⊑ C ⊑ A: 저마다 나머지 둘의 상위다. 자기 자신은 아니다.
   assert.deepEqual(rule('cax-sco → A').values.iris, ['http://e/B', 'http://e/C']);
   assert.deepEqual(rule('cax-sco → C').values.iris, ['http://e/A', 'http://e/B']);
@@ -138,6 +144,6 @@ test('terms are written into SPARQL safely; an IRI that could break out of a que
   assert.equal(termSparql({ type: 'bnode', value: 'b1' }), null);
   assert.equal(termSparql({ type: 'uri', value: 'http://e/a> } ; DROP ALL ; INSERT { <x' }), null);
   // rules.json은 글이라 무엇이든 적을 수 있다: 질의를 깨뜨릴 글자가 든 이름은 규칙이 되지 않는다.
-  const { axioms } = await readAxioms([{ path: 'rules.json', kind: 'rules', text: JSON.stringify({ subclasses: { 'http://e/A> } ; DROP ALL ; INSERT { <http://e/x': 'http://e/B', 'http://e/Ok': 'http://e/B' }, chains: [{ left: 'http://e/a b', right: 'http://e/c', result: 'http://e/d' }] }) }]);
+  const { axioms } = await readAxioms([{ path: 'rules.json', kind: 'rules' as const, text: JSON.stringify({ subclasses: { 'http://e/A> } ; DROP ALL ; INSERT { <http://e/x': 'http://e/B', 'http://e/Ok': 'http://e/B' }, chains: [{ left: 'http://e/a b', right: 'http://e/c', result: 'http://e/d' }] }) }]);
   assert.deepEqual(axioms.map((a) => a.text), ['Ok ⊑ B']);
 });

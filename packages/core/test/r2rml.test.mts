@@ -30,11 +30,16 @@ test('TriplesMap: SQL dedented, subject, predicate and object maps, parents', ()
   assert.equal(m.line, 3);
   assert.equal(m.sql, 'SELECT id,\n  name FROM album');
   assert.deepEqual(m.tables, ['album']);
+  assert.ok(m.subject);
   assert.equal(m.subject.kind, 'template');
   assert.deepEqual(m.subject.classes, ['https://example.org/music/Release']);
-  assert.equal(m.poms[0].objects[0].language, 'ko');
-  assert.equal(m.poms[1].predicates[0].kind, 'column');
-  assert.equal(m.poms[1].objects[0].iri, true);
+  const label = m.poms[0].objects[0];
+  assert.ok(label && 'language' in label);
+  assert.equal(label.language, 'ko');
+  assert.equal(m.poms[1].predicates[0]?.kind, 'column');
+  const object = m.poms[1].objects[0];
+  assert.ok(object && 'iri' in object);
+  assert.equal(object.iri, true);
   assert.deepEqual(n.tables, ['track']);
   assert.deepEqual(n.poms[0].objects[0], { kind: 'parent', value: 'A', joins: [{ child: 'a', parent: 'id' }] });
 });
@@ -67,7 +72,7 @@ test('sources group files by folder and keep parse errors', () => {
 });
 
 test('a TriplesMap is read with its tables, subject and line whether or not the file calls it one', () => {
-  const body = (type) => P + `<#A>${type} rr:logicalTable [ rr:sqlQuery "SELECT * FROM album JOIN artist ON true" ] ;\n  rr:subjectMap [ rr:template "x/{id}" ; rr:class km:Release ] ;\n  rr:predicateObjectMap [ rr:predicate km:by ; rr:objectMap [ rr:parentTriplesMap <#B> ] ] .\n<#B>${type} rr:logicalTable [ rr:tableName "Track" ] ; rr:subject km:One .\n`;
+  const body = (type: string) => P + `<#A>${type} rr:logicalTable [ rr:sqlQuery "SELECT * FROM album JOIN artist ON true" ] ;\n  rr:subjectMap [ rr:template "x/{id}" ; rr:class km:Release ] ;\n  rr:predicateObjectMap [ rr:predicate km:by ; rr:objectMap [ rr:parentTriplesMap <#B> ] ] .\n<#B>${type} rr:logicalTable [ rr:tableName "Track" ] ; rr:subject km:One .\n`;
   const typed = readMapping(body(' a rr:TriplesMap ;'), 'mappings/s/s.ttl'), untyped = readMapping(body(''), 'mappings/s/s.ttl');
   assert.deepEqual(untyped, typed);
   assert.deepEqual(untyped.map((m) => [m.name, m.line, m.tables]), [['A', 3, ['album', 'artist']], ['B', 6, ['track']]]);

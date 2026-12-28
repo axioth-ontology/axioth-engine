@@ -14,7 +14,7 @@ import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build, type Plugin } from 'esbuild';
 import { gzipSync } from 'fflate';
 import { repoCommit } from '../../packages/axioth/src/build-info.mjs';
 import { PUBLISHED, licenseOf, satisfies } from '../validate/licenses.mjs';
@@ -24,8 +24,9 @@ const CLI = path.join(ROOT, 'packages/axioth');
 const CORE = path.join(ROOT, 'packages/core');
 const NOTICES = path.join(ROOT, 'scripts/build/notices');
 export const NAME = 'axioth-cli.tar.gz';
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const lf = (text) => text.replace(/\r\n/g, '\n');
+type Manifest = {name: string, version: string, license?: string, description: string, bin: Record<string, string>, engines: {node: string}};
+const readJson = (file: string): Manifest => JSON.parse(readFileSync(file, 'utf8'));
+const lf = (text: string) => text.replace(/\r\n/g, '\n');
 
 // 묶은 파일마다 앞에 붙인다: ESM으로 묶은 CommonJS 의존성(pg, oxigraph)이 Node의 모듈과 자기 폴더의 WASM을 찾는 길.
 const BANNER = "import { createRequire as __axiothRequire } from 'node:module'; import { dirname as __axiothDirname } from 'node:path'; import { fileURLToPath as __axiothPath } from 'node:url';\n"
@@ -35,14 +36,15 @@ const BANNER = "import { createRequire as __axiothRequire } from 'node:module'; 
  * 필요할 때 부르는 패키지(await import('n3'))가 Node에서와 같은 이름을 내게 한다. esbuild는 CommonJS 패키지를 이렇게 부르면 default만 내서,
  * { Parser }를 꺼내 쓰는 코드가 묶은 뒤에만 깨진다(SHACL 검사와 RDF/XML 읽기). 이름은 Node가 그 패키지에서 실제로 보는 것이다.
  */
-const lazyPackages = {
+const lazyPackages: Plugin = {
   name: 'lazy-packages',
   setup(b) {
     b.onResolve({ filter: /^[^./]/ }, (a) => {
       if (a.kind !== 'dynamic-import' || isBuiltin(a.path) || a.pluginData === 'inner') return undefined;
       return { path: a.path + '.mjs', namespace: 'lazy', pluginData: { spec: a.path, dir: a.resolveDir } };
     });
-    b.onLoad({ filter: /.*/, namespace: 'lazy' }, async ({ pluginData: { spec, dir } }) => {
+    b.onLoad({ filter: /.*/, namespace: 'lazy' }, async ({ pluginData }) => {
+      const { spec, dir }: { spec: string, dir: string } = pluginData;
       const real = await b.resolve(spec, { resolveDir: dir, kind: 'import-statement', pluginData: 'inner' });
       if (real.errors.length) return { errors: real.errors };
       const names = Object.keys(await import(pathToFileURL(real.path).href)).filter((n) => /^[A-Za-z_$][\w$]*$/.test(n) && n !== 'default').sort();
@@ -53,7 +55,7 @@ const lazyPackages = {
 };
 
 /** 파일이 든 패키지의 폴더: 위로 올라가며 이름이 있는 package.json을 찾는다. */
-function packageOf(file) {
+function packageOf(file: string) {
   for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
     const at = path.join(dir, 'package.json');
     if (existsSync(at) && readJson(at).name) return dir;
@@ -62,7 +64,7 @@ function packageOf(file) {
 }
 
 /** 패키지 하나의 고지: 라이선스 파일, 없으면 README의 라이선스 절, 그것도 없으면 scripts/build/notices/<이름>.txt. */
-function noticeOf(dir, name) {
+function noticeOf(dir: string, name: string) {
   const files = readdirSync(dir).sort();
   const own = files.filter((f) => /^(licen[sc]e|copying|notice)/i.test(f));
   if (own.length) return own.map((f) => lf(readFileSync(path.join(dir, f), 'utf8')).trim()).join('\n\n');
@@ -74,7 +76,7 @@ function noticeOf(dir, name) {
 }
 
 /** 묶음에 실제로 든 패키지들의 고지. 허용 목록 밖의 라이선스가 들었으면 만들지 않는다. */
-function notices(inputs) {
+function notices(inputs: string[]) {
   const dirs = new Set(inputs.map((f) => packageOf(realpathSync(path.join(ROOT, f)))));
   dirs.delete(CLI); dirs.delete(CORE);
   const list = [...dirs].map((dir) => { const p = readJson(path.join(dir, 'package.json')); return { dir, name: p.name, version: p.version, license: licenseOf(p) }; })
@@ -93,13 +95,13 @@ function notices(inputs) {
 }
 
 /** ustar 한 벌. 시각, 소유자, 순서를 고정한다. @param {{ name: string, data: Uint8Array, mode?: number }[]} files */
-export function tar(files) {
+export function tar(files: {name: string, data: Uint8Array, mode?: number}[]) {
   const MTIME = 499162500; // npm이 꾸러미에 쓰는 고정 시각(1985-10-26)과 같다.
   const parts = [];
   for (const f of [...files].sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (Buffer.byteLength(f.name) > 99) throw new Error(`이름이 너무 깁니다: ${f.name}`);
     const h = Buffer.alloc(512);
-    const octal = (value, at, size) => h.write(value.toString(8).padStart(size - 1, '0') + '\0', at, 'latin1');
+    const octal = (value: number, at: number, size: number) => h.write(value.toString(8).padStart(size - 1, '0') + '\0', at, 'latin1');
     h.write(f.name, 0);
     octal(f.mode ?? 0o644, 100, 8); octal(0, 108, 8); octal(0, 116, 8); octal(f.data.length, 124, 12); octal(MTIME, 136, 12);
     h.write('        ', 148); h.write('0', 156); h.write('ustar\x0000', 257, 'latin1');
@@ -110,7 +112,7 @@ export function tar(files) {
 }
 
 /** @param {{ out: string }} options @returns {Promise<{ version: string, commit: string, file: string, sha256: string, bytes: number, node: string }>} */
-export async function dist({ out }) {
+export async function dist({ out }: {out: string}) {
   const pkg = readJson(path.join(CLI, 'package.json'));
   const commit = await repoCommit();
   if (!commit) throw new Error('커밋을 알 수 없습니다. git 저장소에서 만드세요.');
@@ -160,6 +162,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const i = process.argv.indexOf('--out');
   const out = path.resolve(i > 0 ? process.argv[i + 1] : path.join(ROOT, 'dist/cli'));
   const r = await dist({ out });
-  const mb = (n) => (n / 1e6).toFixed(2) + ' MB';
+  const mb = (n: number) => (n / 1e6).toFixed(2) + ' MB';
   console.log(`${path.join(out, r.file)}\n  axioth ${r.version}\n  sha256 ${r.sha256}\n  ${mb(r.bytes)} (풀면 ${mb(r.unpacked)}, 파일 ${r.files}개, 묶은 패키지 ${r.packages}개)`);
 }

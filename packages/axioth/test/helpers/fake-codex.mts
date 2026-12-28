@@ -10,5 +10,5 @@ export const FAKE_MODELS = { models: [['m-second', 2, 'list'], ['m-first', 1, 'l
   shell_type: 'unified_exec', tool_mode: 'code_mode_only', multi_agent_version: 'v2', multi_agent_reasoning_effort: 'xhigh', apply_patch_tool_type: 'freeform', experimental_supported_tools: ['clock'], supports_search_tool: true, input_modalities: ['text', 'image'], base_instructions: 'B' })) };
 /** 가짜 codex 스크립트의 한 줄: 그 목록을 내고 끝난다. */
 export const ANSWER_MODELS = `if (process.argv[2] === 'debug') { console.log(${JSON.stringify(JSON.stringify(FAKE_MODELS))}); process.exit(0); }`;
-export const fakeRuntime = (file) => existsSync(file) ? { exe: file, versions: ['9.9.9'], write: [[dirname(file), dirname(file)]],
+export const fakeRuntime = (file: string) => existsSync(file) ? { exe: file, versions: ['9.9.9'], write: [[dirname(file), dirname(file)]],
   read: [...['/usr', '/bin', '/lib', '/lib64'].filter((d) => existsSync(d)).map((d) => [realpathSync(d), d]), [realpathSync(process.execPath), process.execPath]] } : null;

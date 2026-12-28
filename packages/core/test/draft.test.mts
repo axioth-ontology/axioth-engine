@@ -22,8 +22,8 @@ test('parseDdl reads tables, keys and comments', () => {
 });
 
 test('the sample schemas become an ontology draft and an R2RML mapping that the file filter recognises', () => {
-  for (const name of Object.keys(SAMPLE_DDL)) {
-    const schema = parseDdl(SAMPLE_DDL[name]);
+  for (const [name, ddl] of Object.entries(SAMPLE_DDL)) {
+    const schema = parseDdl(ddl);
     assert.ok(schema.tables.length > 1, name);
     const draft = buildDraft(schema, 'https://example.org/' + name + '#');
     assert.ok(draft.classes.length && draft.props.length, name);

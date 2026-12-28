@@ -12,33 +12,39 @@ import { fileURLToPath } from 'node:url';
 import { contentHash } from '@axioth/core/content-hash';
 import { saveConnection } from '../src/db/connections.mjs';
 import { BINARY, KINDS, install } from './helpers/native.mjs';
-import { admin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
+import { admin as configuredAdmin, dataset, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
 
 mustNotSkip(test);
+
+let admin: { host: string, port: number, user: string, password: string };
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const P = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix ex: <http://example.com/ns#> .\n';
 const work = mkdtempSync(join(tmpdir(), 'axioth-load-'));
 const project = join(work, 'project'), data = join(work, 'data');
-const printed = [];
-let db, env, store;
+const printed: string[] = [];
+let db: Awaited<ReturnType<typeof tempDatabase>>, env: NodeJS.ProcessEnv & { AXIOTH_CONFIG_DIR: string }, store: string;
 
-const file = (path, text) => { mkdirSync(join(project, path, '..'), { recursive: true }); writeFileSync(join(project, path), text); };
-function axioth(args, { cwd = project, extra = {} } = {}) {
-  return new Promise((done) => {
+const file = (path: string, text: string) => { mkdirSync(join(project, path, '..'), { recursive: true }); writeFileSync(join(project, path), text); };
+function axioth(args: string[], { cwd = project, extra = {} } = {}) {
+  return new Promise<{ status: number | string, stdout: string, stderr: string }>((done) => {
     execFile(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', timeout: 120000, env: { ...env, ...extra } }, (error, stdout, stderr) => {
       printed.push(stdout, stderr);
       done({ status: error ? error.code ?? 1 : 0, stdout, stderr });
     });
   });
 }
-const pointer = () => JSON.parse(readFileSync(join(store, 'current.json'), 'utf8'));
-const manifest = (id) => JSON.parse(readFileSync(join(store, 'loads', id, 'manifest.json'), 'utf8'));
+const pointer = (): import('../src/loads.mjs').LoadPointer => JSON.parse(readFileSync(join(store, 'current.json'), 'utf8'));
+type LoadManifest = import('../src/loads.mjs').LoadManifest;
+type DatabaseLoad = LoadManifest & Required<Pick<LoadManifest, 'source' | 'model' | 'data' | 'inference' | 'mappings'>>;
+const manifest = (id: string): DatabaseLoad => JSON.parse(readFileSync(join(store, 'loads', id, 'manifest.json'), 'utf8'));
 const loadsOnDisk = () => readdirSync(join(store, 'loads')).sort();
-const count = async (pattern, ...more) => Number((await axioth(['query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ${pattern} }`, ...more])).stdout.trim().split('\n')[1]);
+const count = async (pattern: string, ...more: string[]) => Number((await axioth(['query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ${pattern} }`, ...more])).stdout.trim().split('\n')[1]);
 
 before(async () => {
   if (skip) return;
+  assert.ok(configuredAdmin?.user && configuredAdmin.password);
+  admin = { ...configuredAdmin, user: configuredAdmin.user, password: configuredAdmin.password };
   db = await tempDatabase('load');
   await sql(`
     CREATE TABLE author (id integer PRIMARY KEY, name text NOT NULL, nick text);
@@ -85,13 +91,15 @@ test('a load writes every fact into its one graph, records what it was made from
   assert.deepEqual([m.format, m.id, m.base, m.graph, m.store], ['axioth.load/1', id, 'https://example.org/data/', `urn:axioth:load:${id}:data`, 'oxigraph (wasm)']);
   assert.match(m.asOf, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   assert.ok(m.asOf <= m.createdAt);
+  assert.ok(m.executor);
   assert.match(m.executor, /^axioth \d+\.\d+\.\d+(\+[0-9a-f]{12}(-dirty)?)?$/);
   // 원천: 어느 DB인지의 지문과 연결의 이름뿐이다. 주소와 비밀번호는 없다.
   assert.deepEqual(m.source, { kind: 'postgres', connection: 'AXIOTH_PG_URL', fingerprint: 'sha256:' + createHash('sha256').update(`postgres://${admin.host}:${admin.port}/${db.name}`).digest('hex') });
-  const sha = (path) => createHash('sha256').update(readFileSync(join(project, path))).digest('hex');
-  const content = (path) => contentHash(readFileSync(join(project, path), 'utf8'));
+  const sha = (path: string) => createHash('sha256').update(readFileSync(join(project, path))).digest('hex');
+  const content = (path: string) => contentHash(readFileSync(join(project, path), 'utf8'));
   assert.deepEqual(m.mappings, [{ path: 'mappings/library.r2rml.ttl', sha256: sha('mappings/library.r2rml.ttl'), contentHash: await content('mappings/library.r2rml.ttl') }]);
   assert.deepEqual(m.model.files, [{ path: 'ontology/library.ttl', sha256: sha('ontology/library.ttl'), contentHash: await content('ontology/library.ttl') }]);
+  assert.ok(m.model.hash);
   assert.match(m.model.hash, /^sha256:[0-9a-f]{64}$/);
   assert.equal(m.model.graph, 'urn:axioth:model:' + m.model.hash.slice(7, 23));
   // TriplesMap마다 읽은 행과 낸 쿼드. Book의 쿼드에는 조인으로 이은 3개가 들어 있다.
@@ -154,7 +162,7 @@ test('settings come from the project file and the command line overrides them; b
   assert.equal(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')).base, 'https://example.org/data/');
 
   // 빈 노드: 한 적재본 안에서는 같은 값이 같은 노드(k가 둘), 적재본 사이에서는 이름이 겹치지 않는다.
-  const blanks = (id) => [...readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8').matchAll(/ (_:\S+) </g)].map((m) => m[1]);
+  const blanks = (id: string) => [...readFileSync(join(store, 'loads', id, 'data.nq'), 'utf8').matchAll(/ (_:\S+) </g)].map((m) => m[1]);
   const [a, b] = [blanks(first), blanks(second.id)];
   assert.equal(a.length, 2);
   assert.equal(new Set(a).size, 1);
@@ -182,7 +190,7 @@ test('--limit-rows reads the first rows of each logical table, and --only runs t
   assert.deepEqual([o.only, o.maps.map((x) => x.map)], [['Author', 'Kind'], ['Author', 'Kind']]);
   assert.ok(o.warnings.includes('TriplesMap Author, Kind만 실행했습니다.'));
   assert.equal(await count('?s a <http://example.com/ns#Book>'), 0);
-  for (const [args, message] of [[['load', '--only', 'Nope'], /"Nope"이라는 TriplesMap이 없습니다/], [['load', '--limit-rows', '0'], /--limit-rows은 1에서/], [['load', '--keep', '-1'], /--keep/], [['load', '--base', 'relative/'], /절대 IRI/]]) {
+  for (const [args, message] of [[['load', '--only', 'Nope'], /"Nope"이라는 TriplesMap이 없습니다/], [['load', '--limit-rows', '0'], /--limit-rows은 1에서/], [['load', '--keep', '-1'], /--keep/], [['load', '--base', 'relative/'], /절대 IRI/]] satisfies [string[], RegExp][]) {
     const bad = await axioth(args);
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, message);
@@ -194,7 +202,7 @@ test('a load that fails leaves the current load, the list and the store folder a
   assert.equal(full.status, 0, full.stderr);
   const before = pointer(), listed = loadsOnDisk();
   const facts = await count('?s ?p ?o');
-  const failing = {
+  const failing: Record<string, [string, RegExp]> = {
     // 자료 오류: 셋째 행의 값이 IRI가 될 수 없다. 앞의 두 행은 이미 썼다.
     'bad-data.ttl': [P + '<#A> rr:logicalTable [ rr:sqlQuery "SELECT id, CASE WHEN id = 3 THEN \'not an iri\' ELSE name END AS name FROM author ORDER BY id" ] ; rr:subjectMap [ rr:column "name" ] ; rr:predicateObjectMap [ rr:predicate ex:is ; rr:object ex:Author ] .', /^axioth: A, 3번째 행: IRI로 쓸 수 없는 값입니다: not an iri/],
     'bad-column.ttl': [P + '<#A> rr:logicalTable [ rr:tableName "author" ] ; rr:subjectMap [ rr:template "a/{nope}" ] .', /A: column t\.nope does not exist/],
@@ -299,6 +307,7 @@ test('load runs inference after the facts are in: derived facts go to their own 
     assert.match(r.stdout, new RegExp(`적재본 ${id}: 사실 20개\\(낸 쿼드 23개\\), 모델 \\d+개, 추론 9개\\(rdfs-plus\\)`));
     assert.deepEqual([m.triples, m.inference.profile, m.inference.derived, m.inference.graph, m.inference.capped], [{ emitted: 23, distinct: 20, derived: 9 }, 'rdfs-plus', 9, `urn:axioth:load:${id}:derived`, null]);
     assert.deepEqual(m.inference.perRule.map((x) => [x.rule, x.axiom, x.derived]).sort(), [['cax-sco', 'Author ⊑ Agent', 3], ['prp-inv1', 'writtenBy ≡ wrote⁻', 3], ['prp-spo2', 'writtenBy ∘ name ⊑ authorName', 3]]);
+    assert.ok(m.inference.ruleSetHash);
     assert.match(m.inference.ruleSetHash, /^sha256:[0-9a-f]{64}$/);
     assert.equal(m.inference.maxDerived, 100000);
     // 파일: 원본은 그대로 20개, 파생은 따로 9개, 모두 파생 그래프에.
@@ -312,7 +321,7 @@ test('load runs inference after the facts are in: derived facts go to their own 
     assert.equal(await count('?b <http://example.com/ns#authorName> "Kim"'), 2);
     // 근거: 연쇄의 전제 둘은 원본 사실이다.
     const why = JSON.parse((await axioth(['explain', '<https://example.org/data/book/10>', '<http://example.com/ns#authorName>', '"Kim"', '--json'])).stdout);
-    assert.deepEqual([why.asserted, why.derived, why.derivations.map((d) => [d.rule, d.axiom.file, d.premises.map((x) => x.derived)])], [false, true, [['prp-spo2', 'rules.json', [false, false]]]]);
+    assert.deepEqual([why.asserted, why.derived, why.derivations.map((d: { rule: string, axiom: { file: string }, premises: { derived: boolean }[] }) => [d.rule, d.axiom.file, d.premises.map((x) => x.derived)])], [false, true, [['prp-spo2', 'rules.json', [false, false]]]]);
 
     // 프로필을 명령줄에서: 끄면 파생이 없고 파일도 없다.
     const off = await axioth(['load', '--inference', 'none']);
@@ -332,7 +341,10 @@ test('load runs inference after the facts are in: derived facts go to their own 
     assert.match(capped.stderr, /추론이 상한에 걸려 적재본 L-\S+를 지금 쓰는 것으로 올리지 않았습니다/);
     assert.deepEqual(pointer(), before);
     const kept = loadsOnDisk().at(-1);
-    assert.deepEqual([manifest(kept).inference.capped.by, manifest(kept).inference.derived], ['maxDerived', 4]);
+    assert.ok(kept);
+    const { inference } = manifest(kept);
+    assert.ok(inference.capped);
+    assert.deepEqual([inference.capped.by, inference.derived], ['maxDerived', 4]);
     const allowed = await axioth(['load', '--allow-partial']);
     assert.equal(allowed.status, 0, allowed.stderr);
     assert.equal(manifest(pointer().id).inference.derived, 4);
@@ -366,7 +378,7 @@ test('cq run judges the questions on a load read from PostgreSQL and names the o
     assert.match(r.stdout, /추론 없이: 통과 1, 실패 2, 오류 0, 보류 0\n추론에 기대는 질문 2개: CQ-01\(실패 → 통과\), CQ-02\(실패 → 통과\)/);
     const body = JSON.parse(readFileSync(out, 'utf8')), m = manifest(pointer().id);
     assert.deepEqual([body.engine, body.inference.profile, body.inference.ruleSetHash, body.loaded.load.id, body.loaded.load.asOf], ['axioth-local', 'rdfs-plus', m.inference.ruleSetHash, m.id, m.asOf]);
-    assert.deepEqual(body.results.map((x) => [x.id, x.ok, x.actual]), [['CQ-01', true, ['author/1', 'author/2', 'author/3']], ['CQ-02', true, ['book/10', 'book/12']], ['CQ-03', true, ['Kim', 'Lee', 'Park']]]);
+    assert.deepEqual(body.results.map((x: { id: string, ok: boolean, actual: string[] }) => [x.id, x.ok, x.actual]), [['CQ-01', true, ['author/1', 'author/2', 'author/3']], ['CQ-02', true, ['book/10', 'book/12']], ['CQ-03', true, ['Kim', 'Lee', 'Park']]]);
     assert.equal(body.basis['urn:axioth:inference'], m.inference.ruleSetHash);
     // 추론 없이 만든 적재본의 판정은 추론 없는 쪽과 같고, basis가 다르다.
     assert.equal((await axioth(['load', '--inference', 'none'])).status, 0);
@@ -389,7 +401,7 @@ test('nothing secret was printed or stored, and the project folder holds no data
   const screen = printed.join('\n');
   assert.ok(!screen.includes(admin.password) && !screen.includes(encodeURIComponent(admin.password)));
   // 자료 폴더의 어느 파일에도 비밀번호와 호스트가 없다.
-  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   const stored = walk(data);
   assert.ok(stored.length > 4);
   for (const f of stored) { const text = readFileSync(f, 'utf8'); assert.ok(!text.includes(admin.password), f); if (f.endsWith('manifest.json')) assert.ok(!text.includes(`${admin.host}:${admin.port}`), f); }

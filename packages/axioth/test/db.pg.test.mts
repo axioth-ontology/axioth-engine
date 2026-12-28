@@ -18,6 +18,10 @@ import { fromUrl } from '../src/db/connections.mjs';
 import { readSchema } from '../src/db/schema.mjs';
 import { inspect, openReadOnly } from '../src/db/session.mjs';
 
+function present<T>(value: T | undefined): T {
+  assert.ok(value !== undefined);
+  return value;
+}
 const ADMIN_URL = process.env.AXIOTH_TEST_PG_URL;
 const skip = ADMIN_URL ? false : 'AXIOTH_TEST_PG_URL이 없어 건너뜁니다';
 // CI에서는 조용히 건너뛰지 않는다: 서비스 컨테이너가 빠지면 실패로 드러나야 한다.
@@ -84,30 +88,36 @@ const DB = 'axioth_test_' + id;
 const READER = 'axioth_reader_' + id;
 const READER_PW = randomBytes(12).toString('hex');
 const WRONG_PW = 'wrong-' + randomBytes(8).toString('hex');
-const admin = ADMIN_URL ? fromUrl(ADMIN_URL) : {};
-const adminDb = { ...admin, database: DB, ssl: 'disable' };
-const url = (user, password, database = DB) => `postgres://${user}:${encodeURIComponent(password)}@${admin.host}:${admin.port}/${database}`;
+const admin = (() => {
+  if (!ADMIN_URL) return { user: '', password: '', host: '', port: 5432, database: '' };
+  const parsed = fromUrl(ADMIN_URL);
+  assert.ok(parsed.user && parsed.password);
+  return { ...parsed, user: parsed.user, password: parsed.password };
+})();
+const adminDb = { ...admin, database: DB, ssl: 'disable' as const };
+const url = (user: string, password: string, database = DB) => `postgres://${user}:${encodeURIComponent(password)}@${admin.host}:${admin.port}/${database}`;
 
 /** 관리자 권한으로 SQL을 실행한다(우리 읽기 전용 세션을 거치지 않는다). */
-async function sql(text, database = DB, user = admin.user, password = admin.password) {
+async function sql(text: string, database = DB, user = admin.user, password = admin.password) {
   const client = new pg.Client({ host: admin.host, port: admin.port, database, user, password });
   await client.connect();
   try { return await client.query(text); } finally { await client.end(); }
 }
 
 // 명령을 돌릴 때마다 화면에 나온 것을 모아 두었다가, 끝에서 비밀번호가 한 번도 나오지 않았는지 본다.
-const printed = [];
+const printed: string[] = [];
 const work = mkdtempSync(join(tmpdir(), 'axioth-db-pg-'));
 const project = join(work, 'project');
 const LINK = JSON.stringify({ url: 'https://workspace.axioth.com', project: 'p', name: 'p', dir: '.' });
-function axioth(args, { env = {}, input = '' } = {}) {
-  return new Promise((done) => {
+function axioth(args: string[], { env = {}, input = '' } = {}) {
+  return new Promise<{ status: number | string, stdout: string, stderr: string }>((done) => {
     const child = execFile(process.execPath, [bin, 'db', ...args], {
       cwd: project, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: join(work, 'cfg'), ...env },
     }, (error, stdout, stderr) => {
       printed.push(stdout, stderr);
       done({ status: error ? error.code ?? 1 : 0, stdout, stderr });
     });
+    assert.ok(child.stdin);
     child.stdin.end(input);
   });
 }
@@ -129,7 +139,7 @@ after(async () => {
 });
 
 /** 파서가 읽은 스키마에서 견줄 것만: 테이블, 열(이름, 값 종류, NULL 허용, 주석, 값 목록), 기본 키, 외래 키, 유일 키, 주석. 순서는 맞춘다. */
-const shape = (schema) => schema.tables.map((t) => ({
+const shape = (schema: ReturnType<typeof parseDdl>) => schema.tables.map((t) => ({
   name: t.name, comment: t.comment, pk: t.pk,
   columns: t.columns.map((c) => ({ name: c.name, xsd: xsdOf(c.type), nullable: c.nullable, comment: c.comment, enumValues: c.enumValues })),
   fks: t.fks.map((f) => `${f.columns} -> ${f.table}(${f.refColumns})`).sort(),
@@ -149,13 +159,14 @@ test('the DDL read from the database parses to the same tables and keys as the D
   assert.deepEqual(shape(read), shape(original));
   // 견준 것이 비어 있지 않은지: 키와 주석과 값 목록이 실제로 들어 있다.
   const book = read.tables.find((t) => t.name === 'book');
+  assert.ok(book);
   assert.deepEqual(book.pk, ['id']);
   assert.deepEqual(book.fks, [{ columns: ['author_id'], table: 'author', refColumns: ['id'] }]);
   assert.equal(book.comment, 'A book the library owns; one row per copy');
-  assert.deepEqual(book.columns.find((c) => c.name === 'status').enumValues, ['in', 'out', 'lost']);
-  assert.deepEqual(read.tables.find((t) => t.name === 'refund').fks, [{ columns: ['order_id', 'order_line'], table: 'order', refColumns: ['id', 'line'] }]);
-  assert.deepEqual(read.tables.find((t) => t.name === 'order').pk, ['id', 'line']);
-  assert.deepEqual(read.tables.find((t) => t.name === 'contact').fks, [{ columns: ['author_id'], table: 'author', refColumns: ['id'] }]);
+  assert.deepEqual(present(book.columns.find((c: { name: string }) => c.name === 'status')).enumValues, ['in', 'out', 'lost']);
+  assert.deepEqual(present(read.tables.find((t) => t.name === 'refund')).fks, [{ columns: ['order_id', 'order_line'], table: 'order', refColumns: ['id', 'line'] }]);
+  assert.deepEqual(present(read.tables.find((t) => t.name === 'order')).pk, ['id', 'line']);
+  assert.deepEqual(present(read.tables.find((t) => t.name === 'contact')).fks, [{ columns: ['author_id'], table: 'author', refColumns: ['id'] }]);
 
   // 읽어 낸 DDL은 PostgreSQL이 그대로 받는다: 빈 DB에 넣고 다시 읽으면 같은 글이 나온다.
   const copy = DB + '_copy';
@@ -163,7 +174,7 @@ test('the DDL read from the database parses to the same tables and keys as the D
   try {
     await sql(readFileSync(out, 'utf8'), copy);
     const again = await axioth(['schema'], { env: { AXIOTH_PG_URL: url(admin.user, admin.password, copy) } });
-    const body = (text) => text.replace(/^--.*\n/, '');
+    const body = (text: string) => text.replace(/^--.*\n/, '');
     assert.equal(body(again.stdout), body(readFileSync(out, 'utf8')));
   } finally {
     await sql(`DROP DATABASE ${copy} WITH (FORCE)`, admin.database);
@@ -175,17 +186,17 @@ test('--json carries the same schema with types as PostgreSQL names them, and no
   assert.equal(r.status, 0, r.stderr);
   const json = JSON.parse(r.stdout);
   assert.deepEqual([json.format, json.database, json.schemas], ['axioth.schema/1', DB, ['public']]);
-  assert.deepEqual(json.tables.map((t) => t.name), ['author', 'book', 'order', 'refund']);
+  assert.deepEqual(json.tables.map((t: { name: string }) => t.name), ['author', 'book', 'order', 'refund']);
   const book = json.tables[1];
   assert.equal(book.estimatedRows, 7);
   assert.deepEqual(book.primaryKey, ['id']);
   assert.deepEqual(book.foreignKeys, [{ columns: ['author_id'], schema: 'public', table: 'author', refColumns: ['id'] }]);
-  assert.deepEqual(book.columns.find((c) => c.name === 'added'), { name: 'added', type: 'timestamp with time zone', nullable: true, comment: null });
-  assert.deepEqual(json.tables[3].columns.find((c) => c.name === 'reason').enumValues, ['damaged', "it's late"]);
+  assert.deepEqual(book.columns.find((c: { name: string }) => c.name === 'added'), { name: 'added', type: 'timestamp with time zone', nullable: true, comment: null });
+  assert.deepEqual(present(json.tables[3].columns.find((c: { name: string }) => c.name === 'reason')).enumValues, ['damaged', "it's late"]);
   for (const hidden of [admin.host + ':', String(admin.port), admin.user + '@']) assert.ok(!r.stdout.includes(hidden), hidden);
   // --table: 이름만, 또는 스키마를 붙여.
   const one = JSON.parse((await axioth(['schema', '--json', '--table', 'crm.contact', '--table', 'author'], asAdmin)).stdout);
-  assert.deepEqual(one.tables.map((t) => t.schema + '.' + t.name), ['crm.contact', 'public.author']);
+  assert.deepEqual(one.tables.map((t: { schema: string, name: string }) => t.schema + '.' + t.name), ['crm.contact', 'public.author']);
 });
 
 test('enum types become value lists, and tables of extensions and partitions are left out', { skip }, async () => {
@@ -197,7 +208,7 @@ test('enum types become value lists, and tables of extensions and partitions are
     assert.equal(r.status, 0, r.stderr);
     const read = parseDdl(r.stdout);
     assert.deepEqual(read.tables.map((t) => t.name), ['diary']);
-    assert.deepEqual(read.tables[0].columns.find((c) => c.name === 'mood').enumValues, ['ok', "it's sad"]);
+    assert.deepEqual(present(read.tables[0].columns.find((c: { name: string }) => c.name === 'mood')).enumValues, ['ok', "it's sad"]);
     assert.match(r.stdout, /^CREATE TYPE extra\.mood AS ENUM \('ok', 'it''s sad'\);$/m);
     // 타입과 스키마까지 들어 있어 빈 DB에서 그대로 실행된다.
     const copy = DB + '_enum';
@@ -225,7 +236,7 @@ test('writes fail inside the session even for a superuser, and only one statemen
   for (const [text, code] of attempts) {
     const session = await openReadOnly(adminDb);
     try {
-      await assert.rejects(session.query(text), (e) => e.code === code, text);
+      await assert.rejects(session.query(text), (e) => e instanceof Error && 'code' in e && e.code === code, text);
     } finally {
       await session.close();
     }
@@ -234,7 +245,7 @@ test('writes fail inside the session even for a superuser, and only one statemen
   const session = await openReadOnly(adminDb);
   try {
     await session.query('COMMIT');
-    await assert.rejects(session.query("INSERT INTO author (name) VALUES ('x')"), (e) => e.code === '25006');
+    await assert.rejects(session.query("INSERT INTO author (name) VALUES ('x')"), (e) => e instanceof Error && 'code' in e && e.code === '25006');
     assert.match(session.asOf, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   } finally {
     await session.close();
@@ -245,11 +256,11 @@ test('writes fail inside the session even for a superuser, and only one statemen
 });
 
 test('time limits stop a slow statement, a wait for a lock and an idle transaction', { skip }, async () => {
-  const within = async (seconds, work) => { const start = Date.now(); await work(); const took = (Date.now() - start) / 1000; assert.ok(took < seconds, `${took}초 걸림`); };
+  const within = async (seconds: number, work: () => Promise<unknown>) => { const start = Date.now(); await work(); const took = (Date.now() - start) / 1000; assert.ok(took < seconds, `${took}초 걸림`); };
   // 문장 시간 제한.
   let session = await openReadOnly(adminDb, { timeouts: { statement: 1 } });
   try {
-    await within(4, () => assert.rejects(session.query('SELECT pg_sleep(20)'), (e) => e.code === '57014'));
+    await within(4, () => assert.rejects(session.query('SELECT pg_sleep(20)'), (e) => e instanceof Error && 'code' in e && e.code === '57014'));
   } finally { await session.close(); }
 
   // 잠금 대기 제한: 다른 연결이 테이블을 잠근 동안.
@@ -259,7 +270,7 @@ test('time limits stop a slow statement, a wait for a lock and an idle transacti
   try {
     session = await openReadOnly(adminDb, { timeouts: { lock: 1 } });
     try {
-      await within(4, () => assert.rejects(session.query('SELECT count(*) FROM book'), (e) => e.code === '55P03'));
+      await within(4, () => assert.rejects(session.query('SELECT count(*) FROM book'), (e) => e instanceof Error && 'code' in e && e.code === '55P03'));
     } finally { await session.close(); }
     // 명령줄에서도 기다리다 멈추고 이유를 말한다. --timeout은 문장 시간 제한이다.
     const r = await axioth(['sample', 'book', '--timeout', '1'], asAdmin);
@@ -312,13 +323,13 @@ test('a role that can write is reported with the SQL for a read-only role; that 
     assert.equal((await readSchema(asReader)).tables.length, 5);
   } finally { await asReader.close(); }
   // 쓰기는 우리 세션 밖에서 직접 붙어도 안 된다: 권한이 없고, 역할의 기본값도 읽기 전용이다.
-  await assert.rejects(sql("INSERT INTO author (name) VALUES ('x')", DB, READER, READER_PW), (e) => e.code === '25006' || e.code === '42501');
+  await assert.rejects(sql("INSERT INTO author (name) VALUES ('x')", DB, READER, READER_PW), (e) => e instanceof Error && 'code' in e && (e.code === '25006' || e.code === '42501'));
   // 세션 기본값을 스스로 풀어도 권한이 없어 막힌다.
   const direct = new pg.Client({ host: admin.host, port: admin.port, database: DB, user: READER, password: READER_PW });
   await direct.connect();
   try {
     await direct.query('SET default_transaction_read_only = off');
-    for (const text of ["INSERT INTO author (name) VALUES ('x')", 'DELETE FROM book', 'CREATE TABLE crm.sneaky (id int)', 'CREATE TABLE public.sneaky (id int)']) await assert.rejects(direct.query(text), (e) => e.code === '42501', text);
+    for (const text of ["INSERT INTO author (name) VALUES ('x')", 'DELETE FROM book', 'CREATE TABLE crm.sneaky (id int)', 'CREATE TABLE public.sneaky (id int)']) await assert.rejects(direct.query(text), (e) => e instanceof Error && 'code' in e && e.code === '42501', text);
   } finally { await direct.end(); }
 });
 
@@ -336,8 +347,8 @@ test('sample shows five rows by default, as many as asked up to the limit, and n
   const masked = await axioth(['sample', 'author', '--mask', 'email', '--mask', 'name', '--json'], asAdmin);
   assert.equal(masked.status, 0, masked.stderr);
   const json = JSON.parse(masked.stdout);
-  assert.deepEqual(json.rows.map((r) => [r.id, r.name, r.email, r.born]), [['1', '***', '***', '1970-01-02'], ['2', '***', '***', null], ['3', '***', '***', null]]);
-  assert.deepEqual(json.columns.filter((c) => c.hidden).map((c) => c.name), ['name', 'email']);
+  assert.deepEqual(json.rows.map((r: Record<string, string | null>) => [r.id, r.name, r.email, r.born]), [['1', '***', '***', '1970-01-02'], ['2', '***', '***', null], ['3', '***', '***', null]]);
+  assert.deepEqual(json.columns.filter((c: { hidden: boolean }) => c.hidden).map((c: { name: string }) => c.name), ['name', 'email']);
   for (const value of ['Kim', 'kim@example.org', "O'Neil"]) assert.ok(!(masked.stdout + masked.stderr).includes(value), value);
   const unknown = await axioth(['sample', 'author', '--mask', 'nope'], asAdmin);
   assert.equal(unknown.status, 1);
@@ -419,7 +430,7 @@ test('no password reached the screen or the project folder; the saved one is in 
   }
   // 프로젝트 폴더: 연결 파일에는 처음 저장한 연결의 이름만 더해졌고, 새로 생긴 것은 schema.sql뿐이며, 어디에도 비밀번호가 없다.
   assert.deepEqual(JSON.parse(readFileSync(join(project, '.axioth', 'project.json'), 'utf8')), { ...JSON.parse(LINK), db: 'reader' });
-  const files = readdirSync(project, { recursive: true }).filter((f) => statSync(join(project, f)).isFile()).sort();
+  const files = readdirSync(project, { recursive: true, encoding: 'utf8' }).filter((f) => statSync(join(project, f)).isFile()).sort();
   assert.deepEqual(files, [join('.axioth', 'project.json'), 'schema.sql']);
   for (const f of files) for (const secret of [admin.password, READER_PW]) assert.ok(!readFileSync(join(project, f), 'utf8').includes(secret), f);
   // 설정 폴더: connections.json 하나. 저장하기로 한 연결에만 비밀번호가 있다.

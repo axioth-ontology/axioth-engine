@@ -16,7 +16,7 @@ import { wasmStore } from '../src/store/wasm.mjs';
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 
 /** 빈 프로젝트 폴더와 자료 폴더. AXIOTH_DATA_DIR을 이 테스트 동안 그리로 돌린다. */
-function sandbox(t) {
+function sandbox(t: import('node:test').TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-loads-'));
   const before = process.env.AXIOTH_DATA_DIR;
   process.env.AXIOTH_DATA_DIR = join(dir, 'data');
@@ -29,7 +29,7 @@ function sandbox(t) {
 }
 
 /** 적재본 하나를 손으로 만든다: 사실 n개(+ 빈 노드 하나를 두 번 쓰는 사실 둘)와 모델 사실 하나. */
-async function makeLoad(store, id, n, { model = true } = {}) {
+async function makeLoad(store: string, id: string, n: number, { model = true } = {}) {
   const made = await candidate(store, id);
   const g = dataGraph(id);
   let data = '';
@@ -40,7 +40,7 @@ async function makeLoad(store, id, n, { model = true } = {}) {
   await made.commit({ format: FORMAT, id, asOf: '2026-12-23T00:00:00.000Z', createdAt: new Date().toISOString(), graph: g, model: { graph: model ? modelGraph('abc') : null, triples: model ? 1 : 0 }, maps: [], triples: { emitted: n + 2, distinct: n + 2 }, warnings: [] });
   return id;
 }
-const ids = (n) => Array.from({ length: n }, (_, i) => `L-20261223-0000${String(i).padStart(2, '0')}000-aaaa`);
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `L-20261223-0000${String(i).padStart(2, '0')}000-aaaa`);
 
 test('load ids sort by time, a new one always sorts after the newest there is, and ids are checked before they touch a path', () => {
   const a = newId(new Date('2026-12-23T11:58:24.123Z')), b = newId(new Date('2026-12-23T11:58:24.124Z'));
@@ -57,6 +57,7 @@ test('load ids sort by time, a new one always sorts after the newest there is, a
 test('the pointer moves only to a finished load, rollback returns to the one before, and a load in the making is not listed', async (t) => {
   const { project } = sandbox(t);
   const store = await storeDir(project);
+  assert.ok(process.env.AXIOTH_DATA_DIR);
   assert.ok(store.startsWith(process.env.AXIOTH_DATA_DIR));
   assert.equal(JSON.parse(readFileSync(join(store, 'root.json'), 'utf8')).root, project);
   assert.equal(await readCurrent(store), null);
@@ -79,7 +80,9 @@ test('the pointer moves only to a finished load, rollback returns to the one bef
   await setCurrent(store, b);
   await setCurrent(store, c);
   assert.deepEqual((await listLoads(store)).map((m) => m.id), [a, b, c]);
-  assert.deepEqual(await readCurrent(store).then((p) => [p.id, p.previous]), [c, b]);
+  const current = await readCurrent(store);
+  assert.ok(current);
+  assert.deepEqual([current.id, current.previous], [c, b]);
   // 되돌리면 바로 전 것으로, 다시 되돌리면 원래 것으로.
   assert.equal((await rollback(store)).id, b);
   assert.equal((await rollback(store)).id, c);
@@ -92,7 +95,9 @@ test('the pointer moves only to a finished load, rollback returns to the one bef
   await removeLoad(store, b);
   assert.deepEqual((await listLoads(store)).map((m) => m.id), [a, c]);
   await assert.rejects(rollback(store), /지워졌습니다/);
-  assert.equal((await readCurrent(store)).id, c);
+  const restored = await readCurrent(store);
+  assert.ok(restored);
+  assert.equal(restored.id, c);
 });
 
 test('pruning keeps the current load, the one before it and the newest others', async (t) => {
@@ -152,13 +157,16 @@ test('the built-in store loads a file in pieces without splitting blank nodes, c
     assert.deepEqual(one, { form: 'SELECT', variables: ['n'], rows: [{ n: { type: 'literal', value: '1', datatype: 'http://www.w3.org/2001/XMLSchema#integer' } }] });
     // 기본 그래프는 원본 사실과 모델 사실의 합이다.
     const joined = await store.query(id, 'SELECT ?label ?text WHERE { <http://e/s0> ?p ?v ; <http://e/text> ?text . ?p <http://www.w3.org/2000/01/rdf-schema#label> ?label }');
+    assert.equal(joined.form, 'SELECT');
     assert.deepEqual(joined.rows, [{ label: { type: 'literal', value: 'value', 'xml:lang': 'en' }, text: { type: 'literal', value: 'a _:b "quoted"\nline' } }]);
     assert.deepEqual(await store.query(id, 'SELECT ?nothing WHERE { <http://e/none> ?p ?nothing }'), { form: 'SELECT', variables: ['nothing'], rows: [] });
     assert.deepEqual(await store.query(id, 'ASK { <http://e/s999> <http://e/value> "999" }'), { form: 'ASK', value: true });
     assert.deepEqual(await store.query(id, 'ASK { <http://e/s1000> ?p ?o }'), { form: 'ASK', value: false });
     const built = await store.query(id, 'CONSTRUCT { ?s <http://e/is> ?o } WHERE { ?s <http://e/value> ?o . FILTER(?o = "7") }');
     assert.deepEqual(built, { form: 'CONSTRUCT', ntriples: '<http://e/s7> <http://e/is> "7" .\n' });
-    assert.match((await store.query(id, 'DESCRIBE <http://e/s7>')).ntriples, /<http:\/\/e\/s7> <http:\/\/e\/value> "7" \./);
+    const described = await store.query(id, 'DESCRIBE <http://e/s7>');
+    assert.equal(described.form, 'DESCRIBE');
+    assert.match(described.ntriples, /<http:\/\/e\/s7> <http:\/\/e\/value> "7" \./);
     // 저장소에는 바꾸는 길이 없다: 갱신 문장은 질의로 읽히지 않는다.
     for (const update of ['INSERT DATA { <a:b> <a:c> <a:d> }', 'DELETE WHERE { ?s ?p ?o }', 'DROP ALL', `CLEAR GRAPH <${g}>`]) await assert.rejects(store.query(id, update), /질의가 아닙니다/, update);
     assert.equal(await store.count(id, g), 1003);
@@ -185,7 +193,7 @@ test('project settings live in .axioth/project.json beside the Workspace link, a
   // 설정만 든 파일은 Workspace 연결이 아니다.
   const mock = join(project, '..', 'mock.mjs');
   writeFileSync(mock, `globalThis.fetch = async (url, options) => Response.json({ projects: [{ id: 'p1', name: 'Library' }], files: [] });`);
-  const ws = (...args) => spawnSync(process.execPath, ['--import', mock, bin, ...args], { cwd: project, encoding: 'utf8', input: '', env: { ...env, AXIOTH_TOKEN: 'axw_' + 'a'.repeat(64) } });
+  const ws = (...args: string[]) => spawnSync(process.execPath, ['--import', mock, bin, ...args], { cwd: project, encoding: 'utf8', input: '', env: { ...env, AXIOTH_TOKEN: 'axw_' + 'a'.repeat(64) } });
   assert.match(ws('status').stdout, /Project    not linked/);
   // Workspace 연결을 쓰고 다시 써도 설정이 남는다.
   mkdirSync(join(project, 'ontology'));
@@ -211,7 +219,7 @@ test('project settings live in .axioth/project.json beside the Workspace link, a
 
 test('modelFiles finds mappings and ontology files the way an upload would, and a mapping that names no rr:TriplesMap', async (t) => {
   const { project } = sandbox(t);
-  const write = (path, text) => { mkdirSync(join(project, path, '..'), { recursive: true }); writeFileSync(join(project, path), text); };
+  const write = (path: string, text: string) => { mkdirSync(join(project, path, '..'), { recursive: true }); writeFileSync(join(project, path), text); };
   write('ontology/lib.ttl', '<http://e/A> a <http://www.w3.org/2002/07/owl#Class> .');
   write('mappings/typed.ttl', '@prefix rr: <http://www.w3.org/ns/r2rml#> . <#A> a rr:TriplesMap .');
   write('mappings/untyped.ttl', '@prefix rr: <http://www.w3.org/ns/r2rml#> . <#A> rr:logicalTable [ rr:tableName "a" ] .');
@@ -229,7 +237,7 @@ test('modelFiles finds mappings and ontology files the way an upload would, and 
 test('axioth loads and axioth query work on the loads on disk, and query refuses whatever is not a read', async (t) => {
   const { project, env } = sandbox(t);
   const store = await storeDir(project);
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
+  const run = (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', input: '', env });
   assert.match(run('loads').stdout, /적재본이 없습니다/);
   assert.match(run('query', '-e', 'ASK { ?s ?p ?o }').stderr, /^axioth: 적재본이 없습니다/);
   const [a, b] = ids(2);
@@ -238,7 +246,7 @@ test('axioth loads and axioth query work on the loads on disk, and query refuses
   await setCurrent(store, a);
 
   const count = 'SELECT (COUNT(*) AS ?n) WHERE { ?s <http://e/value> ?o }';
-  const n = (r) => { assert.equal(r.status, 0, r.stderr); return r.stdout.trim().split('\n')[1]; };
+  const n = (r: ReturnType<typeof run>) => { assert.equal(r.status, 0, r.stderr); return r.stdout.trim().split('\n')[1]; };
   assert.equal(n(run('query', '-e', count)), '3');
   assert.match(run('loads', 'list').stdout, new RegExp(`^  ${b}  사실 7개, 기준 시각 2026-12-23T00:00:00.000Z\\n\\* ${a}  사실 5개`));
   assert.match(run('loads', 'use', b).stdout, new RegExp(`지금 쓰는 적재본: ${b} \\(이전: ${a}\\)`));
@@ -248,7 +256,7 @@ test('axioth loads and axioth query work on the loads on disk, and query refuses
   assert.equal(n(run('query', '-e', count)), '3');
   assert.equal(n(run('query', '-e', count, '--load', b)), '5');
   const listed = JSON.parse(run('loads', 'list', '--json').stdout);
-  assert.deepEqual([listed.current, listed.previous, listed.loads.map((m) => m.id)], [a, b, [a, b]]);
+  assert.deepEqual([listed.current, listed.previous, listed.loads.map((m: { id: string }) => m.id)], [a, b, [a, b]]);
 
   // 출력 꼴.
   writeFileSync(join(project, 'q.rq'), 'SELECT ?s ?label ?note WHERE { ?s <http://e/value> 0 ; <http://e/note> ?note . <http://e/value> <http://www.w3.org/2000/01/rdf-schema#label> ?label }');
@@ -261,7 +269,7 @@ test('axioth loads and axioth query work on the loads on disk, and query refuses
   assert.equal(run('query', '-e', 'CONSTRUCT { ?s <http://e/v> ?o } WHERE { ?s <http://e/value> ?o } ORDER BY ?o LIMIT 1').stdout, '<http://e/s0> <http://e/v> "0"^^<http://www.w3.org/2001/XMLSchema#integer> .\n');
 
   // 바꾸는 질의와 바깥을 읽는 질의는 실행하지 않는다. 그 뒤에도 건수는 그대로다.
-  const refused = [
+  const refused: [string, RegExp][] = [
     ['INSERT DATA { <http://e/new> <http://e/value> 99 }', /바꾸는 질의/], [`DELETE WHERE { GRAPH <${dataGraph(a)}> { ?s ?p ?o } }`, /바꾸는 질의/], ['DROP ALL', /바꾸는 질의/], ['CLEAR DEFAULT', /바꾸는 질의/],
     ['LOAD <http://example.com/x.ttl>', /바꾸는 질의/], [`${count} ; DROP ALL`, /바꾸는 질의/], ['SELECT * { SERVICE <http://example.com/sparql> { ?s ?p ?o } }', /SERVICE와 FROM/],
     ['SELECT * FROM <urn:other> { ?s ?p ?o }', /SERVICE와 FROM/], ['hello', /질의가 아닙니다/], ['', /비어 있습니다/], ['SELECT * WHERE { ?s ?p', /질의를 실행하지 못했습니다/],

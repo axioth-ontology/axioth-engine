@@ -9,27 +9,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkManifest } from '@axioth/core/snapshot';
-import { admin, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
+import { admin as configuredAdmin, mustNotSkip, skip, sql, tempDatabase } from './helpers/pg.mjs';
 import { PROJECT, TOKEN, fakeWorkspace } from './helpers/workspace.mjs';
 
 mustNotSkip(test);
 
+let admin: { host: string, port: number, user: string, password: string };
+
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'axioth-received-pg-')), project = join(work, 'project');
 const X = 'http://example.com/ns#';
-let db, env, ws;
-const axioth = (...args) => new Promise((done) => {
+let db: Awaited<ReturnType<typeof tempDatabase>>, env: NodeJS.ProcessEnv, ws: Awaited<ReturnType<typeof fakeWorkspace>>;
+const axioth = (...args: string[]) => new Promise<{ status: number | string, stdout: string, stderr: string }>((done) => {
   execFile(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', env, timeout: 120000 }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
 });
-const count = async (type) => Number((await axioth('query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ?s a <${X}${type}> }`)).stdout.trim().split('\n')[1]);
+const count = async (type: string) => Number((await axioth('query', '-e', `SELECT (COUNT(*) AS ?n) WHERE { ?s a <${X}${type}> }`)).stdout.trim().split('\n')[1]);
 const current = () => {
   const store = join(work, 'data', 'projects', readdirSync(join(work, 'data', 'projects'))[0]);
   return JSON.parse(readFileSync(join(store, 'loads', JSON.parse(readFileSync(join(store, 'current.json'), 'utf8')).id, 'manifest.json'), 'utf8'));
 };
-const onto = (parent) => `@prefix ex: <${X}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Book a owl:Class ; rdfs:subClassOf ex:${parent} . ex:${parent} a owl:Class .\n`;
+const onto = (parent: string) => `@prefix ex: <${X}> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:Book a owl:Class ; rdfs:subClassOf ex:${parent} . ex:${parent} a owl:Class .\n`;
 
 before(async () => {
   if (skip) return;
+  assert.ok(configuredAdmin?.user && configuredAdmin.password);
+  admin = { ...configuredAdmin, user: configuredAdmin.user, password: configuredAdmin.password };
   db = await tempDatabase('received');
   await sql(`CREATE TABLE book (id integer PRIMARY KEY, title text); INSERT INTO book VALUES (1, 'One'), (2, 'Two');`, db.name);
   ws = await fakeWorkspace(null);
@@ -71,12 +75,16 @@ test('the commands after it go by the same files: infer takes the model of now, 
   assert.doesNotMatch(ran.stdout, /주의/);
   const report = JSON.parse(readFileSync(join(project, 'reports', 'cq-verification.local.json'), 'utf8'));
   assert.equal(report.loaded.load.modelCurrent, true);
-  assert.deepEqual(report.inputs.map(([path]) => path), ['project/queries/manifest.json', 'project/queries/q.rq']);
+  assert.deepEqual(report.inputs.map(([path]: string[]) => path), ['project/queries/manifest.json', 'project/queries/q.rq']);
 
   const sent = await axioth('publish', '--class', 'Book', '--yes');
   assert.equal(sent.status, 0, sent.stderr);
   assert.doesNotMatch(sent.stdout, /모델 파일이 바뀌었습니다/);
-  const { basis } = checkManifest(ws.files.get('data/snapshot.manifest.json').text).manifest;
+  const file = ws.files.get('data/snapshot.manifest.json');
+  assert.ok(file);
+  const { manifest } = checkManifest(file.text);
+  assert.ok(manifest);
+  const { basis } = manifest;
   assert.deepEqual([...basis.mappings, ...basis.modelFiles].map((f) => f.path), ['repo/map/book.ttl', 'repo/onto.ttl']);
 });
 

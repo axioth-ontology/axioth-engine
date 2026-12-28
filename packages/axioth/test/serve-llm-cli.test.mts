@@ -4,14 +4,14 @@
 // 없음·로그아웃·한도·없는 모델·깨진 출력·시간 초과가 올바른 이름이 되는지, 임시 폴더가 지워지는지.
 // 가짜의 출력은 실측(experiments/byo-llm)에서 본 꼴이다. 한도와 로그아웃의 꼴은 재지 못해 어림이다.
 import './helpers/guard.mjs';
-import { test } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startServer } from '../src/commands/serve.mjs';
+import { type ServerEvent, startServer } from '../src/commands/serve.mjs';
 import { CLAUDE_NOTICE, readClaude } from '../src/serve/llm/drivers/claude-code.mjs';
 import { errorFromText } from '../src/serve/llm/drivers/cli.mjs';
 import { CODEX_ARGS, CODEX_NOTICE, readCodex } from '../src/serve/llm/drivers/codex.mjs';
@@ -20,6 +20,8 @@ import { PASSED_ENV, RUN_MARK } from '../src/serve/llm/process.mjs';
 import { ANSWER_MODELS, NO_BOX, fakeRuntime } from './helpers/fake-codex.mjs';
 import { sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
+import type { CallOptions, HttpResult } from './serve-llm.test.mjs';
+import { LlmError } from '../src/serve/llm/driver.mjs';
 
 const DEV = 'http://127.0.0.1:3178';
 const CONFIG = mkdtempSync(join(tmpdir(), 'axioth-llm-cli-cfg-'));
@@ -32,18 +34,18 @@ process.env.TMPDIR = TMP;
 process.on('exit', () => rmSync(TMP, { recursive: true, force: true }));
 const leftFolders = () => readdirSync(TMP).filter((n) => n.startsWith('axioth-llm-'));
 /** codex는 격리(bubblewrap)를 만들 수 있는 곳에서만 돈다. */
-const TOOLS = NO_BOX ? ['claude-code'] : ['codex', 'claude-code'];
+const TOOLS: ('codex' | 'claude-code')[] = NO_BOX ? ['claude-code'] : ['codex', 'claude-code'];
 /** 명령줄에 이 글이 든 프로세스가 살아 있는가(격리 안의 프로세스는 번호가 달라 이름으로 찾는다). */
-const running = (text) => execFileSync('ps', ['-Aww', '-o', 'args=']).toString().split('\n').some((l) => l.includes(text));
+const running = (text: string) => execFileSync('ps', ['-Aww', '-o', 'args=']).toString().split('\n').some((l) => l.includes(text));
 
-function call(port, method, path, { origin, token, body } = {}) {
-  return new Promise((resolve, reject) => {
+function call<Path extends string>(port: number, method: string, path: Path, { origin, token, body }: CallOptions = {}) {
+  return new Promise<HttpResult<Path>>((resolve, reject) => {
     const text = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
     const req = httpRequest({ host: '127.0.0.1', port, method, path, headers: { host: `127.0.0.1:${port}`, ...(origin ? { origin } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(text !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } : {}) } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
-      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode, json, text: data }); });
+      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode ?? assert.fail(), json, text: data }); });
     });
     req.on('error', reject);
     req.end(text ?? undefined);
@@ -59,7 +61,7 @@ const RATE_EVENT = { type: 'rate_limit_event', rate_limit_info: { status: 'allow
  * 가짜 실행 파일 둘을 만든다. 저마다 불릴 때마다 받은 것을 calls.jsonl에 적고, mode 파일에 적힌 대로 답한다.
  * answer 파일의 글이 "모델의 답"이다.
  */
-function fakes(t) {
+function fakes(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-fake-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // 확장자 없는 스크립트의 꼴을 여기서 정한다: 임시 폴더가 "type": "module"인 저장소 안이어도 같게 읽힌다.
@@ -113,10 +115,10 @@ withStdin(() => {
 });
 `);
   for (const f of ['claude', 'codex']) chmodSync(join(dir, f), 0o755);
-  const set = (mode, answer) => { writeFileSync(join(dir, 'mode'), mode); if (answer !== undefined) writeFileSync(join(dir, 'answer'), typeof answer === 'string' ? answer : JSON.stringify(answer)); };
+  const set = (mode: string, answer?: unknown) => { writeFileSync(join(dir, 'mode'), mode); if (answer !== undefined) writeFileSync(join(dir, 'answer'), typeof answer === 'string' ? answer : JSON.stringify(answer)); };
   set('ok', ANSWER);
   writeFileSync(join(dir, 'calls.jsonl'), '');
-  const calls = () => readFileSync(join(dir, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const calls = (): Array<{ argv: string[], tool: string, stdin: string, cwd: string, folder: string, files: Record<string, string>, env: string[], pid: number }> => readFileSync(join(dir, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { dir, commands: { codex: join(dir, 'codex'), 'claude-code': join(dir, 'claude') }, set, calls };
 }
 
@@ -128,14 +130,14 @@ const ANSWER = { title: '판매', widgets: [{ kind: 'chart', sparql: 'SELECT ?x 
 const SYSTEM = 'SYSTEM-TEXT --dangerously-skip-permissions "; touch /tmp/axioth-cli-pwned; $(id) `id`';
 const USER = '--model evil\nUSER-TEXT -c sandbox_mode="danger-full-access" && rm -rf ~';
 
-async function server(t, llm) {
+async function server(t: TestContext, llm: { commands: Record<string, string> }) {
   const { project } = sandbox(t);
-  const events = [], logs = [];
-  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (line) => logs.push(line), llm: { codex: { runtime: fakeRuntime }, ...llm } });
+  const events: ServerEvent[] = [], logs: string[] = [];
+  const s = await startServer({ root: project, port: 0, origins: [DEV], notify: (e) => events.push(e), log: (line: string) => logs.push(line), llm: { codex: { runtime: fakeRuntime }, ...llm } });
   t.after(() => s.close());
-  const paired = await pagePair({ call, origin: DEV, port: s.port, scopes: ['llm:run'], codes: () => events.findLast((e) => e.type === 'code').code });
-  assert.ok(paired.token);
-  const run = (body) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token: paired.token, body: { system: SYSTEM, user: USER, schema: SCHEMA, ...body } });
+  const paired = await pagePair({ call, origin: DEV, port: s.port, scopes: ['llm:run'], codes: () => events.findLast((e) => e.type === 'code')?.code });
+  assert.ok('token' in paired && paired.token);
+  const run = (body: object) => call(s.port, 'POST', '/v1/llm/run', { origin: DEV, token: paired.token, body: { system: SYSTEM, user: USER, schema: SCHEMA, ...body } });
   const list = async () => (await call(s.port, 'GET', '/v1/llm', { origin: DEV, token: paired.token })).json;
   return { ...s, logs, run, list, token: paired.token };
 }
@@ -146,7 +148,7 @@ test('the registry lists the local tools first, each with a line about whose log
 });
 
 test('reading what the tools print: the answer, the usage, and failures by name', () => {
-  const line = (o) => JSON.stringify(o);
+  const line = (o: unknown) => JSON.stringify(o);
   // Claude Code: 줄마다 JSON, 마지막 result 줄. 한 덩어리(--output-format json)도 읽는다.
   const ok = { ...CLAUDE_RESULT, result: JSON.stringify(ANSWER), structured_output: ANSWER };
   const expect = { data: ANSWER, usage: { inputTokens: 1244, outputTokens: 616, cachedInputTokens: 867 } };
@@ -154,25 +156,25 @@ test('reading what the tools print: the answer, the usage, and failures by name'
   assert.deepEqual(readClaude({ code: 0, stdout: line(ok) }), expect);
   assert.deepEqual(readClaude({ code: 0, stdout: line({ ...CLAUDE_RESULT, result: '{"a":1}' }) }).text, '{"a":1}');
   // subtype이 success여도 is_error나 종료 코드가 실패를 말한다.
-  const failure = (o, code = 1, extra = []) => { try { readClaude({ code, stdout: [...extra.map(line), line({ ...CLAUDE_RESULT, ...o })].join('\n') }); } catch (e) { return [e.code, e.extra]; } return null; };
+  const failure = (o: object, code = 1, extra: object[] = []) => { try { readClaude({ code, stdout: [...extra.map(line), line({ ...CLAUDE_RESULT, ...o })].join('\n') }); } catch (e) { assert.ok(e instanceof LlmError); return [e.code, e.extra]; } return null; };
   assert.deepEqual(failure({ is_error: true, api_error_status: 404, result: 'model issue' }), ['upstream_error', { upstreamStatus: 404 }]);
   assert.deepEqual(failure({ is_error: true, api_error_status: 401, result: 'x' }), ['signed_out', { upstreamStatus: 401 }]);
   assert.deepEqual(failure({ is_error: true, api_error_status: 429, result: 'x' }, 1, [RATE_EVENT]), ['upstream_limit', { upstreamStatus: 429, resetsAt: '2026-12-24T05:00:00.000Z' }]);
   assert.deepEqual(failure({ is_error: true, api_error_status: null, result: 'Claude usage limit reached' }), ['upstream_limit', {}]);
   assert.deepEqual(failure({ result: JSON.stringify(ANSWER), structured_output: ANSWER }, 1), ['upstream_error', { detail: 'cli' }]);
-  assert.throws(() => readClaude({ code: 0, stdout: 'nothing useful' }), (e) => e.code === 'upstream_error');
-  assert.throws(() => readClaude({ code: 0, stdout: line({ ...CLAUDE_RESULT }) }), (e) => e.code === 'bad_output' && e.extra.detail === 'empty');
+  assert.throws(() => readClaude({ code: 0, stdout: 'nothing useful' }), (e) => e instanceof LlmError && e.code === 'upstream_error');
+  assert.throws(() => readClaude({ code: 0, stdout: line({ ...CLAUDE_RESULT }) }), (e) => e instanceof LlmError && e.code === 'bad_output' && e.extra.detail === 'empty');
 
   // Codex: JSONL의 사건들.
   const events = [{ type: 'thread.started' }, { type: 'turn.started' }, { type: 'item.completed', item: { type: 'agent_message', text: '{"a":1}' } }, { type: 'turn.completed', usage: { input_tokens: 14291, cached_input_tokens: 12000, output_tokens: 235 } }];
   assert.deepEqual(readCodex({ code: 0, stdout: events.map(line).join('\n') }), { text: '{"a":1}', usage: { inputTokens: 14291, outputTokens: 235, cachedInputTokens: 12000 } });
-  const codexFailure = (message, code = 1) => { try { readCodex({ code, stdout: [line({ type: 'error', message }), line({ type: 'turn.failed', error: { message } })].join('\n') }); } catch (e) { return [e.code, e.extra]; } return null; };
+  const codexFailure = (message: string, code = 1) => { try { readCodex({ code, stdout: [line({ type: 'error', message }), line({ type: 'turn.failed', error: { message } })].join('\n') }); } catch (e) { assert.ok(e instanceof LlmError); return [e.code, e.extra]; } return null; };
   assert.deepEqual(codexFailure("The 'x' model is not supported when using Codex with a ChatGPT account."), ['upstream_error', { detail: 'cli' }]);
   assert.deepEqual(codexFailure("You've hit your usage limit."), ['upstream_limit', {}]);
   assert.deepEqual(codexFailure('Not logged in'), ['signed_out', {}]);
   assert.deepEqual(codexFailure('Your access token could not be refreshed. Please log out and sign in again.'), ['signed_out', {}]);
-  assert.throws(() => readCodex({ code: 0, stdout: line({ type: 'turn.completed', usage: {} }) }), (e) => e.code === 'bad_output');
-  assert.throws(() => readCodex({ code: 2, stdout: '' }), (e) => e.code === 'upstream_error');
+  assert.throws(() => readCodex({ code: 0, stdout: line({ type: 'turn.completed', usage: {} }) }), (e) => e instanceof LlmError && e.code === 'bad_output');
+  assert.throws(() => readCodex({ code: 2, stdout: '' }), (e) => e instanceof LlmError && e.code === 'upstream_error');
   // 실패의 글은 이름을 고르는 데만 쓰인다.
   assert.deepEqual(Object.keys(errorFromText('secret text with rate limit', undefined).extra), []);
 });
@@ -198,8 +200,8 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   if (!NO_BOX) {
     const c = await s.run({ driver: 'codex' });
     assert.deepEqual([c.status, c.json.data, c.json.usage, c.json.model], [200, ANSWER, { inputTokens: 14291, outputTokens: 235 }, 'm-first'], c.text);
-    const codex = fake.calls().at(-1);
-    const argv = (model) => ['exec', '-c', `model="${model}"`, ...CODEX_ARGS.slice(1)];
+    const codex = fake.calls().at(-1) ?? assert.fail();
+    const argv = (model: string) => ['exec', '-c', `model="${model}"`, ...CODEX_ARGS.slice(1)];
     assert.deepEqual(codex.argv, argv('m-first'));
     assert.equal(codex.argv[codex.argv.indexOf('analytics.enabled=false') - 1], '-c');
     assert.equal(codex.stdin, `${SYSTEM}\n\n${USER}`);
@@ -208,21 +210,21 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
     assert.deepEqual(codex.env.filter((n) => n !== 'PWD'), ['CODEX_HOME', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'HOME', 'LANG', 'PATH', 'SSL_CERT_FILE']);
     // 모델은 목록에 있는 것만 고른다. 숨은 모델은 목록에 없다.
     const second = await s.run({ driver: 'codex', model: 'm-second' });
-    assert.deepEqual([second.status, second.json.model, fake.calls().at(-1).argv], [200, 'm-second', argv('m-second')], second.text);
+    assert.deepEqual([second.status, second.json.model, (fake.calls().at(-1) ?? assert.fail()).argv], [200, 'm-second', argv('m-second')], second.text);
     for (const model of ['gpt-x', 'm-hidden']) { const r = await s.run({ driver: 'codex', model }); assert.deepEqual([r.status, r.json.allowed], [400, ['m-first', 'm-second', 'm-third']]); }
   }
 
   // Claude Code.
   const k = await s.run({ driver: 'claude-code', model: 'haiku' });
   assert.deepEqual([k.status, k.json.data, k.json.usage, k.json.model], [200, ANSWER, { inputTokens: 1244, outputTokens: 616, cachedInputTokens: 867 }, 'haiku'], k.text);
-  const claude = fake.calls().at(-1);
+  const claude = fake.calls().at(-1) ?? assert.fail();
   assert.deepEqual(claude.argv, ['-p', '--output-format', 'stream-json', '--verbose', '--restricted', '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
     '--system-prompt-file', join(claude.cwd, 'system.txt'), '--json-schema', JSON.stringify(LOOSE), '--model', 'haiku']);
   assert.equal(claude.stdin, USER);
   assert.deepEqual(claude.files, { 'system.txt': SYSTEM });
   // 모델을 적지 않으면 sonnet. 목록에 없는 모델은 거절.
   assert.equal((await s.run({ driver: 'claude-code' })).json.model, 'sonnet');
-  assert.deepEqual(fake.calls().at(-1).argv.slice(-2), ['--model', 'sonnet']);
+  assert.deepEqual((fake.calls().at(-1) ?? assert.fail()).argv.slice(-2), ['--model', 'sonnet']);
   assert.equal((await s.run({ driver: 'claude-code', model: 'claude-fable-5-2' })).status, 400);
   // 구조화 출력이 없고 글만 온 경우에도 읽는다.
   fake.set('text');
@@ -245,7 +247,7 @@ test('Codex and Claude Code run with fixed arguments; the page\'s text goes in b
   for (const [mode, expected] of [['badmodel', { codex: [502, 'upstream_error', { detail: 'cli' }], 'claude-code': [502, 'upstream_error', { upstreamStatus: 404 }] }],
     ['limit', { codex: [429, 'upstream_limit', {}], 'claude-code': [429, 'upstream_limit', { upstreamStatus: 429, resetsAt: '2026-12-24T05:00:00.000Z' }] }],
     ['logout', { codex: [409, 'signed_out', { reason: 'signed_out', detail: 'run_codex_once' }], 'claude-code': [409, 'signed_out', { reason: 'signed_out', upstreamStatus: 401 }] }],
-    ['garbage', { codex: [502, 'bad_output', { detail: 'empty' }], 'claude-code': [502, 'upstream_error', { detail: 'cli' }] }]]) {
+    ['garbage', { codex: [502, 'bad_output', { detail: 'empty' }], 'claude-code': [502, 'upstream_error', { detail: 'cli' }] }]] as const) {
     fake.set(mode);
     for (const driver of TOOLS) {
       const r = await s.run({ driver });
@@ -299,7 +301,7 @@ test('a tool that is missing or signed out is listed as such and does not run', 
   fake.set('signed-out');
   const out = await server(t, { commands: fake.commands });
   const o = await out.list();
-  const state = (d) => [d.id, d.installed, d.signedIn, d.ready, d.detail];
+  const state = (d: HttpResult<'/v1/llm'>['json']['drivers'][number]) => [d.id, d.installed, d.signedIn, d.ready, d.detail];
   if (!NO_BOX) assert.deepEqual(state(o.drivers[0]), ['codex', true, false, false, 'Codex에 로그인하지 않았습니다. 터미널에서 codex login을 실행하세요(로그인이 파일이 아니라 운영체제의 열쇠고리에 있으면 쓸 수 없습니다).']);
   assert.deepEqual(state(o.drivers[1]), ['claude-code', true, false, false, 'Claude Code에 로그인하지 않았습니다. 터미널에서 claude를 실행해 로그인하세요.']);
   for (const driver of TOOLS) { const r = await out.run({ driver }); assert.deepEqual([r.status, r.json.error], [409, 'signed_out'], driver); }

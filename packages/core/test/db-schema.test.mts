@@ -2,11 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDdl } from '@axioth/core/ddl';
-import { LIMITS, ident, literal, rowsInsert, schemaDdl, schemaProblems, schemaSize, shortType, sizeBySchema } from '@axioth/core/db-schema';
+import { type DbColumn, type DbTable, type DbSchema, LIMITS, ident, literal, rowsInsert, schemaDdl, schemaProblems, schemaSize, shortType, sizeBySchema } from '@axioth/core/db-schema';
 
-const column = (name, type, extra = {}) => ({ name, type, nullable: true, comment: null, ...extra });
-const table = (schema, name, columns, extra = {}) => ({ schema, name, comment: null, estimatedRows: null, columns, primaryKey: [], foreignKeys: [], uniques: [], ...extra });
-const schemaOf = (tables) => ({ format: 'axioth.schema/1', database: 'shop', schemas: [...new Set(tables.map((t) => t.schema))], readAt: '2026-12-23T00:00:00.000Z', tables, warnings: [] });
+const column = (name: string, type: string, extra: Partial<DbColumn> = {}): DbColumn => ({ name, type, nullable: true, comment: null, ...extra });
+const table = (schema: string, name: string, columns: DbColumn[], extra: Partial<DbTable> = {}): DbTable => ({ schema, name, comment: null, estimatedRows: null, columns, primaryKey: [], foreignKeys: [], uniques: [], ...extra });
+const schemaOf = (tables: DbTable[]): DbSchema => ({ format: 'axioth.schema/1', database: 'shop', schemas: [...new Set(tables.map((t) => t.schema))], readAt: '2026-12-23T00:00:00.000Z', tables, warnings: [] });
 
 test('ident and literal quote only what needs quoting', () => {
   assert.equal(ident('book'), 'book');
@@ -45,6 +45,7 @@ test('schemaDdl is read back by parseDdl with the same tables, columns, keys and
   assert.deepEqual(parsed.tables.map((t) => t.name), schema.tables.map((t) => t.name));
   for (const t of schema.tables) {
     const p = parsed.tables.find((x) => x.name === t.name);
+    assert.ok(p, t.name);
     assert.deepEqual(p.columns.map((c) => [c.name, c.nullable, c.comment, c.enumValues]), t.columns.map((c) => [c.name, c.nullable, c.comment, c.enumValues]), t.name);
     assert.deepEqual(p.pk, t.primaryKey, t.name);
     assert.deepEqual(p.uniques, t.uniques, t.name);
@@ -73,13 +74,13 @@ test('the DDL runs in order: schemas and enum types first, foreign keys to later
     table('public', 'author', [column('id', 'integer', { nullable: false }), column('boss', 'integer')], { primaryKey: ['id'], foreignKeys: [{ columns: ['boss'], schema: 'public', table: 'author', refColumns: ['id'] }] }),
   ]);
   const ddl = schemaDdl(schema);
-  const at = (text) => { const i = ddl.indexOf(text); assert.ok(i >= 0, text); return i; };
+  const at = (text: string) => { const i = ddl.indexOf(text); assert.ok(i >= 0, text); return i; };
   assert.ok(at('CREATE SCHEMA IF NOT EXISTS crm;') < at("CREATE TYPE crm.mood AS ENUM ('ok', 'sad');"));
   assert.ok(at('CREATE TYPE crm.mood') < at('CREATE TABLE crm.contact ('));
   assert.ok(at('CREATE TABLE public.author (') < at('ALTER TABLE crm.contact ADD FOREIGN KEY (author_id) REFERENCES public.author (id);'));
   // 자기 자신을 가리키는 키는 테이블 안에 둔다. 글자 열의 값 목록은 타입을 만들지 않는다.
   assert.match(ddl, /^  FOREIGN KEY \(boss\) REFERENCES public\.author \(id\)$/m);
-  assert.equal(ddl.match(/CREATE TYPE/g).length, 1);
+  assert.equal(ddl.match(/CREATE TYPE/g)?.length, 1);
   const parsed = parseDdl(ddl);
   assert.deepEqual(parsed.warnings, []);
   assert.deepEqual(parsed.tables.map((t) => [t.name, t.fks]), [
@@ -90,7 +91,7 @@ test('the DDL runs in order: schemas and enum types first, foreign keys to later
 });
 
 test('schemaProblems counts columns and foreign keys, the length of the DDL, and tables the parser cannot tell apart', () => {
-  const wide = (name, n) => table('public', name, Array.from({ length: n }, (_, i) => column('c' + i, 'integer')));
+  const wide = (name: string, n: number) => table('public', name, Array.from({ length: n }, (_, i) => column('c' + i, 'integer')));
   const under = schemaOf([wide('a', LIMITS.items - 1), table('public', 'b', [column('a_id', 'integer')], { foreignKeys: [{ columns: ['a_id'], schema: 'public', table: 'a', refColumns: ['c0'] }] })]);
   assert.deepEqual(schemaSize(under), { tables: 2, columns: LIMITS.items, foreignKeys: 1, items: LIMITS.items + 1 });
   assert.deepEqual(schemaProblems(under), [{ kind: 'items', count: LIMITS.items + 1, limit: LIMITS.items }]);

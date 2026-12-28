@@ -15,18 +15,20 @@ import { makeLoad, sandbox } from './helpers/loads.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 /** 이 시험이 끝날 때까지 설정 폴더를 새 빈 폴더로 돌린다. */
-function emptyConfig(t) {
+function emptyConfig(t: import('node:test').TestContext) {
   const box = sandbox(t), before = process.env.AXIOTH_CONFIG_DIR;
   process.env.AXIOTH_CONFIG_DIR = join(box.dir, 'fresh cfg');
   t.after(() => { if (before === undefined) delete process.env.AXIOTH_CONFIG_DIR; else process.env.AXIOTH_CONFIG_DIR = before; });
   return { ...box, env: { ...box.env, AXIOTH_CONFIG_DIR: process.env.AXIOTH_CONFIG_DIR } };
 }
 const body = Buffer.alloc(300_000, 'oxigraph'), good = { sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length };
-async function release(t, answer) {
+async function release(t: import('node:test').TestContext, answer: import('node:http').RequestListener) {
   const server = createServer(answer);
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { ...good, url: `http://127.0.0.1:${server.address().port}/oxigraph` };
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return { ...good, url: `http://127.0.0.1:${address.port}/oxigraph` };
 }
 const left = () => readdirSync(dirname(enginePath()));
 
@@ -53,7 +55,7 @@ test('a download is placed only when it is the pinned file, whole', async (t) =>
 test('a wrong checksum, a cut or stalled download, too much data and an error page change nothing', async (t) => {
   emptyConfig(t);
   const wrong = Buffer.from(body); wrong[1000] ^= 1;
-  const cases = {
+  const cases: Record<string, [import('node:http').RequestListener, RegExp]> = {
     '한 비트가 다르다': [(req, res) => res.end(wrong), /고정한 것과 다릅니다/],
     '짧다': [(req, res) => res.end(body.subarray(0, 1000)), /고정한 것과 다릅니다/],
     '도중에 끊긴다': [(req, res) => { res.setHeader('content-length', body.length); res.write(body.subarray(0, 100_000)); setTimeout(() => res.destroy(), 30); }, /내려받지 못했습니다/],
@@ -70,6 +72,7 @@ test('a wrong checksum, a cut or stalled download, too much data and an error pa
     }
   }
   // 받아 둔 파일을 줄 때도 같은 확인을 거친다.
+  assert.ok(process.env.AXIOTH_CONFIG_DIR);
   const file = join(process.env.AXIOTH_CONFIG_DIR, 'given');
   writeFileSync(file, wrong);
   await assert.rejects(installEngine({ from: file }), /고정한 것과 다릅니다/);
@@ -85,7 +88,7 @@ test('without the engine nothing is fetched or switched by itself: the commands 
   const box = emptyConfig(t);
   // 만들 때의 저장소가 무엇이든 여기서는 내장 저장소로 만든다.
   const { dir, id, manifest } = await makeLoad(box.project, { data: ':a a :B .', store: 'wasm' });
-  const run = (...args) => new Promise((done) => execFile(process.execPath, [BIN, ...args], { cwd: box.project, env: box.env, encoding: 'utf8' }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr })));
+  const run = (...args: string[]) => new Promise<{ code: string | number; stdout: string; stderr: string }>((done) => execFile(process.execPath, [BIN, ...args], { cwd: box.project, env: box.env, encoding: 'utf8' }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr })));
   for (const args of [['infer', '--store', 'native'], ['store', 'use', 'native']]) {
     const r = await run(...args);
     assert.equal(r.code, 1, args.join(' '));
@@ -106,10 +109,12 @@ test('without the engine nothing is fetched or switched by itself: the commands 
 
 test('one line is shown for a large load in the built-in store, and only then', async (t) => {
   emptyConfig(t);
+  assert.ok(process.env.AXIOTH_CONFIG_DIR);
   mkdirSync(process.env.AXIOTH_CONFIG_DIR, { recursive: true });
   assert.equal(await largeHint('wasm', LARGE - 1, 'axioth load'), null);
   assert.equal(await largeHint('native', LARGE * 9, 'axioth load'), null);
   const hint = await largeHint('wasm', LARGE, 'axioth load --store native');
+  assert.ok(hint);
   assert.match(hint, /^사실이 [\d,]+개라 .*axioth store install && axioth load --store native$/);
   assert.ok(!hint.includes('\n'));
   assert.deepEqual(readdirSync(process.env.AXIOTH_CONFIG_DIR), []);

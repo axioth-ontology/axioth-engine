@@ -40,7 +40,7 @@ test('dev and prod route independently without touching the legacy project or ma
       return Response.json({projects:[{id:name, name}], files:[]});
     };
   `);
-  const run = (args, {cwd=dir, input='', fail=false, offline=false} = {}) => {
+  const run = (args: string, {cwd=dir, input='', fail=false, offline=false} = {}) => {
     const r = spawnSync(process.execPath, ['--import', mock, bin, ...args.split(' ')], {
       cwd, input, encoding:'utf8', env:{ FAIL_PREVIEW:offline?'1':'', PATH:process.env.PATH, HOME:dir, AXIOTH_CONFIG_DIR:join(dir,'cfg'),
         AXIOTH_URL:'https://invalid.example', AXIOTH_TOKEN:'not-for-scoped-use' },
@@ -52,7 +52,8 @@ test('dev and prod route independently without touching the legacy project or ma
   for (const [env, name, key, url] of [['dev','local','a',dev], ['prod','live','b',prod]]) {
     run('--env ' + env + ' login', {input:'axw_' + key.repeat(64)});
     run('link ' + name + ' --dir backend --env ' + env);
-    assert.equal(JSON.parse(readFileSync(join(config,'project.' + env + '.json'))).project,name);
+    const link: { project: string } = JSON.parse(readFileSync(join(config,'project.' + env + '.json'), 'utf8'));
+    assert.equal(link.project, name);
     const preview = run('push --env=' + env + ' --dry-run', {cwd:join(dir,'backend')});
     assert.ok(preview.includes('GET ' + url + '/api/v1/projects/' + name + '/files'));
     assert.match(preview,/backend\/model.ttl/);

@@ -12,13 +12,26 @@ const good = () => ({
   parts: [{ path: 'data/snapshot/part-1.nt', sha256: A, bytes: 100, triples: 4, derived: false, classes: ['http://e/주문'] }, { path: SNAPSHOT_DERIVED, sha256: B, bytes: 50, triples: 2, derived: true }],
 });
 
+type Fixture = ReturnType<typeof good>;
+type Change = (manifest: Omit<Fixture, 'source' | 'inference' | 'basis' | 'parts' | 'coverage' | 'excludedProperties' | 'asOf'> & {
+  source: { kind: unknown; limitRows?: number; only?: unknown };
+  inference: Fixture['inference'] & { without?: unknown };
+  basis: { model: unknown; modelFiles: { sha256: unknown; contentHash: string }[]; mappings: { path: string; contentHash?: string }[] };
+  parts: (Omit<Fixture['parts'][number], 'classes'> & { classes?: unknown })[];
+  coverage: (Omit<Fixture['coverage'][number], 'class'> & { class: unknown })[];
+  excludedProperties: unknown[];
+  asOf: unknown;
+  publisher?: unknown;
+}) => void;
+type Case = [Change, RegExp];
+
 test('a manifest that says what it holds passes, as text or as a value, and unknown fields do not matter', () => {
   assert.deepEqual(checkManifest(good()).problems, []);
-  assert.equal(checkManifest(JSON.stringify({ ...good(), later: 1 })).manifest.loadId, 'L-1');
+  assert.equal(checkManifest(JSON.stringify({ ...good(), later: 1 })).manifest?.loadId, 'L-1');
 });
 
 test('a manifest cannot call a sample whole, name files elsewhere, or contradict itself', () => {
-  const bad = (change) => { const m = good(); change(m); const r = checkManifest(m); assert.equal(r.manifest, null); return r.problems.join('; '); };
+  const bad = (change: Change) => { const m = good(); change(m); const r = checkManifest(m); assert.equal(r.manifest, null); return r.problems.join('; '); };
   assert.match(bad((m) => { m.coverage[0].complete = true; }), /coverage\[0\]\.complete/);
   assert.match(bad((m) => { Object.assign(m.coverage[0], { included: 10, complete: true, reasons: ['limitRows'] }); }), /coverage\[0\]\.complete/);
   assert.match(bad((m) => { m.coverage[0].included = 11; }), /do not fit/);
@@ -38,9 +51,9 @@ test('a manifest cannot call a sample whole, name files elsewhere, or contradict
 
 test('a manifest made by someone else cannot bring in what the reader would trip over', () => {
   const NOW = Date.parse('2026-12-24T00:00:00Z');
-  const problems = (change) => { const m = good(); change(m); return checkManifest(m, { now: NOW }).problems.join('; '); };
+  const problems = (change: Change) => { const m = good(); change(m); return checkManifest(m, { now: NOW }).problems.join('; '); };
   assert.equal(problems(() => {}), '');
-  const cases = [
+  const cases: Case[] = [
     // 적재본부터 일부인데 전체라고 하거나, 까닭이 서로 어긋난다.
     [(m) => { m.source.limitRows = 5; }, /do not agree on limitRows/], [(m) => { m.source.only = ['O']; }, /do not agree on only/], [(m) => { m.inference.capped = true; }, /do not agree on inferenceCapped/],
     [(m) => { m.coverage[0].reasons = ['budget', 'only']; }, /do not agree on only/], [(m) => { m.coverage[0].reasons = ['excluded']; }, /inference\.without is empty/], [(m) => { m.coverage[0].reasons = ['budget', 'budget']; }, /repeated reason/],
@@ -50,13 +63,13 @@ test('a manifest made by someone else cannot bring in what the reader would trip
     [(m) => { m.parts[0].triples = 100; }, /bytes and triples do not fit/], [(m) => { m.properties[0].triples = 3; }, /do not add up/], [(m) => { m.parts[1].triples = 0; }, /do not fit/],
     [(m) => { m.coverage = Array.from({ length: 100_000 }, (_, i) => ({ class: 'http://e/' + i, total: 0, included: 0, complete: true, reasons: [] })); }, /coverage has more than 1000/],
     // 주소와 글.
-    ...['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'vbscript:x', 'http://e/\u202ex', 'http://e/' + 'x'.repeat(2000), 'http://e/a b', ['http://e/x']].map((iri) => [(m) => { m.coverage[1].class = iri; }, /class is not an IRI/]),
+    ...['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'vbscript:x', 'http://e/\u202ex', 'http://e/' + 'x'.repeat(2000), 'http://e/a b', ['http://e/x']].map<Case>((iri) => [(m) => { m.coverage[1].class = iri; }, /class is not an IRI/]),
     [(m) => { m.properties[0].property = 'javascript:x'; }, /property is not an IRI/], [(m) => { m.excludedProperties = [{}]; }, /excludedProperties\[0\]/], [(m) => { m.excludedProperties = ['http://e/p']; }, /also listed as left out/],
     [(m) => { m.inference.without = 'http://e/x'; }, /inference\.without is not a list/], [(m) => { m.inference.without = [1]; }, /inference\.without\[0\]/], [(m) => { m.inference.profile = '<b>'; }, /profile/],
     [(m) => { m.loadId = 'L\u001b[2K'; }, /loadId/], [(m) => { m.loadId = 'L'.repeat(65); }, /loadId/], [(m) => { m.publisher = 'x'; }, /publisher/], [(m) => { m.publisher = { client: 'a\nb' }; }, /publisher/],
     [(m) => { m.source.kind = { a: 1 }; }, /source\.kind/], [(m) => { m.source.limitRows = -1; }, /limitRows is not/], [(m) => { m.source.only = 'O'; }, /source\.only/], [(m) => { m.source.only = ['a\u0007']; }, /source\.only/],
     [(m) => { m.basis.model = ['sha256:' + A]; }, /basis\.model/], [(m) => { m.basis.modelFiles[0].sha256 = [A]; }, /modelFiles\[0\]/], [(m) => { m.basis.modelFiles[0].contentHash = A; }, /modelFiles\[0\]/],
-    ...['/home/me/a.ttl', '../a.ttl', 'a/../../b.ttl', 'C:\\a.ttl', ''].map((path) => [(m) => { m.basis.mappings[0].path = path; }, /mappings\[0\]/]),
+    ...['/home/me/a.ttl', '../a.ttl', 'a/../../b.ttl', 'C:\\a.ttl', ''].map<Case>((path) => [(m) => { m.basis.mappings[0].path = path; }, /mappings\[0\]/]),
     [(m) => { m.parts[0].classes = ['http://e/other']; }, /coverage does not list/], [(m) => { delete m.parts[0].classes; }, /classes is not a list/], [(m) => { m.parts[0].classes = 'x'; }, /classes is not a list/],
     // 시각.
     [(m) => { m.asOf = '2026-02-31T00:00:00Z'; }, /asOf is not/], [(m) => { m.publishedAt = '2099-01-01T00:00:00Z'; }, /in the future/], [(m) => { m.asOf = '2099-01-01T00:00:00Z'; }, /asOf is after/], [(m) => { m.asOf = ['2026-12-23T01:10:00Z']; }, /asOf is not/],
@@ -70,6 +83,7 @@ test('a manifest made by someone else cannot bring in what the reader would trip
 
 test('parts must all be there with the same bytes before anything is shown', () => {
   const m = checkManifest(good()).manifest;
+  assert.ok(m);
   const files = [{ path: SNAPSHOT_MANIFEST, sha256: B }, { path: 'data/snapshot/part-1.nt', sha256: A }, { path: SNAPSHOT_DERIVED, sha256: B }, { path: 'data/mine.ttl', sha256: A }];
   assert.deepEqual(checkParts(m, files), { ok: true, missing: [], changed: [], extra: [] });
   assert.deepEqual(checkParts(m, files.map((f) => (f.path === SNAPSHOT_DERIVED ? { ...f, sha256: A } : f))), { ok: false, missing: [], changed: [SNAPSHOT_DERIVED], extra: [] });

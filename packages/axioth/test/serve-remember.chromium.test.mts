@@ -1,7 +1,7 @@
 // 기억된 브라우저(ADR 0037)를 진짜 Chromium에서 본다: IndexedDB, 꺼낼 수 없는 키, CORS, 여러 탭. 페이지는 @axioth/core/pairing의 파일을 그대로 불러 쓴다.
 // Chromium이 없으면 건너뛴다. CI(러너에 Chrome이 깔려 있다)에서는 건너뛰지 않고 실패한다.
 import './helpers/guard.mjs';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -14,31 +14,40 @@ const file = findChromium(), required = process.env.CI === 'true';
 const CORE = readFileSync(fileURLToPath(new URL('../../core/src/pairing.mjs', import.meta.url)), 'utf8');
 
 /** 화면 노릇을 할 페이지. 그 출처를 돌려준다. */
-async function site(t) {
+async function site(t: TestContext) {
   const server = createServer((req, res) => {
     if (req.url === '/pairing.mjs') return res.writeHead(200, { 'content-type': 'text/javascript' }).end(CORE);
     res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>page</title><script type="module">import * as core from "/pairing.mjs"; window.core = core;</script>');
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.close(); server.closeAllConnections(); });
-  return `http://127.0.0.1:${server.address().port}`;
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return `http://127.0.0.1:${address.port}`;
 }
 
 // 아래 함수들은 페이지 안에서 돈다.
-/* global core */
-const pairPage = async (port) => {
+declare const window: Window & {
+  core: typeof import('@axioth/core/pairing');
+  typed: Promise<string>;
+  type: (code: string) => void;
+  asked?: boolean;
+  session: Awaited<ReturnType<typeof window.core.pairWithLocal>>;
+};
+type Page = Awaited<ReturnType<Awaited<ReturnType<typeof chromium>>['open']>>;
+const pairPage = async (port: number) => {
   window.typed = new Promise((r) => { window.type = r; });
-  const s = await core.pairWithLocal({ port, scopes: ['llm:run'], remember: true, readCode: () => { window.asked = true; return window.typed; } });
+  const s = await window.core.pairWithLocal({ port, scopes: ['llm:run'], remember: true, readCode: () => { window.asked = true; return window.typed; } });
   window.session = s;
   return { scopes: s.scopes, remembered: s.remembered, problem: s.rememberProblem, token: s.token };
 };
-const reconnectPage = (port) => core.reconnectLocal(port ? { port } : {}).then((s) => { window.session = s; return { scopes: s.scopes, token: s.token }; }, (e) => ({ reason: e.reason ?? String(e) }));
-const askPage = async (schema) => { const r = await window.session.fetch('/v1/llm/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ driver: 'echo', system: 's', user: 'PROMPT', schema }) }); return [r.status, (await r.json()).data ?? null]; };
+const reconnectPage = (port?: number) => window.core.reconnectLocal(port ? { port } : {}).then((s) => { window.session = s; return { scopes: s.scopes, token: s.token }; }, (e) => ({ reason: e.reason ?? String(e) }));
+const askPage = async (schema: typeof SCHEMA) => { const r = await window.session.fetch('/v1/llm/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ driver: 'echo', system: 's', user: 'PROMPT', schema }) }); return [r.status, (await r.json()).data ?? null]; };
 const storagePage = async () => {
-  const db = await new Promise((r) => { const q = indexedDB.open('axioth-remember'); q.onsuccess = () => r(q.result); });
-  const all = await new Promise((r) => { const q = db.transaction('memories').objectStore('memories').getAll(); q.onsuccess = () => r(q.result); });
+  const db = await new Promise<IDBDatabase>((r) => { const q = indexedDB.open('axioth-remember'); q.onsuccess = () => r(q.result); });
+  const all = await new Promise<{ keys: { privateKey: CryptoKey } }[]>((r) => { const q = db.transaction('memories').objectStore('memories').getAll(); q.onsuccess = () => r(q.result); });
   db.close();
-  const exported = await Promise.all(all.flatMap((m) => ['jwk', 'pkcs8', 'raw'].map((f) => crypto.subtle.exportKey(f, m.keys.privateKey).then(() => 'exported', () => 'refused'))));
+  const exported = await Promise.all(all.flatMap((m) => (['jwk', 'pkcs8', 'raw'] as const).map((f) => crypto.subtle.exportKey(f, m.keys.privateKey).then(() => 'exported', () => 'refused'))));
   return { count: all.length, extractable: all.map((m) => m.keys.privateKey.extractable), exported, text: JSON.stringify([all, { ...localStorage }, { ...sessionStorage }, document.cookie]), databases: (await indexedDB.databases()).map((d) => d.name) };
 };
 
@@ -48,18 +57,19 @@ test('in a real Chromium: pair, reload, new tab, restart, an impostor on the por
   const origin = await site(t), chrome = await chromium(t, file);
   let s = await serve(t, { origins: [origin] });
   const { port } = s, tab = await chrome.open(origin);
-  const tokens = [];
-  const pair = async (page) => {
+  const tokens: string[] = [];
+  const pair = async (page: Page) => {
     const events = s.events.length, done = page.run(pairPage, port);
     while (!(await page.run(() => window.asked === true))) await new Promise((r) => setTimeout(r, 25));
     const code = s.events.slice(events).find((e) => e.type === 'code');
+    assert.ok(code);
     assert.equal(code.remember, true);
-    await page.run((c) => window.type(c), code.code);
+    await page.run((c: string) => window.type(c), code.code);
     const r = await done;
     tokens.push(r.token);
     return r;
   };
-  const back = async (page) => { const r = await page.run(reconnectPage); assert.deepEqual(r.scopes, ['llm:run'], JSON.stringify(r)); tokens.push(r.token); assert.deepEqual(await page.run(askPage, SCHEMA), [200, { title: 'echo' }]); };
+  const back = async (page: Page) => { const r = await page.run(reconnectPage); assert.ok('scopes' in r, JSON.stringify(r)); assert.deepEqual(r.scopes, ['llm:run'], JSON.stringify(r)); tokens.push(r.token); assert.deepEqual(await page.run(askPage, SCHEMA), [200, { title: 'echo' }]); };
 
   assert.deepEqual(await tab.run(reconnectPage), { reason: 'none' });
   const paired = await pair(tab);
@@ -104,6 +114,6 @@ test('in a real Chromium: pair, reload, new tab, restart, an impostor on the por
   // 코드로 다시 짝지은 뒤, 이번에는 페이지가 잊는다.
   await other.reload();
   await pair(other);
-  assert.deepEqual(await tab.run(() => core.forgetLocal()), { program: true });
+  assert.deepEqual(await tab.run(() => window.core.forgetLocal()), { program: true });
   assert.deepEqual([await other.run(reconnectPage), (await other.run(askPage, SCHEMA))[0], (await createMemories().list()).length], [{ reason: 'none' }, 401, 0]);
 });

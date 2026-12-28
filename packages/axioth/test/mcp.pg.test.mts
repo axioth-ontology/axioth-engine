@@ -18,9 +18,13 @@ mustNotSkip(test);
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'axioth-mcp-pg-'));
 const project = join(work, 'project');
-const env = { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_DATA_DIR: join(work, 'data') };
+const env = { ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }), HOME: work, AXIOTH_CONFIG_DIR: join(work, 'cfg'), AXIOTH_DATA_DIR: join(work, 'data') };
 const saved = { AXIOTH_CONFIG_DIR: process.env.AXIOTH_CONFIG_DIR, AXIOTH_DATA_DIR: process.env.AXIOTH_DATA_DIR };
-let db;
+let db: Awaited<ReturnType<typeof tempDatabase>>;
+interface ToolBody {
+  guidance: string[];
+  data: { schema: { tables: { name: string; columns: { name: string }[]; primaryKey: string[] }[] }; rows: unknown[][]; ddl: string; error: string; [key: string]: unknown };
+}
 
 before(async () => {
   if (skip) return;
@@ -33,7 +37,9 @@ before(async () => {
     CREATE VIEW bad AS SELECT ('SECRET-NAME-' || id)::integer AS n FROM author;`, db.name);
   mkdirSync(join(project, '.axioth'), { recursive: true });
   Object.assign(process.env, { AXIOTH_CONFIG_DIR: env.AXIOTH_CONFIG_DIR, AXIOTH_DATA_DIR: env.AXIOTH_DATA_DIR });
-  await saveConnection('library', { ...db.conn });
+  const { user, password } = db.conn;
+  assert.ok(user !== undefined && password !== undefined);
+  await saveConnection('library', { ...db.conn, user, password });
 });
 after(async () => {
   for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -41,18 +47,28 @@ after(async () => {
   if (db) await db.drop();
 });
 
-async function agent(t, settings, args = []) {
+async function agent(t: import('node:test').TestContext, settings: object, args: string[] = []) {
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify(settings));
   const transport = new StdioClientTransport({ command: process.execPath, args: [bin, 'mcp', ...args], cwd: project, env, stderr: 'pipe' });
   let stderr = '';
+  assert.ok(transport.stderr);
   transport.stderr.on('data', (d) => { stderr += d; });
   const client = new Client({ name: 'axioth-test', version: '0.0.0' });
   await client.connect(transport);
   t.after(() => client.close());
-  return { stderr: () => stderr, call: async (name, a = {}) => { const r = await client.callTool({ name, arguments: a }); return { ...r, text: r.content[0].text, body: JSON.parse(r.content[0].text) }; } };
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    assert.ok(Array.isArray(r.content));
+    const content: unknown[] = r.content;
+    const first = content[0];
+    assert.ok(first && typeof first === 'object' && 'text' in first && typeof first.text === 'string');
+    const body: ToolBody = JSON.parse(first.text);
+    return { ...r, isError: r.isError, text: first.text, body };
+  };
+  return { stderr: () => stderr, call };
 }
 const SECRETS = ['SECRET-NAME', 'SECRET-TITLE', 'private.example'];
-const leaks = (text) => SECRETS.filter((v) => text.includes(v));
+const leaks = (text: string) => SECRETS.filter((v) => text.includes(v));
 
 test('the database tools: the schema has no row values, samples need the switch, and with it the cap and the masks hold', { skip }, async (t) => {
   // 꺼진 상태: 구조는 읽고, 표본은 읽지 않는다.
@@ -70,6 +86,7 @@ test('the database tools: the schema has no row values, samples need the switch,
   // 틀린 요청의 오류에도 값이 없다. 접속 주소와 비밀번호도 없다.
   const all = [schema.text, refused.text, (await off.call('axioth_db_schema', { schema: 'nope' })).text, (await off.call('axioth_db_schema', { table: "x'; SELECT name FROM author --" })).text];
   assert.deepEqual(leaks(all.join('\n') + off.stderr()), []);
+  assert.ok(admin && db.conn.password !== undefined);
   for (const hidden of [db.conn.password, `${admin.host}:${admin.port}`]) assert.ok(!all.join('\n').includes(hidden));
 
   // 켠 상태: 한 번에 3행까지, 프로젝트가 가린 열(어느 테이블이든 email, author 테이블의 name)은 값이 오지 않는다.

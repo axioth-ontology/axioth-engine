@@ -16,14 +16,15 @@ export const required = Boolean(process.env.AXIOTH_TEST_PG_REQUIRED);
  * 파일 하나만 따로 돌려도 조용히 건너뛰지 않는다.
  * @param {typeof import('node:test').test} test
  */
-export function mustNotSkip(test) {
+export function mustNotSkip(test: typeof import('node:test').test) {
   test('the PostgreSQL tests are not skipped where they are required', () => {
     if (required && !ADMIN_URL) throw new Error('AXIOTH_TEST_PG_REQUIRED인데 AXIOTH_TEST_PG_URL이 없습니다');
   });
 }
 
 /** 관리자 권한으로 SQL을 실행한다(읽기 전용 세션을 거치지 않는다). */
-export async function sql(text, database = admin.database) {
+export async function sql(text: string, database = admin?.database) {
+  if (!admin) throw new Error('Missing AXIOTH_TEST_PG_URL');
   const client = new pg.Client({ host: admin.host, port: admin.port, user: admin.user, password: admin.password, database });
   await client.connect();
   try { return await client.query(text); } finally { await client.end(); }
@@ -31,14 +32,15 @@ export async function sql(text, database = admin.database) {
 
 /** 임시 DB를 만든다. 이름과, 그 DB에 붙는 연결 정보와, 지우는 함수를 준다. */
 export async function tempDatabase(label = 'db') {
+  if (!admin) throw new Error('Missing AXIOTH_TEST_PG_URL');
   const name = `axioth_${label}_${randomBytes(5).toString('hex')}`;
   await sql(`CREATE DATABASE ${name}`);
-  return { name, conn: { host: admin.host, port: admin.port, user: admin.user, password: admin.password, database: name, ssl: 'disable' }, drop: () => sql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
+  return { name, conn: { host: admin.host, port: admin.port, user: admin.user, password: admin.password, database: name, ssl: 'disable' as const }, drop: () => sql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
 }
 
 /** N-Quads 글을 쿼드의 집합으로(같은 쿼드는 하나로). RDF 데이터셋은 집합이다. */
-export function dataset(text) {
-  const seen = new Map();
+export function dataset(text: string) {
+  const seen = new Map<string, import('n3').Quad>();
   for (const q of new Parser({ format: 'N-Quads' }).parse(text)) seen.set([q.subject.id, q.predicate.id, q.object.id, q.graph.id].join(' '), q);
   return [...seen.values()];
 }

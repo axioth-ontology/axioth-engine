@@ -2,29 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase, discoverDatabase, embedDatabase } from '../src/pairing.mjs';
 
+type Receiver = (event: { source: object; origin: string; data: Record<string, unknown> }) => void;
+
 test('retry in one popup rejects stale platform probes and drops sample scope on switch', async t => {
-  let round = 0, opens = 0, disposed = 0, receive, retry;
+  let round = 0, opens = 0, disposed = 0, receive: Receiver, retry: (platform: 'wsl') => void;
   const popup = {
+    closed: false,
     document: { createElement: () => ({}), body: { style: {}, append() {}, replaceChildren() {} } },
     close() { this.closed = true; },
-    location: { replace(url) {
+    location: { replace(url: string) {
       const { origin } = new URL(url);
       assert.match(url, /17880\/db-helper$/);
       receive({ source: popup, origin, data: { type: 'axioth.db.ready' } });
     } },
-    postMessage(msg, origin) {
+    postMessage(msg: { scopes: string[] }, origin: string) {
       assert.deepEqual(msg.scopes, ['db:schema']);
       receive({ source: popup, origin, data: { ...msg, type: 'axioth.db.connected', token: 'x'.repeat(43) } });
     },
   };
-  globalThis.location = { origin: 'http://127.0.0.1:3179' };
-  globalThis.window = {
+  Object.assign(globalThis, { location: { origin: 'http://127.0.0.1:3179' } });
+  Object.assign(globalThis, { window: {
     open() { opens++; return popup; },
-    addEventListener(_, listener) { receive = listener; },
+    addEventListener(_: string, listener: Receiver) { receive = listener; },
     removeEventListener() {},
-  };
-  t.after(() => { delete globalThis.window; delete globalThis.location; });
-  t.mock.method(globalThis, 'fetch', async url => {
+  } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); Reflect.deleteProperty(globalThis, 'location'); });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
     const { port, searchParams } = new URL(url);
     if (port !== '17880') return { ok: false };
     round++;
@@ -34,7 +37,7 @@ test('retry in one popup rejects stale platform probes and drops sample scope on
   });
   const session = await openDatabase({
     projectId: 'test', scopes: ['db:schema', 'db:sample'], preferredPlatform: 'windows',
-    showRecovery(options) {
+    showRecovery(options: { retry: typeof retry; launchUrl: string }) {
       retry = options.retry;
       assert.equal(new URL(options.launchUrl).searchParams.get('origin'), location.origin);
       return { dispose() { disposed++; } };
@@ -47,29 +50,35 @@ test('retry in one popup rejects stale platform probes and drops sample scope on
 });
 
 test('inline discovery prefers Windows background and binds frame, origin, project and consent', async t => {
-  let receive, opened = 0;
-  globalThis.location = { origin: 'https://workspace.axioth.com' };
-  globalThis.window = {
-    addEventListener(_, fn) { receive = fn; },
-    removeEventListener() { receive = null; },
-  };
-  t.after(() => { delete globalThis.window; delete globalThis.location; });
-  t.mock.method(globalThis, 'fetch', async url => {
+  const listeners: { receive: Receiver | null } = { receive: null };
+  let opened = 0;
+  Object.assign(globalThis, { location: { origin: 'https://workspace.axioth.com' } });
+  Object.assign(globalThis, { window: {
+    addEventListener(_: string, fn: Receiver) { listeners.receive = fn; },
+    removeEventListener() { listeners.receive = null; },
+  } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); Reflect.deleteProperty(globalThis, 'location'); });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
     const { port } = new URL(url);
     return Response.json({ name: 'axioth', dbHelper: true, dbInline: true, dbPlatform: port === '17880' ? 'wsl' : 'windows', dbBackground: port === '17880' || port === '17899' });
   });
   const helper = await discoverDatabase({ preferredPlatform: 'windows' });
   const origin = 'http://127.0.0.1:17899';
+  assert.ok(helper);
   assert.equal(helper.address, origin);
   const projectId = 'test';
-  const source = { postMessage(data, target) {
+  const source = { postMessage(data: unknown, target: string) {
     assert.equal(target, origin);
     assert.deepEqual(data, { type: 'axioth.db.open', projectId, scopes: ['db:schema'] });
     opened++;
   } };
-  const iframe = { contentWindow: source };
+  const iframe = { src: '', contentWindow: source };
   const result = embedDatabase({ iframe, helper, projectId });
   assert.equal(new URL(iframe.src).searchParams.get('origin'), location.origin);
+  const receive = (event: Parameters<Receiver>[0]) => {
+    assert.ok(listeners.receive);
+    listeners.receive(event);
+  };
   for (const data of [{ type: 'axioth.db.ready', projectId }, { type: 'axioth.db.connected', projectId, token: 'x'.repeat(43), scopes: ['db:schema'] }]) {
     const event = { data, source, origin };
     for (const change of [{ source: {} }, { origin: origin + '0' }, { data: { ...data, projectId: 'other' } }]) receive({ ...event, ...change });
@@ -78,5 +87,5 @@ test('inline discovery prefers Windows background and binds frame, origin, proje
   }
   assert.equal(opened, 1);
   assert.equal((await result).dbPlatform, 'windows');
-  assert.equal(receive, null);
+  assert.equal(listeners.receive, null);
 });

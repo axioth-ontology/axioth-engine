@@ -51,7 +51,7 @@ test('inputs become terms the way the backend reads them, bound with VALUES', ()
 });
 
 test('judging values, contains and boolean like check_expectation', () => {
-  const rows = (...xs) => ({ kind: 'select', rows: xs.map((v) => ({ p: { value: KM + v } })) });
+  const rows = (...xs: string[]) => ({ kind: 'select' as const, rows: xs.map((v) => ({ p: { value: KM + v } })) });
   assert.deepEqual(judge({ expected: { var: 'p', values: ['p1', 'p2'] } }, rows('p2', 'p1', 'p1'), KM), { ok: true, expected: ['p1', 'p2'], actual: ['p1', 'p2'] });
   assert.equal(judge({ expected: { var: 'p', values: ['p1'] } }, rows('p1', 'p2'), KM).ok, false);
   assert.equal(judge({ expected: { var: 'p', contains: ['p1'] } }, rows('p1', 'p2'), KM).ok, true);
@@ -62,7 +62,7 @@ test('judging values, contains and boolean like check_expectation', () => {
 test('CQs run with defaults; shape CQs run their SPARQL constraint or core SHACL', async () => {
   const { s } = store();
   const shapes = shapeQueries(files.filter((f) => f.kind === 'shapes'));
-  assert.ok(shapes['L-01'].query.includes('SELECT DISTINCT (?this AS ?focus) ?value WHERE {'));
+  assert.ok(shapes['L-01'].query?.includes('SELECT DISTINCT (?this AS ?focus) ?value WHERE {'));
   assert.equal(shapes['S-01'].query, null);
   const core = await coreShacl(s, files.filter((f) => f.kind === 'shapes'));
   assert.equal(core.conforms, false);
@@ -92,7 +92,7 @@ test('C9 surplus, explicit empty set, no expectation and no targets are distinct
  const list=[{id:'Q',file:'order.rq',expected:{var:'id',values:['C7']}},{id:'empty',file:'empty.rq',expected:{var:'id',values:[]}},{id:'none',file:'order.rq'},{id:'shape',shape:'S',expected:{var:'focus',values:[]}}];
  const run=()=>runAll({store:s,manifestPath:'queries/manifest.json',files:queries,list,shapes,core:{results:[]}});
  const first=report(run(),{}).results;
- assert.deepEqual(first[0].difference.extra,['C9']);
+ assert.deepEqual(first[0].difference?.extra,['C9']);
  assert.equal(first[1].ok,true);
  assert.equal(first[2].unverified,true);
  assert.equal(first[3].targets,0);
@@ -114,6 +114,7 @@ test('a report without values keeps verdicts and counts and drops every answer, 
     inferenceCompare: { without: { results: [{ id: 'A', ok: false, implemented: true, expected: ['x'], actual: ['SECRET-3'] }] }, dependsOnInference: [{ id: 'A', without: 'fail', with: 'pass', verdictChanged: true, why: 'SECRET-4' }, { id: 'B', without: 'SECRET-9', with: 'pass' }] },
   };
   const out = withoutValues(body);
+  assert.ok(out.inferenceCompare);
   assert.ok(!JSON.stringify(out).includes('SECRET'));
   assert.deepEqual([out.values, out.basis, out.engine, out.inferenceCompare.dependsOnInference], ['omitted', { 'q.rq': 'h' }, 'axioth-local', [{ id: 'A', without: 'fail', with: 'pass', verdictChanged: true }]]);
   assert.deepEqual(out.results, [

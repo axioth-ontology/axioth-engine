@@ -14,8 +14,8 @@ import { createLlm } from '../src/serve/llm/runner.mjs';
 
 const origin = 'http://localhost:3317';
 const scopes = ['llm:run'];
-const send = (url, init) => fetch(url, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), origin } });
-const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const send: typeof fetch = (url, init = {}) => fetch(url, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), origin } });
+const post = (body: unknown) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 test('desktop binds launch to approved origin, client, scope and remember choice exactly once', async () => {
   const client = 'a'.repeat(43), secret = 'A'.repeat(32);
@@ -42,17 +42,18 @@ test('desktop pairs on loopback, handles denial and restarts without an installe
   t.after(() => { process.env = saved; rmSync(home, { recursive: true, force: true }); });
   for (const allowed of [false, true, true]) {
     const { options, kept } = browser(origin);
-    let opening;
+    let opening: ReturnType<typeof openDesktop> | undefined;
+    const opened = () => { assert.ok(opening); return opening; };
     const paired = pairWithLocal({
       launch: true, scopes, remember: true, ...options, fetch: send, signal: AbortSignal.timeout(12000),
-      onLaunch(url, client) {
+      onLaunch(url: string, client: string) {
         opening = openDesktop(url, { origin, approve(message) { assert.ok(message.includes(client.slice(0, 8))); return allowed; } });
       },
     });
     try {
       if (!allowed) { await assert.rejects(paired, { reason: 'cancelled' }); continue; }
       const s = await paired;
-      assert.equal(s.port, (await opening).port);
+      assert.equal(s.port, (await opened()).port);
       assert.notEqual(s.port, 17880);
       assert.deepEqual(s.scopes, scopes);
       assert.ok(s.remembered);
@@ -63,9 +64,9 @@ test('desktop pairs on loopback, handles denial and restarts without an installe
       assert.equal((await fetch(s.address + '/v1/status', { headers: { origin: 'https://evil.example' } })).status, 403);
       assert.equal((await send(s.address + '/v1/llm/login', post({ driver: 'codex' }))).status, 401);
       assert.equal((await s.fetch('/v1/llm/login', post({ driver: 'codex', argv: ['logout'] }))).status, 400);
-      const list = await (await s.fetch('/v1/llm')).json();
+      const list: { drivers: { id: string, account: string }[] } = await (await s.fetch('/v1/llm')).json();
       assert.deepEqual(list.drivers.map(d => [d.id, d.account]), [['codex', 'missing'], ['claude-code', 'missing']]);
-    } finally { await (await opening).close(); }
+    } finally { await (await opened()).close(); }
   }
 });
 
@@ -85,10 +86,13 @@ else process.exit(1);
   t.after(async () => { await llm.close(); rmSync(home, { recursive: true, force: true }); });
   const session = { origin, expires: Date.now() + 30000 };
   const login = async () => {
-    const { body: { id } } = llm.login(session, '', { driver: 'claude-code' });
+    const { body: started } = llm.login(session, '', { driver: 'claude-code' });
+    assert.ok('id' in started);
+    const { id } = started;
     assert.equal(llm.login({ ...session }, '/cancel', { id }).status, 404);
     for (let i = 0; i < 200; i++) {
       const { body } = llm.login(session, '/status', { id });
+      assert.ok('state' in body);
       if (body.state !== 'pending') return body.state;
       await new Promise(resolve => setTimeout(resolve, 20));
     }
@@ -106,7 +110,9 @@ else process.exit(1);
   assert.equal(list.drivers[0].account, 'api_key');
   assert.equal(list.drivers[0].ready, false);
   writeFileSync(mode, 'expired');
-  assert.equal((await claudeCodeDriver({ file }).detect()).account, 'expired');
+  const detected = await claudeCodeDriver({ file }).detect();
+  assert.ok('account' in detected);
+  assert.equal(detected.account, 'expired');
 });
 
 test('installer refuses untrusted origins before any desktop changes', async () => {

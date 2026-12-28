@@ -2,24 +2,33 @@
 // 여기서는 브라우저가 해 주는 일(요청에 Origin 붙이기)을 대신하고, 오간 것을 적어 둘 뿐이다.
 import { PairingError, pairWithLocal } from '@axioth/core/pairing';
 
+export interface PagePairOptions {
+  call: (port: number, method: string, path: string, options: { origin: string, body?: string, headers: Record<string, string> }) =>
+    Promise<{ status: number, json: Record<string, unknown> | null, text: string }>;
+  origin: string;
+  port: number;
+  scopes: string[];
+  codes: () => string | undefined | Promise<string | undefined>;
+}
+export interface Exchange {
+  path: string, host: string, request: { proof?: string } | null, status: number, json: Record<string, unknown> | null, text: string
+}
 /**
- * @param {{ call: (port: number, method: string, path: string, options: { origin: string, body?: string, headers?: object }) => Promise<{ status: number, json: any, text: string }>,
- *   origin: string, port: number, scopes: string[], codes: () => string | undefined | Promise<string | undefined> }} options
  *   call: 머리를 마음대로 줄 수 있는 HTTP 요청. port: 페이지가 부르는 포트. codes: 사람이 적는 코드. 더 적을 것이 없으면 undefined(그만둔다).
- * @returns {Promise<{ token?: string, session?: object, error?: PairingError, code?: string, asked?: object, redeemed?: object, proof?: string, exchanges: object[] }>}
  *   asked, redeemed: 서버의 두 답(마지막 것). proof: 페이지가 마지막에 낸 증명. 서버의 증명이 틀렸거나 버전이 다르면 던진다(페이지가 토큰을 얻지 못한 것이다).
  */
-export async function pagePair({ call, origin, port, scopes, codes }) {
-  const exchanges = [];
-  let code;
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const r = await call(Number(u.port), init.method ?? 'GET', u.pathname + u.search, { origin, ...(init.body !== undefined ? { body: init.body } : {}), headers: new Headers(init.headers ?? {}).has('authorization') ? { authorization: new Headers(init.headers).get('authorization') } : {} });
+export async function pagePair({ call, origin, port, scopes, codes }: PagePairOptions) {
+  const exchanges: Exchange[] = [];
+  let code: string | undefined;
+  const fetch: typeof globalThis.fetch = async (url, init = {}) => {
+    if (init.body != null && typeof init.body !== 'string') throw new TypeError('Expected text');
+    const u = new URL(typeof url === 'string' || url instanceof URL ? url : url.url), authorization = new Headers(init.headers ?? {}).get('authorization');
+    const r = await call(Number(u.port), init.method ?? 'GET', u.pathname + u.search, { origin, ...(init.body != null ? { body: init.body } : {}), headers: authorization !== null ? { authorization } : {} });
     exchanges.push({ path: u.pathname, host: u.host, request: init.body ? JSON.parse(init.body) : null, status: r.status, json: r.json, text: r.text });
-    return { status: r.status, json: async () => { if (r.json === null) throw new Error('not json'); return r.json; } };
+    return Object.assign(new Response(null, { status: r.status }), { json: async () => { if (r.json === null) throw new Error('not json'); return r.json; } });
   };
-  const last = (path) => exchanges.findLast((x) => x.path === path);
-  const seen = () => ({ code, asked: last('/v1/pair'), redeemed: last('/v1/pair/token'), proof: last('/v1/pair/token')?.request.proof, exchanges });
+  const last = (path: string) => exchanges.findLast((x) => x.path === path);
+  const seen = () => ({ code, asked: last('/v1/pair'), redeemed: last('/v1/pair/token'), proof: last('/v1/pair/token')?.request?.proof, exchanges });
   try {
     const session = await pairWithLocal({ port, scopes, origin, fetch, readCode: async () => { code = await codes(); if (code === undefined) throw new PairingError('stopped', '더 적을 코드가 없다'); return code; } });
     return { token: session.token, session, ...seen() };

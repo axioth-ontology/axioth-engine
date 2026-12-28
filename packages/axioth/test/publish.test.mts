@@ -17,7 +17,7 @@ import { PROJECT, TOKEN, fakeWorkspace } from './helpers/workspace.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
-const e = (name) => 'http://e/' + name;
+const e = (name: string) => 'http://e/' + name;
 const MANIFEST = 'data/snapshot.manifest.json';
 
 const MODEL = `:Person a owl:Class ; rdfs:subClassOf :Agent . :Agent a owl:Class . :Book a owl:Class . :Empty a owl:Class . :Reachable a owl:Class .
@@ -28,22 +28,26 @@ const DATA = String.raw`:p1 a :Person ; :name "Kim \"따옴표\" \\ 한글 日�
   :b2 a :Book ; :title "둘" ; :writtenBy :p2 ; :price 12.50 . :s1 a :Secret ; :name "hidden person" .`;
 
 /** 연결된 프로젝트 폴더, 적재본, 시험용 Workspace. */
-async function setup(t, { workspace, load = {} } = {}) {
+async function setup(t: import('node:test').TestContext, { workspace, load = {} }: { workspace?: Parameters<typeof fakeWorkspace>[1]; load?: Partial<Parameters<typeof makeLoad>[1]> } = {}) {
   const box = sandbox(t);
   const ws = await fakeWorkspace(t, workspace);
   writeFileSync(join(box.project, '.axioth', 'project.json'), JSON.stringify({ url: ws.url, project: PROJECT, name: 'x', dir: '.' }));
   const made = await makeLoad(box.project, { model: MODEL, data: DATA, ...load });
   // 토큰은 사람이 정한 주소에만 가고, --yes에는 받을 프로젝트를 적어야 한다. 그것을 시험하는 곳에서는 이 둘을 뺀다.
   const env = { ...box.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT };
-  const run = (args, { cwd = box.project, extra = {} } = {}) => new Promise((done) => {
+  const run = (args: string[], { cwd = box.project, extra = {} } = {}) => new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => {
     execFile(process.execPath, [bin, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf8' }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
   });
-  return { ...box, ws, load: made, env, run, manifest: () => JSON.parse(ws.files.get(MANIFEST).text) };
+  return { ...box, ws, load: made, env, run, manifest: (): import('@axioth/core/snapshot').SnapshotManifest => {
+    const file = ws.files.get(MANIFEST);
+    assert.ok(file);
+    return JSON.parse(file.text);
+  } };
 }
-const quads = (ws) => [...ws.files].filter(([p]) => p.endsWith('.nt')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
+const quads = (ws: Awaited<ReturnType<typeof fakeWorkspace>>) => [...ws.files].filter(([p]) => p.endsWith('.nt')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
 const KEY = Buffer.alloc(32, 7);
-const survey = (files) => surveyWith(files, KEY);
-const everything = (ws) => ws.requests.map((r) => JSON.stringify(r.body ?? '')).join('\n');
+const survey = (files: Parameters<typeof surveyWith>[0]) => surveyWith(files, KEY);
+const everything = (ws: Awaited<ReturnType<typeof fakeWorkspace>>) => ws.requests.map((r) => JSON.stringify(r.body ?? '')).join('\n');
 
 test('nothing is made or sent until classes are named, and a name that fits nothing stops everything', async (t) => {
   const { ws, run } = await setup(t);
@@ -54,7 +58,7 @@ test('nothing is made or sent until classes are named, and a name that fits noth
   for (const [args, message] of [
     [['--class', 'Boook'], /클래스 "Boook"가 없습니다/], [['--class', 'Book', '--exclude', 'emial'], /속성 "emial"가 없습니다/], [['--class', 'Book', '--property', 'nope'], /속성 "nope"가 없습니다/],
     [['--class', 'Empty'], /담을 객체가 없습니다\(Empty 0건\)/], [['--class', 'Book', '--budget', '4'], /--budget은/], [['--class', 'Book', '--out', '/tmp/x'], /--dry-run과 함께/],
-  ]) {
+  ] as const) {
     const r = await run(['publish', '--yes', ...args]);
     assert.equal(r.status, 1, args.join(' '));
     assert.match(r.stderr, message);
@@ -64,7 +68,7 @@ test('nothing is made or sent until classes are named, and a name that fits noth
 
 test('without a terminal nothing is sent unless --yes says so, whatever is piped in', async (t) => {
   const { ws, env, project } = await setup(t);
-  const r = await new Promise((done) => { const c = execFile(process.execPath, [bin, 'publish', '--class', 'Book'], { cwd: project, env }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr })); c.stdin.end('yes\n'); });
+  const r = await new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => { const c = execFile(process.execPath, [bin, 'publish', '--class', 'Book'], { cwd: project, env }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr })); assert.ok(c.stdin); c.stdin.end('yes\n'); });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /터미널이 아니어서 물을 수 없습니다[^]*아무것도 보내지 않았습니다/);
   assert.equal(ws.requests.length, 0);
@@ -72,10 +76,12 @@ test('without a terminal nothing is sent unless --yes says so, whatever is piped
 
 test('in a terminal it shows what leaves and sends only after "yes"', { skip: process.platform !== 'linux' && 'script(1)로 터미널을 만든다' }, async (t) => {
   const { ws, env, project } = await setup(t);
-  const type = (answer) => new Promise((done) => {
+  const type = (answer: string) => new Promise<{ status: string | number; stdout: string }>((done) => {
     let asked = false;
     const c = execFile('script', ['-qec', `'${process.execPath}' '${bin}' publish --class Book --class Person --exclude email`, '/dev/null'], { cwd: project, env, encoding: 'utf8' }, (error, stdout) => done({ status: error?.code ?? 0, stdout }));
-    c.stdout.on('data', (x) => { if (!asked && /입력하세요: $/.test(x)) { asked = true; c.stdin.write(answer + '\r'); } });
+    assert.ok(c.stdout && c.stdin);
+    const input = c.stdin;
+    c.stdout.on('data', (x) => { if (!asked && /입력하세요: $/.test(x)) { asked = true; input.write(answer + '\r'); } });
   });
   for (const answer of ['', 'no', 'y']) {
     const r = await type(answer);
@@ -93,10 +99,14 @@ test('the parts hold the chosen objects and nothing about the others, and every 
   const { ws, run, manifest } = await setup(t);
   const r = await run(['publish', '--class', 'Book', '--class', 'Person', '--yes']);
   assert.equal(r.status, 0, r.stderr);
-  const facts = quads(ws), has = (s, p, o) => facts.some((q) => q.subject.value === e(s) && q.predicate.value === (p === 'a' ? TYPE : e(p)) && q.object.value === o);
+  const facts = quads(ws), has = (s: string, p: string, o: string) => facts.some((q) => q.subject.value === e(s) && q.predicate.value === (p === 'a' ? TYPE : e(p)) && q.object.value === o);
   assert.ok(has('p1', 'name', 'Kim "따옴표" \\ 한글 日本語 العربية 🎉\n둘째 줄\t탭'));
-  assert.equal(facts.find((q) => q.subject.value === e('p2') && q.predicate.value === e('name')).object.language.toLowerCase(), 'en-gb');
-  assert.equal(facts.find((q) => q.predicate.value === e('price')).object.datatype.value, 'http://www.w3.org/2001/XMLSchema#decimal');
+  const name = facts.find((q) => q.subject.value === e('p2') && q.predicate.value === e('name'))?.object;
+  assert.ok(name?.termType === 'Literal');
+  assert.equal(name.language.toLowerCase(), 'en-gb');
+  const price = facts.find((q) => q.predicate.value === e('price'))?.object;
+  assert.ok(price?.termType === 'Literal');
+  assert.equal(price.datatype.value, 'http://www.w3.org/2001/XMLSchema#decimal');
   assert.ok(has('b1', 'country', 'http://iso.example/KR'), '객체가 아닌 주소는 값이다');
   assert.ok(has('p1', 'wrote', e('b1')) && has('p1', 'contact', 'secret@example.com'), '추론으로 얻은 사실');
   // 고르지 않은 객체(Secret, Shelf)는 값도 주소도, 고르지 않은 상위 클래스의 타입도 나가지 않는다.
@@ -108,11 +118,16 @@ test('the parts hold the chosen objects and nothing about the others, and every 
   assert.deepEqual(m.properties.find((p) => p.property === e('writtenBy')), { property: e('writtenBy'), triples: 2, dropped: 1 });
   assert.deepEqual(m.properties.find((p) => p.property === e('at')), { property: e('at'), triples: 0, dropped: 1 });
   // 파생 사실은 derived.nt에만 있고, 원본 조각에는 없다.
-  assert.match(ws.files.get('data/snapshot/derived.nt').text, /wrote/);
+  const derived = ws.files.get('data/snapshot/derived.nt');
+  assert.ok(derived);
+  assert.match(derived.text, /wrote/);
   assert.ok(![...ws.files].some(([p, f]) => p.includes('part-') && /wrote>/.test(f.text)));
-  assert.deepEqual(m.parts.map((p) => ws.files.get(p.path).kind), ['data', 'data', 'data']);
-  assert.match(ws.versions[0].note, new RegExp(m.loadId));
+  assert.deepEqual(m.parts.map((p) => ws.files.get(p.path)?.kind), ['data', 'data', 'data']);
+  const note = ws.versions[0].note;
+  assert.ok(note);
+  assert.match(note, new RegExp(m.loadId));
   // 접속 정보, 컴퓨터 이름, 폴더 이름은 싣지 않는다.
+  assert.ok(m.publisher);
   assert.deepEqual(Object.keys(m.publisher), ['client']);
 });
 
@@ -204,25 +219,26 @@ test('a Workspace that cannot show the coverage gets whole classes only, unless 
   assert.match(sent.stdout, /아직 기준 시각과 범위를 화면에 표시하지 않습니다/);
 });
 
-const file = (path, text) => ({ path, text, sha256: '', kind: path.endsWith('.json') ? 'snapshot' : 'data' });
-const withHash = async (files) => { const { createHash } = await import('node:crypto'); return files.map((f) => ({ ...f, sha256: createHash('sha256').update(f.text).digest('hex') })); };
+const file = (path: string, text: string) => ({ path, text, sha256: '', kind: path.endsWith('.json') ? 'snapshot' : 'data' });
+const withHash = async (files: ReturnType<typeof file>[]) => { const { createHash } = await import('node:crypto'); return files.map((f) => ({ ...f, sha256: createHash('sha256').update(f.text).digest('hex') })); };
 
 test('a failed upload leaves the old snapshot, the new one or none, never a mixture', async (t) => {
   const old = [file('data/snapshot/part-1.nt', 'old 1'), file('data/snapshot/part-2.nt', 'old 2'), file('data/snapshot/part-3.nt', 'old 3'), file(MANIFEST, 'old m')];
   const next = await withHash([file('data/snapshot/part-1.nt', 'new 1'), file('data/snapshot/part-2.nt', 'new 2'), file(MANIFEST, 'new m')]);
-  const attempt = async (fail, options = {}) => {
+  type Fail = NonNullable<Awaited<ReturnType<typeof fakeWorkspace>>['fail']>;
+  const attempt = async (fail: Fail | null, options = {}) => {
     const ws = await fakeWorkspace(t);
     ws.put('model.ttl', 'mine', 'ontology');
     for (const f of old) ws.put(f.path, f.text, f.kind);
     ws.fail = fail;
     const r = await sendSnapshot(new Workspace({ token: TOKEN, url: ws.url }), PROJECT, next, { wait: 1, ...options });
-    assert.equal(ws.files.get('model.ttl').text, 'mine');
+    assert.equal(ws.files.get('model.ttl')?.text, 'mine');
     const state = [...ws.files].filter(([p]) => p !== 'model.ttl').map(([, f]) => f.text).sort().join();
     return { outcome: r.outcome, state, puts: ws.requests.filter((x) => x.method === 'PUT').length };
   };
   const OLD = 'old 1,old 2,old 3,old m', NEW = 'new 1,new 2,new m';
-  const once = (how) => { let done = false; return (r) => (r.method === 'PUT' && !done ? ((done = true), how) : null); };
-  const put = (how) => (r) => (r.method === 'PUT' && r.body.files?.length ? how : null);
+  const once = (how: ReturnType<Fail>): Fail => { let done = false; return (r) => (r.method === 'PUT' && !done ? ((done = true), how) : null); };
+  const put = (how: ReturnType<Fail>): Fail => (r) => (r.method === 'PUT' && r.body?.files?.length ? how : null);
   assert.deepEqual(await attempt(null), { outcome: 'published', state: NEW, puts: 1 });
   // 서버가 받지 않음: 옛 것 그대로, 다시 보내지 않는다.
   assert.deepEqual(await attempt(put({ status: 400, error: 'tooLarge' })), { outcome: 'unchanged', state: OLD, puts: 1 });
@@ -242,7 +258,7 @@ test('a failed upload leaves the old snapshot, the new one or none, never a mixt
 test('publish reports what a failure left behind', async (t) => {
   const { ws, run } = await setup(t);
   assert.equal((await run(['publish', '--class', 'Book', '--yes'])).status, 0);
-  ws.fail = (r) => (r.method === 'PUT' && r.body.files?.some((f) => f.path === MANIFEST) ? { after: 1 } : null);
+  ws.fail = (r) => (r.method === 'PUT' && r.body?.files?.some((f) => f.path === MANIFEST) ? { after: 1 } : null);
   const r = await run(['publish', '--class', 'Person', '--yes']);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /발행하지 못했습니다[^]*올리다 만 스냅샷을 내렸습니다/);
@@ -268,12 +284,12 @@ test('push neither sends nor prunes the snapshot, and --remove takes it down alo
   assert.deepEqual([...ws.files.keys()], ['model.ttl']);
 });
 
-const BIG = (orders, customers) => Array.from({ length: customers }, (_, i) => `:c${i} a :Customer ; :name "고객 ${i}" .`).join('\n') + Array.from({ length: orders }, (_, i) => `:o${i} a :Order ; :by :c${i % customers} ; :memo "\\"\\\\ ${'가'.repeat(i % 40)}" .`).join('\n');
+const BIG = (orders: number, customers: number) => Array.from({ length: customers }, (_, i) => `:c${i} a :Customer ; :name "고객 ${i}" .`).join('\n') + Array.from({ length: orders }, (_, i) => `:o${i} a :Order ; :by :c${i % customers} ; :memo "\\"\\\\ ${'가'.repeat(i % 40)}" .`).join('\n');
 
 test('over budget it samples by a fixed rule, says how much is missing, and keeps relations together', async (t) => {
   const { load } = await setup(t, { load: { data: BIG(3000, 900), model: ':by owl:inverseOf :placed .' } });
   const found = await survey(load.files);
-  const build = (options) => buildSnapshot(load.files, found, { classes: [e('Order'), e('Customer')], allows: () => true, ...options });
+  const build = (options: { budget: number; classes?: string[] }) => buildSnapshot(load.files, found, { classes: [e('Order'), e('Customer')], allows: () => true, ...options });
   const a = await build({ budget: 120_000 }), b = await build({ budget: 120_000 });
   assert.deepEqual(a, b);
   const bytes = a.parts.reduce((n, p) => n + p.bytes, 0);
@@ -285,6 +301,7 @@ test('over budget it samples by a fixed rule, says how much is missing, and keep
   for (const c of a.coverage) assert.equal(new Set(facts.filter((q) => q.predicate.value === TYPE && q.object.value === c.class).map((q) => q.subject.value)).size, c.included);
   // 주문은 고른 표본이고, 고객은 그 주문이 가리키는 것부터 담는다(고객을 따로 뽑았다면 열에 하나쯤만 이어진다). 남은 관계는 모두 담은 객체를 가리킨다.
   const by = a.properties.find((p) => p.property === e('by'));
+  assert.ok(by);
   assert.equal(by.triples + by.dropped, orders.included);
   assert.ok(by.triples > orders.included * 0.8, `${by.triples} / ${orders.included}`);
   assert.equal(new Set(facts.filter((q) => q.predicate.value === e('by')).map((q) => q.object.value)).size, customers.included);
@@ -292,7 +309,7 @@ test('over budget it samples by a fixed rule, says how much is missing, and keep
   for (const q of facts) if (q.predicate.value === e('by') || q.predicate.value === e('placed')) assert.ok(inside.has(q.object.value));
   // 예산이 작아도 뽑히는 차례는 같다: 작은 예산의 주문은 큰 예산의 주문에 들어 있다.
   const small = await build({ classes: [e('Order')], budget: 20_000 }), large = await build({ classes: [e('Order')], budget: 40_000 });
-  const names = (s) => new Set(s.parts[0].text.split('\n').map((l) => l.split(' ')[0]));
+  const names = (s: Awaited<ReturnType<typeof build>>) => new Set(s.parts[0].text.split('\n').map((l) => l.split(' ')[0]));
   assert.ok([...names(small)].every((x) => names(large).has(x)));
 });
 
@@ -334,8 +351,8 @@ test('many classes still make at most eight parts', async (t) => {
 
 test('neither the MCP server nor the local API can reach the code that publishes', async () => {
   const src = fileURLToPath(new URL('../src/', import.meta.url));
-  const seen = new Set();
-  const walk = (path) => {
+  const seen = new Set<string>();
+  const walk = (path: string) => {
     if (seen.has(path)) return;
     seen.add(path);
     for (const [, spec] of readFileSync(path, 'utf8').matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) walk(join(path, '..', spec));

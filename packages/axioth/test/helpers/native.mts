@@ -12,7 +12,7 @@ export const skip = BINARY ? false : 'AXIOTH_TEST_OXIGRAPH가 없어 건너뜁�
 export const KINDS = BINARY ? ['wasm', 'native'] : ['wasm'];
 
 /** 이 시험 파일의 설정 폴더에 한 번 설치한 엔진. */
-let engine = null;
+let engine: string | null = null;
 if (BINARY) {
   const cfg = mkdtempSync(join(tmpdir(), 'axioth-test-engine-'));
   process.env.AXIOTH_CONFIG_DIR = cfg;
@@ -21,13 +21,15 @@ if (BINARY) {
   process.on('exit', () => rmSync(cfg, { recursive: true, force: true }));
 }
 /** 이 프로세스의 AXIOTH_CONFIG_DIR을 다른 곳으로 돌려 둔 시험에서도 이 파일의 엔진으로 저장소를 연다. */
-export async function withEngine(f) {
+export async function withEngine<T>(f: () => T) {
+  if (!engine) throw new Error("Missing test engine");
   const before = process.env.AXIOTH_CONFIG_DIR;
-  process.env.AXIOTH_CONFIG_DIR = dirname(dirname(/** @type {string} */ (engine)));
+  process.env.AXIOTH_CONFIG_DIR = dirname(dirname(engine));
   try { return await f(); } finally { if (before === undefined) delete process.env.AXIOTH_CONFIG_DIR; else process.env.AXIOTH_CONFIG_DIR = before; }
 }
 /** 자식 프로세스가 쓸 설정 폴더에도 같은 엔진을 놓는다. */
-export function install(env) {
+export function install<T extends { AXIOTH_CONFIG_DIR: string }>(env: T) {
+  if (!engine) throw new Error("Missing test engine");
   const dir = join(env.AXIOTH_CONFIG_DIR, 'store');
   // axioth가 만드는 설정 폴더와 같이 나만 읽게.
   mkdirSync(dir, { recursive: true, mode: 0o700 });

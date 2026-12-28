@@ -60,6 +60,7 @@ test('a report records what it judged and notices later changes', () => {
     { path: 'o/music.ttl', kind: 'ontology', sha256: '3' },
   ];
   const v = readVerification(withBasis(report, files));
+  assert.ok(v.basis);
   assert.deepEqual(Object.keys(v.basis), ['q/manifest.json', 'q/cq-01.rq']);
   assert.deepEqual(changedSince(v, files), []);
   const later = [...files.slice(0, 1), { ...files[1], sha256: '9' }, files[2], { path: 'q/new.rq', kind: 'query', sha256: '4' }];
@@ -77,7 +78,7 @@ test('ids, answers and templates follow the project', () => {
 });
 
 test('workspace questions move to a manifest and query files', () => {
-  const statusOf = (q) => (q.held ? 'held' : q.ok ? 'accepted' : 'draft');
+  const statusOf = (q: { held?: boolean; ok?: boolean }) => (q.held ? 'held' : q.ok ? 'accepted' : 'draft');
   const { entries, queries } = fromFlow(
     [
       { id: 'Q1', text: '주문은?', ok: true, priority: 'must', sparql: 'SELECT ?o WHERE { ?o a :Order }' },
@@ -94,7 +95,7 @@ test('workspace questions move to a manifest and query files', () => {
 });
 
 test('the inputs of a verdict leave out reports and the published snapshot, whatever kind the files are stored as', () => {
-  const f = (path, kind) => ({ path, kind, sha256: 'x' });
+  const f = (path: string, kind: string) => ({ path, kind, sha256: 'x' });
   const kept = [f('data/mine.nt', 'data'), f('data/snapshots/a.nt', 'data'), f('queries/q.rq', 'query')];
   const left = [f('reports/r.json', 'verification'), f('data/snapshot.manifest.json', 'snapshot'), f('data/snapshot.manifest.json', 'json'), f('data/snapshot/part-1.nt', 'data'), f('data/snapshot/derived.nt', 'data')];
   assert.deepEqual(inputBasis([...left, ...kept]), kept.map((x) => [x.path, x.kind, x.sha256]));

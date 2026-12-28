@@ -19,27 +19,32 @@ import { PROJECT, TOKEN, fakeWorkspace } from './helpers/workspace.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const MANIFEST = 'data/snapshot.manifest.json', TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
-const e = (name) => 'http://e/' + name;
+const e = (name: string) => 'http://e/' + name;
 
-async function setup(t, { model = '', data, load = {}, workspace, link = {} } = {}) {
+async function setup(t: import('node:test').TestContext, { model = '', data, load = {}, workspace, link = {} }: { workspace?: Parameters<typeof fakeWorkspace>[1]; load?: Partial<Parameters<typeof makeLoad>[1]>; model?: string; data?: string; link?: object } = {}) {
   const box = sandbox(t);
   const ws = await fakeWorkspace(t, workspace);
   const linkFile = join(box.project, '.axioth', 'project.json');
-  const relink = (change) => writeFileSync(linkFile, JSON.stringify({ url: ws.url, project: PROJECT, name: 'x', dir: '.', ...link, ...change }));
+  const relink = (change: object) => writeFileSync(linkFile, JSON.stringify({ url: ws.url, project: PROJECT, name: 'x', dir: '.', ...link, ...change }));
   relink({});
   const made = data === undefined ? null : await makeLoad(box.project, { model, data, ...load });
   const env = { ...box.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT };
-  const run = (args, extra = {}) => new Promise((done) => {
-    execFile(process.execPath, [bin, ...args], { cwd: box.project, env: { ...env, ...extra }, encoding: 'utf8' }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr })).stdin.end();
+  const run = (args: string[], extra = {}) => new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => {
+    const child = execFile(process.execPath, [bin, ...args], { cwd: box.project, env: { ...env, ...extra }, encoding: 'utf8' }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
+    assert.ok(child.stdin); child.stdin.end();
   });
-  return { ...box, ws, env, run, relink, load: made, manifest: () => JSON.parse(ws.files.get(MANIFEST).text) };
+  return { ...box, ws, env, run, relink, load: made, manifest: (): import('@axioth/core/snapshot').SnapshotManifest => {
+    const file = ws.files.get(MANIFEST);
+    assert.ok(file);
+    return JSON.parse(file.text);
+  } };
 }
 /** 보낸 요청 전체(경로와 본문)에 이 글이 어떤 꼴로도 없다. */
-function neverSent(ws, ...words) {
+function neverSent(ws: Awaited<ReturnType<typeof fakeWorkspace>>, ...words: string[]) {
   const sent = ws.requests.map((r) => r.path + '\n' + JSON.stringify(r.body ?? '')).join('\n');
   for (const word of words) for (const form of new Set([word, encodeURIComponent(word), JSON.stringify(word).slice(1, -1), createHash('sha256').update(word).digest('hex')])) assert.ok(!sent.includes(form), `요청에 ${form}이(가) 있다`);
 }
-const quads = (ws) => [...ws.files].filter(([p]) => p.endsWith('.nt')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
+const quads = (ws: Awaited<ReturnType<typeof fakeWorkspace>>) => [...ws.files].filter(([p]) => p.endsWith('.nt')).flatMap(([, f]) => new Parser({ format: 'N-Triples' }).parse(f.text));
 
 test('with --property, a property that was not named does not leave as an inferred fact of one that was', async (t) => {
   const { ws, run, manifest } = await setup(t, {
@@ -67,8 +72,8 @@ test('leaving a property out never adds the address of an object that was not ch
 
 test('whatever is left out, nothing leaves that would not have left before, and nothing rests on what was left out', async (t) => {
   let seed = 20261224;
-  const next = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
-  const pick = (list) => list[next(list.length)];
+  const next = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+  const pick = <T,>(list: T[]) => list[next(list.length)];
   const P = ['p0', 'p1', 'p2', 'p3', 'p4'], C = ['A', 'B', 'D'], key = Buffer.alloc(32, 3);
   let smaller = 0, again = 0;
   for (let round = 0; round < 150; round++) {
@@ -85,8 +90,8 @@ test('whatever is left out, nothing leaves that would not have left before, and 
     const whole = await survey(load.files, key);
     const classes = C.map(e).filter((c) => whole.members.get(c)?.size && next(3));
     if (!classes.length) continue;
-    const build = async (out) => {
-      const leftOut = (p) => out.has(p);
+    const build = async (out: Set<string>) => {
+      const leftOut = (p: string) => out.has(p);
       const inferred = await derivedFacts(load.dir, load.manifest, load.files, leftOut);
       const parts = { ...load.files, derived: inferred.derived };
       const found = inferred.without.length ? await survey(parts, key) : whole;
@@ -95,7 +100,7 @@ test('whatever is left out, nothing leaves that would not have left before, and 
       const made = await buildSnapshot(parts, found, { classes, allows: (p) => !leftOut(p) });
       return { lines: new Set(made.parts.flatMap((p) => p.text.split('\n').filter(Boolean))), addresses: new Set(made.addresses) };
     };
-    const out = new Set();
+    const out = new Set<string>();
     let before = await build(out);
     for (const p of [...whole.properties].filter(() => next(2))) {
       out.add(p);
@@ -116,11 +121,13 @@ test('blank node addresses are made with a secret kept on this computer: a guess
   const args = ['publish', '--class', 'Card', '--exclude', 'ssn', '--yes'];
   const first = await run(args);
   assert.equal(first.status, 0, first.stderr);
-  const part = ws.files.get('data/snapshot/part-1.nt').text;
+  const part = ws.files.get('data/snapshot/part-1.nt')?.text;
+  assert.ok(part && box.load);
   const names = readFileSync(join(box.load.dir, 'loads', box.load.id, 'data.nq'), 'utf8').match(/^_:\S+/gm);
   const sent = new Set(part.match(/urn:axioth:blank:[0-9a-f]+/g));
   assert.equal(sent.size, 30);
   const file = join(dir, 'cfg', 'publish-key.json'), { key } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(names);
   for (const name of names) {
     const plain = name.replace(/^_:L\d{17}[0-9a-f]{4}_/, '_:');
     for (const guess of [name, plain, plain.slice(2)]) assert.ok(!sent.has('urn:axioth:blank:' + createHash('sha256').update(guess).digest('hex').slice(0, 32)), '비밀 없이 맞혀진다');
@@ -135,7 +142,7 @@ test('blank node addresses are made with a secret kept on this computer: a guess
   const second = await run(args);
   neverSent(ws, key, Buffer.from(key, 'base64url').toString('hex'));
   for (const r of [first, second]) assert.ok(!(r.stdout + r.stderr).includes(key));
-  assert.equal(ws.files.get('data/snapshot/part-1.nt').text, part);
+  assert.equal(ws.files.get('data/snapshot/part-1.nt')?.text, part);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.ok(!existsSync(join(project, '.axioth', 'publish-key.json')));
   // 깨진 비밀을 말없이 새로 만들지 않는다.
@@ -234,11 +241,13 @@ test('names from the server, the data and the project cannot redraw the screen',
 
 test('a "yes" typed before the question is not an answer', { skip: process.platform !== 'linux' && 'script(1)로 터미널을 만든다' }, async (t) => {
   const { ws, env, project } = await setup(t, { data: ':b a :Book .' });
-  const typed = (early) => new Promise((done) => {
+  const typed = (early: boolean) => new Promise<{ status: string | number; stdout: string }>((done) => {
     let seen = '', answered = false;
     const c = execFile('script', ['-qec', `'${process.execPath}' '${bin}' publish --class Book`, '/dev/null'], { cwd: project, env, encoding: 'utf8' }, (error, stdout) => done({ status: error?.code ?? 0, stdout }));
-    if (early) c.stdin.write('yes\n');
-    c.stdout.on('data', (x) => { seen += x; if (!answered && /입력하세요: $/.test(seen)) { answered = true; setTimeout(() => c.stdin.write(early ? '\r' : 'yes\r'), 200); } });
+    assert.ok(c.stdout && c.stdin);
+    const input = c.stdin;
+    if (early) input.write('yes\n');
+    c.stdout.on('data', (x) => { seen += x; if (!answered && /입력하세요: $/.test(seen)) { answered = true; setTimeout(() => input.write(early ? '\r' : 'yes\r'), 200); } });
   });
   const r = await typed(true);
   assert.equal(r.status, 1, r.stdout);
@@ -283,6 +292,7 @@ test('a load whose inference was cut, and names too long for one request, are re
 
 test('the manifest says which files the load came from by content, never by a path on this computer, and does not name the database', async (t) => {
   const { ws, run, load, manifest } = await setup(t, { data: ':b a :Book .' });
+  assert.ok(load);
   const file = join(load.dir, 'loads', load.id, 'manifest.json');
   const hashes = { sha256: 'a'.repeat(64), contentHash: 'axioth-content/1:' + 'b'.repeat(64) };
   const saved = { ...JSON.parse(readFileSync(file, 'utf8')), source: { kind: 'postgres', connection: 'prod-main', fingerprint: 'sha256:' + 'c'.repeat(64) }, only: ['#Orders'],
@@ -298,8 +308,8 @@ test('the manifest says which files the load came from by content, never by a pa
 });
 
 test('two people publishing at once: one whole snapshot stays, and whoever is told "published" had it there', async (t) => {
-  const files = (who, count) => [...Array.from({ length: count }, (_, i) => [`data/snapshot/part-${i + 1}.nt`, i ? `${who} ${i}` : 'shared']), [MANIFEST, who]].map(([path, text]) => ({ path, text, kind: path === MANIFEST ? 'snapshot' : 'data', sha256: createHash('sha256').update(text).digest('hex') }));
-  const outcomes = {};
+  const files = (who: string, count: number) => [...Array.from({ length: count }, (_, i) => [`data/snapshot/part-${i + 1}.nt`, i ? `${who} ${i}` : 'shared']), [MANIFEST, who]].map(([path, text]) => ({ path, text, kind: path === MANIFEST ? 'snapshot' : 'data', sha256: createHash('sha256').update(text).digest('hex') }));
+  const outcomes: Record<string, number> = {};
   await Promise.all(Array.from({ length: 60 }, async (_, round) => {
     const ws = await fakeWorkspace(t);
     ws.interleave = true;
@@ -317,7 +327,7 @@ test('two people publishing at once: one whole snapshot stays, and whoever is to
 
 test('when my request is refused, a snapshot someone else put there meanwhile is left alone', async (t) => {
   const ws = await fakeWorkspace(t);
-  const file = (path, text, kind) => ({ path, text, kind, sha256: createHash('sha256').update(text).digest('hex') });
+  const file = (path: string, text: string, kind: string) => ({ path, text, kind, sha256: createHash('sha256').update(text).digest('hex') });
   const mine = [file('data/snapshot/part-1.nt', 'same', 'data'), file(MANIFEST, 'mine', 'snapshot')];
   ws.fail = (r) => {
     if (r.method !== 'PUT') return null;
@@ -329,9 +339,9 @@ test('when my request is refused, a snapshot someone else put there meanwhile is
   assert.deepEqual([...ws.files.values()].map((f) => f.text).sort(), ['same', 'theirs', 'theirs']);
 });
 
-const hashed = (path, text) => ({ path, text, kind: path === MANIFEST ? 'snapshot' : 'data', sha256: createHash('sha256').update(text).digest('hex') });
-const parts = (who, count, shared) => [...Array.from({ length: count }, (_, i) => hashed(`data/snapshot/part-${i + 1}.nt`, shared && !i ? 'shared' : `${who} ${i}`)), hashed(MANIFEST, who)];
-const shape = (files) => files.map((f) => f.path + '=' + f.text).sort().join('|');
+const hashed = (path: string, text: string) => ({ path, text, kind: path === MANIFEST ? 'snapshot' : 'data', sha256: createHash('sha256').update(text).digest('hex') });
+const parts = (who: string, count: number, shared: boolean) => [...Array.from({ length: count }, (_, i) => hashed(`data/snapshot/part-${i + 1}.nt`, shared && !i ? 'shared' : `${who} ${i}`)), hashed(MANIFEST, who)];
+const shape = (files: { path: string; text: string }[]) => files.map((f) => f.path + '=' + f.text).sort().join('|');
 
 test('publishing alone, wherever the upload and the clean-up are cut, never blames someone else and never misstates what is left', async (t) => {
   // 혼자 발행한다. 올리기를 늘 u번째 뒤에서, 내리기를 처음 k번 d번째 뒤에서 끊는다. AXIOTH_TEST_SWEEP=full이면 모두, 아니면 고르게 솎아 본다.
@@ -339,7 +349,7 @@ test('publishing alone, wherever the upload and the clean-up are cut, never blam
   for (const had of [0, 1, 3]) for (const count of [1, 2, 3]) for (const shared of [false, true]) for (const removeFirst of [false, true]) for (const drop of [false, true])
     for (let u = 0; u <= count + 1 + Math.max(0, had - count); u++) for (let d = 0; d <= 4; d++) for (const k of [1, 2, 99]) cases.push({ had, count, shared, removeFirst, drop, u, d, k });
   const picked = process.env.AXIOTH_TEST_SWEEP === 'full' ? cases : cases.filter((_, i) => i % 13 === 0);
-  const seen = {}, wrong = [];
+  const seen: Record<string, number> = {}, wrong: string[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: 8 }, async () => {
     for (let c; (c = picked[next++]); ) {
@@ -349,7 +359,7 @@ test('publishing alone, wherever the upload and the clean-up are cut, never blam
         for (const f of old) ws.put(f.path, f.text, f.kind);
         ws.removeFirst = c.removeFirst;
         let downs = 0;
-        ws.fail = (r) => (r.method !== 'PUT' ? null : r.body.files.length ? { after: c.u, drop: c.drop } : downs++ < c.k ? { after: c.d, drop: c.drop } : null);
+        ws.fail = (r) => (r.method !== 'PUT' ? null : r.body?.files?.length ? { after: c.u, drop: c.drop } : downs++ < c.k ? { after: c.d, drop: c.drop } : null);
         const { outcome } = await sendSnapshot(new Workspace({ token: TOKEN, url: ws.url }), PROJECT, want, { wait: 0 });
         const left = shape([...ws.files].map(([path, f]) => ({ path, text: f.text })));
         const is = { published: left === shape(want), unchanged: left === shape(old), removed: left === '', unknown: true, other: false }[outcome];
@@ -368,7 +378,7 @@ test('a clean-up that is cut half way goes on, so that what was left out this ti
   const args = ['publish', '--class', 'Person', '--class', 'Order', '--yes'];
   assert.equal((await run(args)).status, 0);
   let downs = 0;
-  ws.fail = (r) => (r.method !== 'PUT' ? null : r.body.files.length ? { after: 1, drop: true } : downs++ ? null : { after: 2, drop: true });
+  ws.fail = (r) => (r.method !== 'PUT' ? null : r.body?.files?.length ? { after: 1, drop: true } : downs++ ? null : { after: 2, drop: true });
   const r = await run([...args, '--exclude', 'name']);
   assert.equal(r.status, 1);
   assert.doesNotMatch(r.stderr, /다른 사람이/);
@@ -383,7 +393,7 @@ test('a whole snapshot of someone else is not taken down after my clean-up was c
   let first = true;
   ws.fail = (r) => {
     if (r.method !== 'PUT') return null;
-    if (r.body.files.length) { for (const f of [...theirs, mine[1]]) ws.put(f.path, f.text, f.kind); return 'drop'; }
+    if (r.body?.files?.length) { for (const f of [...theirs, mine[1]]) ws.put(f.path, f.text, f.kind); return 'drop'; }
     if (first) { first = false; ws.files.delete(mine[1].path); return 'drop'; }
     return null;
   };
@@ -414,14 +424,17 @@ test('only rules that rest on a left-out property are dropped, and lists of clas
     { rule: 'prp-dom', body: [{ s: '?s', p: `<${e('email')}>`, o: '?o' }] },
   ];
   const r = rulesWithout(rules, (p) => p !== TYPE && p !== e('phone'));
-  assert.deepEqual(r.rules.map((x) => [x.rule, x.values.iris]), [['cax-sco', [e('Person')]], ['prp-spo1', [e('phone')]]]);
+  assert.deepEqual(r.rules.map((x) => [x.rule, x.values?.iris]), [['cax-sco', [e('Person')]], ['prp-spo1', [e('phone')]]]);
   assert.deepEqual(r.without, [e('email')]);
 });
 
 test('what was published passes the same check the reader runs', async (t) => {
   const { ws, run } = await setup(t, { model: ':by owl:inverseOf :placed .', data: ':o a :Order, :Paid ; :by :c . :c a :Customer .' });
   assert.equal((await run(['publish', '--class', 'Order', '--class', 'Paid', '--class', 'Customer', '--yes'])).status, 0);
-  const r = checkManifest(ws.files.get(MANIFEST).text);
+  const file = ws.files.get(MANIFEST);
+  assert.ok(file);
+  const r = checkManifest(file.text);
   assert.deepEqual(r.problems, []);
+  assert.ok(r.manifest);
   assert.ok(checkParts(r.manifest, ws.list()).ok);
 });

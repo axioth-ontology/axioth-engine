@@ -1,7 +1,7 @@
 // axioth serve: 이 컴퓨터의 브라우저에 여는 읽기 전용 API의 경계를 시험한다. Host, Origin, 짝짓기(사이에 낀 프로그램 포함), 토큰, 범위 각각이 막는 것과,
 // 질의의 읽기 전용·시간 제한·행 상한, 적재본을 갈아타는 동안의 질의, 포트. 데이터베이스 없이 돈다(DB 주소는 serve.pg.test.mjs).
 import './helpers/guard.mjs';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -13,11 +13,11 @@ import { contentHash } from '@axioth/core/content-hash';
 import { DEFAULT_PORT as CLIENT_PORT, PAIR_KDF, PAIR_LIMITS, PAIR_VERSION, PairingError, pairWithLocal, serveAuthority } from '@axioth/core/pairing';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { startServer } from '../src/commands/serve.mjs';
+import { type ServerEvent as Event, startServer } from '../src/commands/serve.mjs';
 import { setCurrent } from '../src/loads.mjs';
 import { printable } from '../src/serve/app.mjs';
 import { createTools } from '../src/mcp/tools.mjs';
-import { describe, describeSettings, graphHost } from '../src/serve/graph-host.mjs';
+import { type GraphModel, describe, describeSettings, graphHost } from '../src/serve/graph-host.mjs';
 import { CODE_ALPHABET, DEFAULT_PORT, PAIRING, SCOPES, TOKEN_HOURS, checkBind, checkOrigin, formatCode, gatekeeper, hostAllowed, normalizeCode, pairingKey, pairingProof, pairingTranscript } from '../src/serve/security.mjs';
 import { PREFIXES, makeLoad, sandbox } from './helpers/loads.mjs';
 import { pagePair } from './helpers/pairing.mjs';
@@ -26,9 +26,44 @@ const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const APP = 'https://workspace.axioth.com', STUDIO = 'https://studio.axioth.com', DEV = 'http://127.0.0.1:3178';
 const E = 'http://e/';
 
+type ServerOptions = Parameters<typeof startServer>[0];
+type CallOptions = { origin?: string; token?: string; body?: unknown; headers?: import('node:http').OutgoingHttpHeaders; host?: string };
+interface Load {
+  id: string; asOf: string; partial: boolean; sample: boolean; warnings: string[];
+  files: object; base: string | null;
+  inference: { derived: number; capped: { by: string }; rules: Record<string, boolean>; exclude: string[]; maxDerived: number };
+}
+interface Routes {
+  '/v1/status': { name: string; api: number; project: string; load: Load; scopes: string[]; db: string | null; expiresAt: string };
+  '/v1/loads': { current: string; previous: string; loads: Load[] };
+  '/v1/query': {
+    form: string; variables: string[]; rows: Record<string, { value: string }>[];
+    truncated: boolean; scope: string; load: Load; value: boolean; ntriples: string;
+  };
+  '/v1/explain': {
+    asserted: boolean; derived: boolean; load: Load;
+    derivations: { rule: string; axiom: { text: string }; premises: { derived: boolean }[] }[];
+  };
+  '/v1/model': GraphModel;
+  '/v1/pair': { request: string };
+}
+interface MetricReply {
+  value: number; active: boolean; metrics: { references: unknown[] }[];
+  passed: boolean; inputs: Record<string, number>; source: { loadId: string };
+}
+type Reply<Json> = { status: number; headers: import('node:http').IncomingHttpHeaders; json: Json; text: string };
+type Payload<Path extends string> = { error?: string } & (Path extends keyof Routes ? Routes[Path] : Path extends `/v1/metrics${string}` ? MetricReply : Record<string, unknown>);
+
+function listeningPort(server: import('node:net').Server) {
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return address.port;
+}
+
 /** 머리를 마음대로 줄 수 있는 HTTP 요청(Host와 Origin을 바꿔 보려면 fetch로는 안 된다). */
-function call(port, method, path, { origin, token, body, headers = {}, host } = {}) {
-  return new Promise((resolve, reject) => {
+function call<Path extends string>(port: number, method: string, path: Path, options?: CallOptions): Promise<Reply<Payload<Path>>>;
+function call(port: number, method: string, path: string, { origin, token, body, headers = {}, host }: CallOptions = {}) {
+  return new Promise<Reply<unknown>>((resolve, reject) => {
     const text = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
     const req = httpRequest({ host: '127.0.0.1', port, method, path, headers: {
       host: host ?? `127.0.0.1:${port}`, ...(origin ? { origin } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -36,7 +71,7 @@ function call(port, method, path, { origin, token, body, headers = {}, host } = 
     } }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
-      res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode, headers: res.headers, json, text: data }); });
+      res.on('end', () => { let json: unknown = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode ?? 0, headers: res.headers, json, text: data }); });
     });
     req.on('error', reject);
     req.end(text ?? undefined);
@@ -48,17 +83,26 @@ function call(port, method, path, { origin, token, body, headers = {}, host } = 
  * @param {{ port: number, events: object[] }} s 서버. 사람은 터미널(events)에서 그 출처의 가장 새 코드를 읽어 페이지에 적는다
  * @param {{ code?: string, dial?: number }} [options] code: 사람이 적는 코드. 한 번 적고 그만둔다(없으면 터미널의 것). dial: 페이지가 부르는 포트(없으면 서버의 포트)
  */
-function pair(s, origin, scopes = ['graph:read'], { code, dial = s.port } = {}) {
+async function pair(s: Awaited<ReturnType<typeof server>>, origin: string, scopes = ['graph:read'], { code, dial = s.port }: { code?: string; dial?: number } = {}) {
   let typed = 0;
-  return pagePair({
+  const result = await pagePair({
     call: (port, method, path, options) => call(port, method, path, options), origin, port: dial, scopes,
-    codes: () => (code ? (typed++ ? undefined : code) : s.events.findLast((e) => e.type === 'code' && e.origin === origin).code),
+    codes: () => (code ? (typed++ ? undefined : code) : s.events.filter((e) => e.type === 'code').findLast((e) => e.origin === origin)?.code),
   });
+  const { asked, redeemed } = result;
+  assert.ok(asked?.json && redeemed?.json);
+  return {
+    ...result,
+    asked: { ...asked, json: asked.json }, redeemed: { ...redeemed, json: redeemed.json },
+    token: 'token' in result ? result.token : undefined,
+    session: 'session' in result ? result.session : undefined,
+    error: 'error' in result ? result.error : undefined,
+  };
 }
 
 /** 서버 하나를 띄운다. events: 터미널에 알린 일(코드는 여기에만 나온다). db: 프로젝트 설정에 적을 연결 이름. */
-async function server(t, project, { origins = [DEV], db, ...options } = {}) {
-  const events = [], logs = [];
+async function server(t: TestContext, project: string, { origins = [DEV], db, ...options }: Partial<ServerOptions> & { db?: string } = {}) {
+  const events: Event[] = [], logs: string[] = [];
   if (db) writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db }));
   const s = await startServer({ root: project, port: 0, origins, notify: (e) => events.push(e), log: (line) => logs.push(line), ...options });
   t.after(() => s.close());
@@ -90,15 +134,29 @@ test('origins, bind addresses and hosts are checked to the letter', () => {
 
 test('the gatekeeper gives a token only to the page that proves it knows the code shown at the terminal, once, for twelve hours', async () => {
   let clock = Date.parse('2026-12-24T00:00:00Z');
-  const seen = [];
+  const seen: Event[] = [];
   const PORT = 17880;
   const make = (origins = [APP, DEV]) => gatekeeper({ origins, port: PORT, now: () => clock, notify: (e) => seen.push(e) });
   const gate = make();
+  function redeem(...args: Parameters<typeof gate.redeem>) {
+    const result = gate.redeem(...args);
+    assert.ok(!(result instanceof Promise));
+    return result;
+  }
   const nonce = () => randomBytes(32).toString('base64url');
   /** 청하고, 터미널에 뜬 코드를 읽는다. */
-  const ask = async (g, origin, scopes) => { const client = nonce(); const r = await g.request(origin, { scopes, client }); return { client, ...r, code: seen.findLast((e) => e.type === 'code')?.code }; };
+  const ask = async (g: typeof gate, origin: string, scopes: string[]) => {
+    const client = nonce();
+    const r = await g.request(origin, { scopes, client });
+    const event = seen.findLast((e) => e.type === 'code');
+    assert.ok(event);
+    assert.equal(r.status, 202);
+    const { body } = r;
+    assert.ok('salt' in body);
+    return { client, ...r, body, code: event.code };
+  };
   /** 페이지의 증명: 코드, 페이지가 부른 주소, 출처, 주고받은 값들에서 나온다. */
-  const proofFor = async (a, code, { origin = APP, authority = `127.0.0.1:${PORT}`, scopes = a.body.scopes } = {}) => {
+  const proofFor = async (a: Awaited<ReturnType<typeof ask>>, code: string, { origin = APP, authority = `127.0.0.1:${PORT}`, scopes = a.body.scopes } = {}) => {
     const key = await pairingKey(code, a.body.salt);
     const transcript = pairingTranscript({ origin, authority, request: a.body.request, client: a.client, server: a.body.server, scopes });
     return { key, transcript, proof: pairingProof(key, 'client', transcript) };
@@ -119,8 +177,9 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   assert.deepEqual([PAIR_VERSION, PAIR_KDF], ['axioth-pair/1', { name: 'PBKDF2', hash: 'SHA-256', iterations: 600_000, bytes: 32 }]);
   assert.ok(Object.isFrozen(PAIR_KDF) && !('iterations' in PAIRING));
   const weak = await gate.request(DEV, { scopes: ['graph:read'], client: nonce(), iterations: 1, kdf: { iterations: 1 }, salt: 'AAAA', code: 'AAAAA-AAAAA' });
+  assert.ok('request' in weak.body);
   assert.deepEqual([weak.status, Object.keys(weak.body).includes('kdf')], [202, false]);
-  gate.redeem(DEV, { request: weak.body.request, proof: 'x' }); gate.redeem(DEV, { request: weak.body.request, proof: 'x' }); gate.redeem(DEV, { request: weak.body.request, proof: 'x' });
+  redeem(DEV, { request: weak.body.request, proof: 'x' }); redeem(DEV, { request: weak.body.request, proof: 'x' }); redeem(DEV, { request: weak.body.request, proof: 'x' });
   // 다른 버전을 말하는 페이지와는 하지 않는다. 버전을 적지 않으면 이 버전이다.
   assert.deepEqual(await gate.request(APP, { scopes: ['graph:read'], client: nonce(), version: 'axioth-pair/0' }), { status: 400, body: { error: 'version', supported: PAIR_VERSION } });
   // DB를 열지 않는 서버는 db 범위를 내주지 않는다: 청하면 거절하고 터미널에 아무것도 띄우지 않는다.
@@ -138,34 +197,35 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
 
   // 받아 가기: 같은 출처에서만. 모르는 요청과 다른 출처는 요청이 있는지조차 알 수 없고, 남은 횟수도 줄지 않는다.
   const good = await proofFor(a, a.code);
-  assert.equal(gate.redeem(DEV, { request: a.body.request, proof: good.proof }).status, 404);
-  assert.equal(gate.redeem(APP, { request: 'nope', proof: good.proof }).status, 404);
+  assert.equal(redeem(DEV, { request: a.body.request, proof: good.proof }).status, 404);
+  assert.equal(redeem(APP, { request: 'nope', proof: good.proof }).status, 404);
   // 틀린 증명: 다른 코드, 다른 요청의 코드, 다른 주소로 부른 페이지(사이에 낀 프로그램), 다른 출처, 다른 범위. 틀릴 때마다 남은 횟수가 준다.
-  assert.deepEqual(gate.redeem(APP, { request: a.body.request, proof: (await proofFor(a, other.code)).proof }), { status: 403, body: { error: 'code', attemptsLeft: 2 } });
-  assert.deepEqual(gate.redeem(APP, { request: a.body.request, proof: (await proofFor(a, a.code, { authority: `127.0.0.1:${PORT + 1}` })).proof }), { status: 403, body: { error: 'code', attemptsLeft: 1 } });
+  assert.deepEqual(redeem(APP, { request: a.body.request, proof: (await proofFor(a, other.code)).proof }), { status: 403, body: { error: 'code', attemptsLeft: 2 } });
+  assert.deepEqual(redeem(APP, { request: a.body.request, proof: (await proofFor(a, a.code, { authority: `127.0.0.1:${PORT + 1}` })).proof }), { status: 403, body: { error: 'code', attemptsLeft: 1 } });
   // 맞는 증명이면 토큰과, 서버도 코드를 안다는 증명이 온다. 사람이 소문자로, 줄표 없이 적어도 된다.
   const typed = await proofFor(a, a.code.toLowerCase().replace('-', ' '));
-  const got = gate.redeem(APP, { request: a.body.request, proof: typed.proof });
+  const got = redeem(APP, { request: a.body.request, proof: typed.proof });
   assert.equal(got.status, 200);
+  assert.ok('token' in got.body);
   assert.match(got.body.token, /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual([got.body.scopes, got.body.expiresAt], [['graph:read', 'db:schema'], '2026-12-24T12:00:00.000Z']);
   assert.equal(got.body.proof, pairingProof(good.key, 'server', good.transcript, got.body.token));
   assert.notEqual(got.body.proof, pairingProof(good.key, 'server', good.transcript, got.body.token + 'x'));
   assert.deepEqual(seen.at(-1), { type: 'paired', origin: APP, scopes: ['graph:read', 'db:schema'], expiresAt: '2026-12-24T12:00:00.000Z' });
   // 한 번만.
-  assert.equal(gate.redeem(APP, { request: a.body.request, proof: good.proof }).status, 404);
+  assert.equal(redeem(APP, { request: a.body.request, proof: good.proof }).status, 404);
 
   // 세 번 틀리면 그 코드는 죽는다. 그 뒤에는 맞는 증명도 통하지 않는다.
-  for (const [origin, authority, scopes] of [[DEV, `127.0.0.1:${PORT}`, ['graph:read', 'db:sample']], [APP, `127.0.0.1:${PORT}`, ['graph:read']], [DEV, `localhost:${PORT}`, ['graph:read']]])
-    assert.equal(gate.redeem(DEV, { request: other.body.request, proof: (await proofFor(other, other.code, { origin, authority, scopes })).proof }).status, 403);
+  for (const [origin, authority, scopes] of [[DEV, `127.0.0.1:${PORT}`, ['graph:read', 'db:sample']], [APP, `127.0.0.1:${PORT}`, ['graph:read']], [DEV, `localhost:${PORT}`, ['graph:read']]] satisfies [string, string, string[]][])
+    assert.equal(redeem(DEV, { request: other.body.request, proof: (await proofFor(other, other.code, { origin, authority, scopes })).proof }).status, 403);
   assert.deepEqual(seen.at(-1), { type: 'locked', origin: DEV });
-  assert.equal(gate.redeem(DEV, { request: other.body.request, proof: (await proofFor(other, other.code, { origin: DEV })).proof }).status, 404);
-  for (const proof of [undefined, 5, '', 'x'.repeat(43)]) assert.equal(gate.redeem(APP, { request: 'none', proof }).status, 404);
+  assert.equal(redeem(DEV, { request: other.body.request, proof: (await proofFor(other, other.code, { origin: DEV })).proof }).status, 404);
+  for (const proof of [undefined, 5, '', 'x'.repeat(43)]) assert.equal(redeem(APP, { request: 'none', proof }).status, 404);
 
   // 토큰: 그 출처에서만, 정확한 값만.
   const bearer = 'Bearer ' + got.body.token;
   assert.deepEqual(gate.session(APP, bearer)?.scopes, ['graph:read', 'db:schema']);
-  for (const [origin, auth] of [[DEV, bearer], [APP, bearer + 'x'], [APP, bearer.slice(0, -1)], [APP, got.body.token], [APP, 'Bearer '], [APP, undefined], [APP, 'Basic ' + got.body.token], [null, bearer]]) assert.equal(gate.session(origin, auth), null, `${origin} ${auth}`);
+  for (const [origin, auth] of [[DEV, bearer], [APP, bearer + 'x'], [APP, bearer.slice(0, -1)], [APP, got.body.token], [APP, 'Bearer '], [APP, undefined], [APP, 'Basic ' + got.body.token], [null, bearer]] as const) assert.equal(gate.session(origin, auth), null, `${origin} ${auth}`);
   // 열두 시간 뒤에는 죽는다.
   clock += TOKEN_HOURS * 3600_000 - 1000;
   assert.ok(gate.session(APP, bearer));
@@ -176,7 +236,7 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   const late = await ask(gate, APP, ['graph:read']);
   const lateProof = (await proofFor(late, late.code)).proof;
   clock += PAIRING.seconds * 1000 + 1;
-  assert.equal(gate.redeem(APP, { request: late.body.request, proof: lateProof }).status, 404);
+  assert.equal(redeem(APP, { request: late.body.request, proof: lateProof }).status, 404);
   assert.deepEqual(seen.at(-1), { type: 'expired', origin: APP });
   assert.deepEqual(gate.counts(), { sessions: 0, pending: 0 });
 
@@ -185,7 +245,9 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   for (let i = 0; i < PAIRING.perOrigin; i++) assert.equal((await held.request(APP, { scopes: ['graph:read'], client: nonce() })).status, 202);
   assert.deepEqual(await held.request(APP, { scopes: ['graph:read'], client: nonce() }), { status: 429, body: { error: 'busy' } });
   assert.equal((await held.request(DEV, { scopes: ['graph:read'], client: nonce() })).status, 202);
-  assert.equal(seen.at(-1).waiting, PAIRING.perOrigin + 1);
+  const latest = seen.at(-1);
+  assert.ok(latest?.type === 'code');
+  assert.equal(latest.waiting, PAIRING.perOrigin + 1);
   for (const origin of [DEV, DEV, STUDIO, STUDIO, STUDIO, 'https://a.example', 'https://a.example', 'https://a.example']) assert.equal((await held.request(origin, { scopes: ['graph:read'], client: nonce() })).status, 202, origin);
   assert.equal(held.counts().pending, PAIRING.pending);
   assert.deepEqual(await held.request('https://b.example', { scopes: ['graph:read'], client: nonce() }), { status: 429, body: { error: 'busy' } });
@@ -202,7 +264,9 @@ test('the gatekeeper gives a token only to the page that proves it knows the cod
   assert.equal((await noisy.request(APP, { scopes: ['graph:read'], client: nonce() })).status, 202);
   // 버리기.
   const again = await ask(gate, DEV, ['graph:read']);
-  const t2 = 'Bearer ' + gate.redeem(DEV, { request: again.body.request, proof: (await proofFor(again, again.code, { origin: DEV })).proof }).body.token;
+  const second = redeem(DEV, { request: again.body.request, proof: (await proofFor(again, again.code, { origin: DEV })).proof });
+  assert.ok('token' in second.body);
+  const t2 = 'Bearer ' + second.body.token;
   assert.equal(gate.revoke(APP, t2), false);
   assert.equal(gate.revoke(DEV, t2), true);
   assert.equal(gate.session(DEV, t2), null);
@@ -247,6 +311,7 @@ test('a request is refused by its Host, then by its Origin; CORS answers name th
   // 기록: 허용 목록에 없는 출처는 바깥에서 온 글이다. 터미널을 조종하는 글자를 찍지 않고, 길이를 자른다.
   await call(p, 'GET', '/v1/status', { origin: 'https://evil\x9b2J\x9b1;1HINJECT' + 'x'.repeat(300) });
   const line = s.logs.at(-1);
+  assert.ok(line);
   assert.match(line, /GET \/v1\/status 403 https:\/\/evil\?2J\?1;1HINJECTx+ \d+ms$/);
   assert.ok(!/[^\x20-\x7e]/.test(line) && line.length < 200, line);
 });
@@ -257,6 +322,7 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   const s = await server(t, project, { db: 'main' });
   const p = s.port;
   const first = await pair(s, APP, ['graph:read']);
+  assert.ok(first.session && first.token && first.code && first.proof);
   assert.equal(first.redeemed.status, 200);
   assert.deepEqual(s.events, [{ type: 'code', origin: APP, scopes: ['graph:read'], code: first.code, seconds: PAIRING.seconds, waiting: 1 }, { type: 'paired', origin: APP, scopes: ['graph:read'], expiresAt: first.redeemed.json.expiresAt }]);
   // 코드는 HTTP로 오가지 않는다: 어느 응답에도 없다.
@@ -265,8 +331,8 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   const token = first.token;
   // 사람이 코드를 적지 않으면(또는 틀리게 적으면) 토큰이 없다. 세 번 틀리면 그 요청은 끝난다.
   const wrong = await pair(s, DEV, ['graph:read', 'db:schema', 'db:sample'], { code: 'AAAAA-AAAAA' });
-  assert.deepEqual([wrong.redeemed.status, wrong.redeemed.json, wrong.token, wrong.error.reason], [403, { error: 'code', attemptsLeft: 2 }, undefined, 'stopped']);
-  assert.deepEqual(s.events.findLast((e) => e.type === 'code').scopes, ['graph:read', 'db:schema', 'db:sample']);
+  assert.deepEqual([wrong.redeemed.status, wrong.redeemed.json, wrong.token, wrong.error?.reason], [403, { error: 'code', attemptsLeft: 2 }, undefined, 'stopped']);
+  assert.deepEqual(s.events.findLast((e) => e.type === 'code')?.scopes, ['graph:read', 'db:schema', 'db:sample']);
   for (const left of [1, 0]) assert.deepEqual((await call(p, 'POST', '/v1/pair/token', { origin: DEV, body: { request: wrong.asked.json.request, proof: wrong.proof } })).json, { error: 'code', attemptsLeft: left });
   assert.deepEqual(s.events.at(-1), { type: 'locked', origin: DEV });
   assert.equal((await call(p, 'POST', '/v1/pair/token', { origin: DEV, body: { request: wrong.asked.json.request, proof: wrong.proof } })).status, 404);
@@ -276,11 +342,13 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
 
   // 틀린 코드를 세 번 적으면 함수가 그만둔다(코드가 틀렸다고 알린다). 서버가 남은 횟수를 뭐라고 하든 세 번까지만 낸다.
   const thrice = await pagePair({ call, origin: DEV, port: p, scopes: ['graph:read'], codes: () => 'BBBBB-BBBBB' });
-  assert.deepEqual([thrice.error.reason, thrice.exchanges.filter((x) => x.path === '/v1/pair/token').map((x) => x.json.attemptsLeft)], ['code', [2, 1, 0]]);
+  assert.ok('error' in thrice);
+  assert.deepEqual([thrice.error?.reason, thrice.exchanges.filter((x) => x.path === '/v1/pair/token').map((x) => x.json?.attemptsLeft)], ['code', [2, 1, 0]]);
   // 받은 토큰은 짝지은 그 주소로만 간다: 돌려받은 fetch는 경로만 받는다.
+  const { session } = first;
   assert.deepEqual([first.session.address, first.session.scopes], [`http://127.0.0.1:${p}`, ['graph:read']]);
   assert.equal((await first.session.fetch('/v1/status')).status, 200);
-  for (const path of ['http://evil.example/v1/status', '//evil.example/v1/status', 'v1/status', `http://localhost:${p}/v1/status`]) assert.throws(() => first.session.fetch(path), TypeError, path);
+  for (const path of ['http://evil.example/v1/status', '//evil.example/v1/status', 'v1/status', `http://localhost:${p}/v1/status`]) assert.throws(() => session.fetch(path), TypeError, path);
   assert.deepEqual(first.exchanges.map((x) => x.host), [`127.0.0.1:${p}`, `127.0.0.1:${p}`, `127.0.0.1:${p}`]);
 
   // 토큰이 없거나, 틀렸거나, 다른 출처에서 쓰면 401. 답은 모두 같다.
@@ -291,7 +359,7 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   }
   assert.equal((await call(p, 'POST', '/v1/query', { origin: APP, token, body: q })).status, 200);
   // 범위: graph:read만 받은 토큰은 DB를 읽지 못한다.
-  for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'book' }]]) {
+  for (const [method, path, body] of [['GET', '/v1/db/schema'], ['POST', '/v1/db/sample', { table: 'book' }]] as const) {
     const r = await call(p, method, path, { origin: APP, token, body });
     assert.deepEqual([r.status, r.json], [403, { error: 'scope', needs: path === '/v1/db/schema' ? 'db:schema' : 'db:sample' }]);
   }
@@ -316,6 +384,7 @@ test('pairing over HTTP: the code appears only at the terminal, the page proves 
   assert.equal((await call(p, 'POST', '/v1/query', { origin: APP, token, body: q })).status, 401);
   // 기록에는 토큰이 없고, 요청한 주소와 결과와 출처만 있다.
   const logs = s.logs.join('\n');
+  assert.ok(dbOnly.token);
   for (const secret of [token, dbOnly.token, first.proof, normalizeCode(first.code), first.code, 'ASK']) assert.ok(!logs.includes(secret));
   assert.match(logs, /POST \/v1\/query 401 https:\/\/workspace\.axioth\.com \d+ms/);
 });
@@ -325,7 +394,7 @@ test('query answers reads within its limits, says which load answered, and refus
   const load = await makeLoad(project, { model: MODEL, data: DATA });
   const s = await server(t, project);
   const { token } = await pair(s, APP);
-  const query = (body) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body });
+  const query = (body: unknown) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body });
 
   const all = await query({ query: `SELECT ?b WHERE { ?b a <${E}Book> } ORDER BY ?b` });
   assert.equal(all.status, 200);
@@ -363,7 +432,7 @@ test('query answers reads within its limits, says which load answered, and refus
   assert.deepEqual([broken.status, broken.json.error], [400, 'failed']);
 
   // 근거와 모델 요약.
-  const iri = (n) => ({ type: 'uri', value: n.includes(':') ? n : E + n });
+  const iri = (n: string) => ({ type: 'uri', value: n.includes(':') ? n : E + n });
   const why = await call(s.port, 'POST', '/v1/explain', { origin: APP, token, body: { s: iri('n1'), p: iri('http://www.w3.org/1999/02/22-rdf-syntax-ns#type'), o: iri('Book') } });
   assert.deepEqual([why.status, why.json.asserted, why.json.derived, why.json.derivations.map((d) => [d.rule, d.axiom.text, d.premises.map((x) => x.derived)]).sort(), why.json.load.id], [200, false, true, [['cax-sco', 'Novel ⊑ Book', [false]], ['prp-rng', 'range(wrote) = Book', [false]]], load.id]);
   for (const body of [{ s: iri('n1'), p: iri('p') }, { s: { type: 'bnode', value: 'b' }, p: iri('p'), o: iri('o') }, { s: { type: 'literal', value: 'x' }, p: iri('p'), o: iri('o') }, { s: 'n1', p: 'p', o: 'o' },
@@ -392,7 +461,7 @@ test('a query that runs past the time limit is cut off by ending the worker, and
   await makeLoad(project, { model: MODEL, data, profile: 'none' });
   const s = await server(t, project, { queryTimeout: 1 });
   const { token } = await pair(s, APP);
-  const query = (sparql) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: sparql } });
+  const query = (sparql: string) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: sparql } });
   assert.equal((await query('ASK { ?s ?p ?o }')).status, 200);
   // 세 무리를 서로 곱하는 질의: 끝나지 않는다.
   const started = Date.now();
@@ -418,11 +487,11 @@ test('when the pointer moves, queries keep being answered and the answers move t
   assert.deepEqual([(await query()).status, (await query()).json.error], [409, 'no_load']);
   assert.equal((await call(none.port, 'GET', '/v1/status', { origin: APP, token })).json.load, null);
 
-  const rows = (n) => Array.from({ length: n }, (_, i) => `:s${i} :v ${i} .`).join(' ');
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => `:s${i} :v ${i} .`).join(' ');
   const a = await makeLoad(project, { model: MODEL, data: rows(3000), profile: 'none' });
   assert.deepEqual([(await query()).json.rows[0].n.value, (await query()).json.load.id], ['3000', a.id]);
   // 새 적재본을 만들어 포인터를 옮기는 동안 계속 묻는다.
-  const answers = [];
+  const answers: [number, string | undefined, string | undefined][] = [];
   let asking = true;
   const loop = (async () => { while (asking) { const r = await query(); answers.push([r.status, r.json.rows?.[0].n.value, r.json.load?.id]); await new Promise((x) => setTimeout(x, 5)); } })();
   // 표본이고, 추론이 상한에 걸린 적재본.
@@ -461,26 +530,27 @@ test('the default port moves to the next free one; a port asked for by number is
   await assert.rejects(startServer({ root: project, port: first.port }), new RegExp(`포트 ${first.port}는 쓰이고 있습니다`));
   // 다른 프로그램이 쓰는 포트도 마찬가지다.
   const other = createServer().listen(0, '127.0.0.1');
-  await new Promise((r) => other.once('listening', r));
-  t.after(() => other.close());
-  await assert.rejects(startServer({ root: project, port: other.address().port }), /쓰이고 있습니다/);
+  await new Promise<void>((r) => other.once('listening', r));
+  t.after(() => { other.close(); });
+  await assert.rejects(startServer({ root: project, port: listeningPort(other) }), /쓰이고 있습니다/);
   // 이 컴퓨터의 다른 주소로는 닿지 않는다(127.0.0.1에만 열었다).
   assert.equal(first.origins.includes('*'), false);
 });
 
 /** 사이에 낀 프로그램: 받은 요청을 진짜 서버로 그대로 넘기고(Host만 진짜 주소로 고친다), 오간 것을 모두 적어 둔다. */
-async function relay(t, target) {
-  const seen = [];
+async function relay(t: TestContext, target: number) {
+  const seen: { path: string; request: string; status: number; response: string }[] = [];
   const fake = createHttpServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
+    assert.ok(req.method && req.url);
     const r = await call(target, req.method, req.url, { origin: req.headers.origin, body: body || undefined, headers: req.headers.authorization ? { authorization: req.headers.authorization } : {} });
     seen.push({ path: req.url, request: body, status: r.status, response: r.text });
     res.writeHead(r.status, { 'content-type': 'application/json', ...(r.headers['access-control-allow-origin'] ? { 'access-control-allow-origin': r.headers['access-control-allow-origin'] } : {}) }).end(r.text);
   });
-  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  t.after(() => fake.close());
-  return { port: fake.address().port, seen };
+  await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
+  t.after(() => { fake.close(); });
+  return { port: listeningPort(fake), seen };
 }
 
 test('a program sitting between the page and the server gets no token: the reviewed relay attack fails, and so does a server that does not know the code', async (t) => {
@@ -495,10 +565,11 @@ test('a program sitting between the page and the server gets no token: the revie
   // 진짜 서버는 코드를 띄웠고(요청은 넘어왔다), 사람은 그 코드를 적었다. 그래도 토큰은 나오지 않는다:
   // 페이지의 증명은 페이지가 부른 주소(가짜의 포트)에 묶여 있고, 진짜 서버는 자기 주소에 대한 증명만 받는다.
   assert.equal(real.events.filter((e) => e.type === 'code').length, 1);
-  assert.deepEqual([victim.redeemed.status, victim.redeemed.json, victim.token, victim.error.reason], [403, { error: 'code', attemptsLeft: 0 }, undefined, 'code']);
+  assert.deepEqual([victim.redeemed.status, victim.redeemed.json, victim.token, victim.error?.reason], [403, { error: 'code', attemptsLeft: 0 }, undefined, 'code']);
   assert.deepEqual(fake.seen.map((x) => [x.path, x.status]), [['/v1/pair', 202], ['/v1/pair/token', 403], ['/v1/pair/token', 403], ['/v1/pair/token', 403]]);
   // 가짜가 본 것: 요청 번호, 서버의 임의 값, salt, 페이지의 증명. 코드와 토큰은 없다.
   const captured = fake.seen.map((x) => x.request + x.response).join('\n');
+  assert.ok(victim.code);
   assert.ok(!captured.includes(normalizeCode(victim.code)) && !captured.includes(victim.code) && !/"token"/.test(captured));
   // 가짜가 엿본 증명을 진짜에 직접 내 봐도 통하지 않는다. 그 증명은 다른 주소에 대한 것이고, 코드는 이미 죽었다.
   assert.equal((await call(real.port, 'POST', '/v1/pair/token', { origin: STUDIO, body: { request: victim.asked.json.request, proof: victim.proof } })).status, 404);
@@ -515,8 +586,8 @@ test('a program sitting between the page and the server gets no token: the revie
 });
 
 /** 코드를 모르는 가짜 서버. 첫 답(answer)을 마음대로 꾸미고, 토큰을 달라는 요청에는 지어낸 토큰과 증명을 준다. 받은 것은 적어 둔다. */
-async function liar(t, first) {
-  const got = [];
+async function liar(t: TestContext, first: object) {
+  const got: { path?: string; body: Record<string, string> }[] = [];
   const s = createHttpServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -526,9 +597,9 @@ async function liar(t, first) {
       : { token: randomBytes(32).toString('base64url'), scopes: ['graph:read'], expiresAt: new Date().toISOString(), proof: randomBytes(32).toString('base64url') };
     res.writeHead(req.url === '/v1/pair' ? 202 : 200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
   });
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  t.after(() => s.close());
-  return { port: s.address().port, got, answers: () => got };
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  t.after(() => { s.close(); });
+  return { port: listeningPort(s), got, answers: () => got };
 }
 
 test('the page function leaves no way to break the three conditions the defence rests on: the dialled address, the fixed key derivation, the server proof', async (t) => {
@@ -536,94 +607,100 @@ test('the page function leaves no way to break the three conditions the defence 
   await makeLoad(project, { model: MODEL, data: DATA });
   const real = await server(t, project);
   const fake = await relay(t, real.port);
-  const code = () => real.events.findLast((e) => e.type === 'code').code;
+  const code = () => { const event = real.events.findLast((e) => e.type === 'code'); assert.ok(event); return event.code; };
   /** 페이지의 fetch 노릇: Origin을 붙여 보낸다. 보낸 주소를 적어 둔다. */
-  const dialled = [];
-  const fetch = async (url, init = {}) => { const u = new URL(url); dialled.push(u.host); const r = await call(Number(u.port), init.method, u.pathname, { origin: STUDIO, body: init.body }); return { status: r.status, json: async () => r.json }; };
+  const dialled: string[] = [];
+  const fetch: typeof globalThis.fetch = async (url, init = {}) => { const u = new URL(url instanceof Request ? url.url : url); dialled.push(u.host); const r = await call(Number(u.port), init.method ?? 'GET', u.pathname, { origin: STUDIO, body: init.body }); return new Response(r.text || null, { status: r.status }); };
 
   // 조건 1(재검토 A-1): 가짜를 거치면서 증명에는 진짜 주소를 넣는 페이지는 뚫렸다. 이 함수로는 그렇게 부를 수 없다.
   // 주소를 줄 자리는 포트 번호 하나뿐이고, 요청과 증명이 그 번호에서 만든 같은 주소를 쓴다. 다른 이름으로 주소를 건네도 쓰이지 않는다.
-  const tricked = pairWithLocal({ port: fake.port, authority: `127.0.0.1:${real.port}`, address: `http://127.0.0.1:${real.port}`, host: `127.0.0.1:${real.port}`, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code });
+  const attempt = { port: fake.port, authority: `127.0.0.1:${real.port}`, address: `http://127.0.0.1:${real.port}`, host: `127.0.0.1:${real.port}`, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code };
+  const tricked = pairWithLocal(attempt);
   await assert.rejects(tricked, (e) => e instanceof PairingError && e.reason === 'code');
   assert.deepEqual([...new Set(dialled)], [`127.0.0.1:${fake.port}`]);
   assert.ok(!real.events.some((e) => e.type === 'paired'));
   // 가짜가 본 증명은 가짜의 주소에 대한 것이다: 진짜 주소로 계산한 증명과 다르다(진짜 주소의 것이었다면 진짜 서버가 받았을 것이다).
-  const asked = JSON.parse(fake.seen[0].response), sent = JSON.parse(fake.seen[0].request);
+  const asked: { request: string; salt: string; server: string } = JSON.parse(fake.seen[0].response);
+  const sent: { client: string } = JSON.parse(fake.seen[0].request);
   const key = pbkdf2Sync(normalizeCode(code()), Buffer.from(asked.salt, 'base64url'), PAIR_KDF.iterations, 32, 'sha256');
-  const proofAt = (port, k = key) => createHmac('sha256', k).update('client\n' + pairingTranscript({ origin: STUDIO, authority: `127.0.0.1:${port}`, request: asked.request, client: sent.client, server: asked.server, scopes: ['graph:read'] })).digest('base64url');
+  const proofAt = (port: number, k = key) => createHmac('sha256', k).update('client\n' + pairingTranscript({ origin: STUDIO, authority: `127.0.0.1:${port}`, request: asked.request, client: sent.client, server: asked.server, scopes: ['graph:read'] })).digest('base64url');
   assert.deepEqual(fake.seen.slice(1).map((x) => JSON.parse(x.request).proof), [proofAt(fake.port), proofAt(fake.port), proofAt(fake.port)]);
   assert.notEqual(proofAt(fake.port), proofAt(real.port));
   // 이름으로는 부를 수 없다: localhost(::1로 풀려 다른 프로그램에 닿을 수 있다), 주소 글, 범위를 벗어난 수.
   for (const port of ['localhost', `localhost:${real.port}`, `127.0.0.1:${real.port}`, `http://127.0.0.1:${real.port}`, String(real.port), 80, 70000, 1.5, null, {}])
-    await assert.rejects(pairWithLocal({ port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'port', String(port));
+    await assert.rejects(pairWithLocal({ port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code }), (e) => e instanceof PairingError && e.reason === 'port', String(port));
   assert.deepEqual([serveAuthority(17880), CLIENT_PORT, DEFAULT_PORT], ['127.0.0.1:17880', 17880, 17880]);
   assert.throws(() => serveAuthority('localhost:17880'), PairingError);
 
   // 조건 2(재검토 A-2): 가짜 서버가 반복 수 1을 부르면 증명을 엿본 쪽이 코드를 빨리 맞춰 본다. 이 함수는 응답의 계산을 쓰지 않는다:
   // 반복 수는 버전에 묶인 상수라, 가짜가 무엇을 부르든 페이지가 내는 증명은 60만 번으로 만든 열쇠의 것이다.
   const cheap = await liar(t, { kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 1 }, iterations: 1 });
-  await assert.rejects(pairWithLocal({ port: cheap.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'server');
+  await assert.rejects(pairWithLocal({ port: cheap.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e instanceof PairingError && e.reason === 'server');
   const [knock] = cheap.got;
   assert.deepEqual(cheap.got.map((x) => x.path), ['/v1/pair', '/v1/pair/token']);
   // 가짜가 아는 값(자기가 준 salt와 임의 값)으로 견준다: 1번으로 만든 열쇠의 증명이 아니고, 60만 번으로 만든 열쇠의 증명이다.
   const again = await liar(t, { request: 'R'.repeat(22), server: 'S'.repeat(43), salt: Buffer.alloc(16, 7).toString('base64url'), kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 1 } });
-  await assert.rejects(pairWithLocal({ port: again.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'server');
-  const made = (iterations) => createHmac('sha256', pbkdf2Sync('ABCDE23456', Buffer.alloc(16, 7), iterations, 32, 'sha256'))
+  await assert.rejects(pairWithLocal({ port: again.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e instanceof PairingError && e.reason === 'server');
+  const made = (iterations: number) => createHmac('sha256', pbkdf2Sync('ABCDE23456', Buffer.alloc(16, 7), iterations, 32, 'sha256'))
     .update('client\n' + pairingTranscript({ origin: STUDIO, authority: `127.0.0.1:${again.port}`, request: 'R'.repeat(22), server: 'S'.repeat(43), client: again.got[0].body.client, scopes: ['graph:read'] })).digest('base64url');
   assert.equal(again.got[1].body.proof, made(600_000));
   assert.notEqual(again.got[1].body.proof, made(1));
   // 다른 버전을 말하는 상대(약한 계산의 옛 버전으로 끌어내리려는 것)에게는 증명을 내지 않는다. 답의 꼴이 다른 상대에게도 그렇다.
   for (const first of [{ version: 'axioth-pair/0' }, { version: undefined }, { salt: 'not base64 !' }, { server: 'a\nb'.padEnd(30, 'x') }, { request: 5 }]) {
     const other = await liar(t, first);
-    await assert.rejects(pairWithLocal({ port: other.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e.reason === 'version', JSON.stringify(first));
+    await assert.rejects(pairWithLocal({ port: other.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e instanceof PairingError && e.reason === 'version', JSON.stringify(first));
     assert.deepEqual(other.got.map((x) => x.path), ['/v1/pair']);
   }
   // 페이지는 버전을 말하고 청한다. 응답이 돌려준 범위가 아니라 자기가 청한 범위를 증명에 넣는다.
   assert.equal(knock.body.version, PAIR_VERSION);
   const widened = await liar(t, { scopes: ['graph:read', 'db:schema', 'db:sample'] });
-  const w = await pairWithLocal({ port: widened.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).catch((e) => e);
+  const w = await pairWithLocal({ port: widened.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).catch((e: unknown) => e);
+  assert.ok(w instanceof PairingError);
   assert.equal(w.reason, 'server');
 
   // 조건 3: 서버의 증명이 맞아야만 토큰이 돌아온다. 가짜가 준 토큰은 어디로도 돌아오지 않는다(함수는 던질 뿐이다).
   const plain = await liar(t, {});
-  const outcome = await pairWithLocal({ port: plain.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).then((v) => ({ value: v }), (e) => ({ error: e }));
+  const outcome = await pairWithLocal({ port: plain.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }).then((v) => ({ value: v }), (e: unknown) => ({ error: e, value: undefined }));
+  assert.ok('error' in outcome && outcome.error instanceof PairingError);
   assert.deepEqual([outcome.value, outcome.error.reason, Object.keys(outcome.error).sort()], [undefined, 'server', ['name', 'reason']]);
   assert.ok(!JSON.stringify(outcome.error).includes('token') || !/[A-Za-z0-9_-]{43}/.test(outcome.error.message));
 
   // 그 밖의 잘못: 답하는 프로그램이 없음, 허용되지 않은 출처, 모르는 범위, 출처를 알 수 없음.
-  const free = await new Promise((resolve) => { const probe = createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
-  await assert.rejects(pairWithLocal({ port: free, scopes: ['graph:read'], origin: STUDIO, fetch: () => Promise.reject(new Error('ECONNREFUSED')), readCode: code }), (e) => e.reason === 'unreachable');
-  const evil = async (url, init) => { const u = new URL(url); const r = await call(Number(u.port), init.method, u.pathname, { origin: 'https://evil.example', body: init.body }); return { status: r.status, json: async () => r.json }; };
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: 'https://evil.example', fetch: evil, readCode: code }), (e) => e.reason === 'refused' && e.status === 403 && e.error === 'origin');
+  const free = await new Promise<number>((resolve) => { const probe = createServer().listen(0, '127.0.0.1', () => { const port = listeningPort(probe); probe.close(() => resolve(port)); }); });
+  await assert.rejects(pairWithLocal({ port: free, scopes: ['graph:read'], origin: STUDIO, fetch: () => Promise.reject(new Error('ECONNREFUSED')), readCode: code }), (e) => e instanceof PairingError && e.reason === 'unreachable');
+  const evil: typeof globalThis.fetch = async (url, init = {}) => { const u = new URL(url instanceof Request ? url.url : url); const r = await call(Number(u.port), init.method ?? 'GET', u.pathname, { origin: 'https://evil.example', body: init.body }); return new Response(r.text || null, { status: r.status }); };
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: 'https://evil.example', fetch: evil, readCode: code }), (e) => e instanceof PairingError && e.reason === 'refused' && e.status === 403 && e.error === 'origin');
   // DB를 열지 않는 서버에 db 범위를 청하면 거절이고, 터미널에는 아무것도 뜨지 않는다.
   const before = real.events.length;
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read', 'db:sample'], origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'refused' && e.status === 400 && e.error === 'scopes');
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read', 'db:sample'], origin: STUDIO, fetch, readCode: code }), (e) => e instanceof PairingError && e.reason === 'refused' && e.status === 400 && e.error === 'scopes');
   assert.equal(real.events.length, before);
-  for (const scopes of [[], ['graph:write'], 'graph:read', undefined]) await assert.rejects(pairWithLocal({ port: real.port, scopes, origin: STUDIO, fetch, readCode: code }), (e) => e.reason === 'scopes');
-  for (const origin of [undefined, '', 'null']) await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin, fetch, readCode: code }), (e) => e.reason === 'origin');
+  for (const scopes of [[], ['graph:write'], 'graph:read', undefined]) await assert.rejects(pairWithLocal({ port: real.port, scopes, origin: STUDIO, fetch, readCode: code }), (e) => e instanceof PairingError && e.reason === 'scopes');
+  for (const origin of [undefined, '', 'null']) await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin, fetch, readCode: code }), (e) => e instanceof PairingError && e.reason === 'origin');
   // 답하지 않는 상대는 정한 시간에 끝난다(fetch가 끊는 신호를 모르는 것이어도). 부른 쪽이 그만두게 할 수도 있다.
-  const silent = () => new Promise(() => {});
+  const silent = () => new Promise<never>(() => {});
   const started = Date.now();
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, timeoutMs: 150 }), (e) => e.reason === 'timeout');
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, timeoutMs: 150 }), (e) => e instanceof PairingError && e.reason === 'timeout');
   assert.ok(Date.now() - started < 2000);
-  const hung = { status: 202, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel: async () => {} }) } };
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => hung, readCode: code, timeoutMs: 150 }), (e) => e.reason === 'timeout');
+  const hung = new Response(new ReadableStream<Uint8Array>(), { status: 202 });
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => hung, readCode: code, timeoutMs: 150 }), (e) => e instanceof PairingError && e.reason === 'timeout');
   const stopper = new AbortController();
   setTimeout(() => stopper.abort(), 50);
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, signal: stopper.signal }), (e) => e.reason === 'aborted');
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code, signal: AbortSignal.abort() }), (e) => e.reason === 'aborted');
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: silent, readCode: code, signal: stopper.signal }), (e) => e instanceof PairingError && e.reason === 'aborted');
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: code, signal: AbortSignal.abort() }), (e) => e instanceof PairingError && e.reason === 'aborted');
   // 끝없이 보내는 답은 정한 크기까지만 읽고 버린다(정해진 꼴이 아닌 답이다).
   let flooded = 0;
-  const flood = { status: 202, body: { getReader: () => ({ read: async () => { flooded += 65536; return { done: false, value: new Uint8Array(65536).fill(32) }; }, cancel: async () => {} }) } };
-  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => flood, readCode: code }), (e) => e.reason === 'version');
+  const flood = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) { flooded += 65536; controller.enqueue(new Uint8Array(65536).fill(32)); },
+  }, { highWaterMark: 0 }), { status: 202 });
+  await assert.rejects(pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async () => flood, readCode: code }), (e) => e instanceof PairingError && e.reason === 'version');
   assert.ok(flooded <= PAIR_LIMITS.maxBytes + 65536, String(flooded));
   // salt가 글자는 맞는데 풀리지 않는 꼴이어도 같은 종류의 오류다(다른 예외가 새지 않는다).
   const badSalt = await liar(t, { salt: 'A'.repeat(17) });
   await assert.rejects(pairWithLocal({ port: badSalt.port, scopes: ['graph:read'], origin: STUDIO, fetch, readCode: () => 'ABCDE-23456' }), (e) => e instanceof PairingError && e.reason === 'version');
   assert.deepEqual(badSalt.got.map((x) => x.path), ['/v1/pair']);
   // 제대로 부르면 된다. 돌려받은 fetch는 부른 쪽의 머리를 지킨다: 객체로 주든 Headers로 주든.
-  const ok = await pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async (url, init = {}) => { const u = new URL(url); const h = new Headers(init.headers ?? {}); const r = await call(Number(u.port), init.method ?? 'GET', u.pathname, { origin: STUDIO, body: init.body, headers: Object.fromEntries(h) }); return { status: r.status, json: async () => r.json }; }, readCode: code });
-  for (const headers of [{ 'content-type': 'application/json' }, new Headers({ 'content-type': 'application/json' }), [['content-type', 'application/json']]]) {
+  const ok = await pairWithLocal({ port: real.port, scopes: ['graph:read'], origin: STUDIO, fetch: async (url, init = {}) => { const u = new URL(url instanceof Request ? url.url : url); const h = new Headers(init.headers ?? {}); const r = await call(Number(u.port), init.method ?? 'GET', u.pathname, { origin: STUDIO, body: init.body, headers: Object.fromEntries(h) }); return new Response(r.text || null, { status: r.status }); }, readCode: code });
+  for (const headers of [{ 'content-type': 'application/json' }, new Headers({ 'content-type': 'application/json' }), [['content-type', 'application/json']]] satisfies HeadersInit[]) {
     const r = await ok.fetch('/v1/query', { method: 'POST', headers, body: JSON.stringify({ query: 'ASK { ?s ?p ?o }' }) });
     assert.deepEqual([r.status, (await r.json()).value], [200, true]);
   }
@@ -635,20 +712,25 @@ test('the command refuses to open on other addresses, shows the code only at the
   const { project, env } = sandbox(t);
   await makeLoad(project, { model: MODEL, data: DATA });
   writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ db: 'main' }));
-  const run = (args) => new Promise((resolve) => { const c = spawn(process.execPath, [bin, 'serve', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }); let err = ''; c.stderr.on('data', (d) => { err += d; }); c.on('exit', (code) => resolve({ code, err })); });
+  const run = (args: string[]) => new Promise<{ code: number | null; err: string }>((resolve) => { const c = spawn(process.execPath, [bin, 'serve', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] }); let err = ''; c.stderr.on('data', (d) => { err += d; }); c.on('exit', (code) => resolve({ code, err })); });
   for (const [args, message] of [[['--host', '0.0.0.0'], /이 컴퓨터\(127\.0\.0\.1\)에만 엽니다\. 0\.0\.0\.0에는 열지 않습니다/], [['--allow-origin', '*'], /출처는 https/], [['--allow-origin', 'http://example.com'], /http는 이 컴퓨터/],
-    [['--port', '80'], /--port는 1024에서/], [['--query-timeout', '0'], /--query-timeout/]]) {
+    [['--port', '80'], /--port는 1024에서/], [['--query-timeout', '0'], /--query-timeout/]] satisfies [string[], RegExp][]) {
     const r = await run(args);
     assert.equal(r.code, 1, args.join(' '));
     assert.match(r.err, message);
   }
   /** 명령을 띄우고, 화면에 찍히는 것을 모은다. 입력은 닫혀 있다: 터미널에서 답할 것이 없다. */
-  const start = (args) => {
+  const start = (args: string[]) => {
     const child = spawn(process.execPath, [bin, 'serve', ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    t.after(() => child.kill('SIGKILL'));
-    const screen = { child, out: '' };
+    t.after(() => { child.kill('SIGKILL'); });
+    const screen = { child, out: '', until: async (pattern: RegExp): Promise<RegExpMatchArray> => {
+      for (let i = 0; i < 400 && !pattern.test(screen.out); i++) await new Promise((r) => setTimeout(r, 25));
+      assert.match(screen.out, pattern);
+      const match = screen.out.match(pattern);
+      assert.ok(match);
+      return match;
+    } };
     child.stdout.on('data', (d) => { screen.out += d; });
-    screen.until = async (pattern) => { for (let i = 0; i < 400 && !pattern.test(screen.out); i++) await new Promise((r) => setTimeout(r, 25)); assert.match(screen.out, pattern); return screen.out.match(pattern); };
     return screen;
   };
   const tty = start(['--port', String(18000 + Math.floor(Math.random() * 2000)), '--allow-origin', DEV]);
@@ -659,6 +741,7 @@ test('the command refuses to open on other addresses, shows the code only at the
   assert.doesNotMatch(tty.out, /경고/);
   // 페이지가 연결을 청하면 터미널에 출처, 범위, 코드가 뜬다. 사람은 그 코드를 페이지에 적는다(여기서는 화면에서 읽어 온다).
   const done = await pagePair({ call, origin: DEV, port, scopes: ['graph:read', 'db:sample'], codes: async () => (await tty.until(/연결 요청: http:\/\/127\.0\.0\.1:3178\n  범위   graph:read  그래프 읽기.*\n  범위   db:sample  DB의 표본 행\(행의 값이 페이지로 갑니다\)\n  코드   ([2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5})\n  내가 연 페이지가 청한 것이면 이 코드를 페이지에 입력하세요\..*\n  120초 동안, 3번까지만 통합니다\. 청한 적이 없으면 아무것도 하지 마세요\.\n/))[1] });
+  assert.ok('token' in done && done.redeemed && done.proof);
   assert.equal(done.redeemed.status, 200, JSON.stringify(done.redeemed?.json));
   await tty.until(/연결됨: http:\/\/127\.0\.0\.1:3178 \(graph:read, db:sample\)\. \d{4}-\d\d-\d\dT/);
   assert.equal((await call(port, 'POST', '/v1/query', { origin: DEV, token: done.token, body: { query: 'ASK { ?s ?p ?o }' } })).json.value, true);
@@ -694,18 +777,18 @@ test('the command refuses to open on other addresses, shows the code only at the
 
 test('every graph answer names the model and mapping files the load was made from, so a page can compare them with the project', async (t) => {
   const { project } = sandbox(t);
-  const onto = (date) => `<http://e/o> a owl:Ontology ;\n  dcterms:created "${date}"^^xsd:date .\n`;
+  const onto = (date: string) => `<http://e/o> a owl:Ontology ;\n  dcterms:created "${date}"^^xsd:date .\n`;
   const model = { path: 'ontology/shop.ttl', kind: 'ontology', text: PREFIXES + '@prefix dcterms: <http://purl.org/dc/terms/> .\n' + onto('2026-12-21') + MODEL };
   const mapping = { path: 'mappings/shop.r2rml.ttl', text: '# mapping' };
   await makeLoad(project, { model: [model], mappings: [mapping], data: DATA });
   const s = await server(t, project);
   const { token } = await pair(s, APP);
-  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
   const want = {
     mappings: [{ path: mapping.path, sha256: sha(mapping.text), contentHash: await contentHash(mapping.text) }],
     model: [{ path: model.path, sha256: sha(model.text), contentHash: await contentHash(model.text) }],
   };
-  const get = async (path) => (await call(s.port, 'GET', path, { origin: APP, token })).json;
+  const get = async <Path extends '/v1/status' | '/v1/loads'>(path: Path) => (await call(s.port, 'GET', path, { origin: APP, token })).json;
   assert.deepEqual((await get('/v1/status')).load.files, want);
   assert.deepEqual((await get('/v1/loads')).loads[0].files, want);
   assert.deepEqual((await call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: 'ASK {}' } })).json.load.files, want);
@@ -722,7 +805,7 @@ test('what an old load did not record is null, not empty, and a path never shows
   assert.deepEqual(describe(base).files, { mappings: null, model: null });
   assert.deepEqual(describe({ ...base, mappings: [{ path: 'm.ttl', sha256: 'aa' }], model: { files: [] } }).files, { mappings: [{ path: 'm.ttl', sha256: 'aa', contentHash: null }], model: [] });
   const paths = ['/home/kim/shop/m.ttl', 'C:\\Users\\kim\\m.ttl', 'C:m.ttl', '\\\\PC-KIM\\share\\m.ttl', '../kim/m.ttl', 'mappings/../../kim/m.ttl', 'mappings/m.ttl', 'a..b/m.ttl'];
-  assert.deepEqual(describe({ ...base, mappings: paths.map((path) => ({ path, sha256: 'aa' })) }).files.mappings.map((f) => f.path), ['m.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'mappings/m.ttl', 'a..b/m.ttl']);
+  assert.deepEqual(describe({ ...base, mappings: paths.map((path) => ({ path, sha256: 'aa' })) }).files.mappings?.map((f) => f.path), ['m.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'm.ttl', 'mappings/m.ttl', 'a..b/m.ttl']);
 });
 
 test('status tells a connection that may read the graph which base IRI and inference settings the load was made with', async (t) => {
@@ -731,7 +814,7 @@ test('status tells a connection that may read the graph which base IRI and infer
   await makeLoad(project, { model: MODEL, data: DATA, inference, base: 'https://example.org/data/' });
   const s = await server(t, project, { db: 'main', llm: { commands: {} } });
   const { token } = await pair(s, APP);
-  const get = async (path, options) => (await call(s.port, 'GET', path, { origin: APP, token, ...options })).json;
+  const get = async <Path extends '/v1/status' | '/v1/loads'>(path: Path, options?: CallOptions) => (await call(s.port, 'GET', path, { origin: APP, token, ...options })).json;
   const { load } = await get('/v1/status');
   assert.equal(load.base, 'https://example.org/data/');
   assert.deepEqual([load.inference.rules.inverse, load.inference.rules.subclass, load.inference.exclude, load.inference.maxDerived], [false, true, [E + 'title'], 5000]);
@@ -745,10 +828,10 @@ test('status tells a connection that may read the graph which base IRI and infer
 });
 
 test('status never gives a base that is a place on this computer or holds a password', () => {
-  const of = (base, exclude = []) => describeSettings({ base, inference: { profile: 'rdfs', rules: { subclass: true }, exclude, maxDerived: 1 } });
+  const of = (base: string | undefined, exclude: string[] = []) => describeSettings({ base, inference: { profile: 'rdfs', rules: { subclass: true }, exclude, maxDerived: 1 } });
   for (const base of ['https://example.org/data/', 'http://e/#', 'urn:shop:', 'tag:e,2026:x/']) assert.equal(of(base).base, base);
   for (const base of ['file:///home/kim/shop/', 'postgres://kim:pw@10.0.0.1/shop', 'https://kim:pw@example.org/', 'C:\\Users\\kim', undefined]) assert.equal(of(base).base, null, String(base));
-  assert.deepEqual(of('urn:x:', ['http://e/a', 'file:///home/kim/a']).inference.exclude, ['http://e/a', null]);
+  assert.deepEqual(of('urn:x:', ['http://e/a', 'file:///home/kim/a']).inference?.exclude, ['http://e/a', null]);
   // 옛 적재본: 적어 두지 않은 것은 null이다.
   assert.deepEqual(describeSettings({}), { base: null, inference: null });
 });
@@ -760,9 +843,9 @@ test('scope "hierarchy" sees the facts and the class and property hierarchy, and
   const { project } = sandbox(t);
   const s = await server(t, project);
   const { token } = await pair(s, APP);
-  const ask = async (query, scope) => (await call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query, scope, limit: 10_000 } }));
+  const ask = async (query: string, scope?: string) => (await call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query, scope, limit: 10_000 } }));
   // 빈 노드의 이름에는 적재본의 이름이 붙는다: 견줄 때는 떼어 낸다.
-  const facts = async (scope) => { const r = await ask('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', scope); assert.equal(r.status, 200, r.text); return r.json.ntriples.replace(/_:\S+/g, '_:b').split('\n').filter(Boolean).sort(); };
+  const facts = async (scope: string) => { const r = await ask('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', scope); assert.equal(r.status, 200, r.text); return r.json.ntriples.replace(/_:\S+/g, '_:b').split('\n').filter(Boolean).sort(); };
   // 견줄 것: 같은 자료를 처음부터 계층 규칙만 켜고 추론한 적재본.
   const only = Object.fromEntries(['domainRange', 'inverse', 'symmetric', 'transitive', 'chains'].map((k) => [k, false]));
   await makeLoad(project, { model, data, inference: { rules: only } });
@@ -774,13 +857,13 @@ test('scope "hierarchy" sees the facts and the class and property hierarchy, and
   const all = await facts('all'), asserted = await facts('asserted');
   assert.deepEqual(await facts('hierarchy'), want);
   assert.ok(asserted.length < want.length && want.length < all.length);
-  const yes = async (pattern, scope) => (await ask(`ASK { ${pattern.replace(/:(\w+)/g, `<${E}$1>`)} }`, scope)).json.value;
+  const yes = async (pattern: string, scope?: string) => (await ask(`ASK { ${pattern.replace(/:(\w+)/g, `<${E}$1>`)} }`, scope)).json.value;
   for (const p of [':n1 a :Work', ':kim :made :n1', ':a :within :b', ':n1 a :Tale']) assert.deepEqual([await yes(p, 'asserted'), await yes(p, 'hierarchy')], [false, true], p);
   // 역관계, 치역, 이행, 대칭, 연쇄로 얻은 것과, 그것을 다시 계층으로 넓힌 것.
   for (const p of [':n1 :writtenBy :kim', ':n1 :by :kim', ':x a :Book', ':x a :Work', ':a :partOf :c', ':a :within :c', ':lee :knows :kim']) assert.deepEqual([await yes(p, 'hierarchy'), await yes(p, 'all')], [false, true], p);
   // 계층만 담은 그래프를 만든 뒤에도 다른 범위의 답은 그대로이고, 그 그래프는 이름으로도 보이지 않는다.
   assert.deepEqual([await facts('all'), await facts('asserted')], [all, asserted]);
-  const graphs = async (scope) => (await ask('SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }', scope)).json.rows.map((r) => r.g.value.split(':').at(-1));
+  const graphs = async (scope: string) => (await ask('SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }', scope)).json.rows.map((r) => r.g.value.split(':').at(-1));
   assert.ok(!(await graphs('all')).includes('shacl') && !(await graphs('hierarchy')).includes('derived'));
   const r = await ask('SELECT ?s WHERE { ?s ?p ?o }', 'hierarchy');
   assert.deepEqual([r.json.scope, r.json.load.id, r.json.truncated], ['hierarchy', load.id, false]);
@@ -795,8 +878,8 @@ test('scope "hierarchy" without inference is the facts as they are, and is refus
   await makeLoad(project, { model: MODEL, data: DATA, profile: 'none' });
   const s = await server(t, project);
   const { token } = await pair(s, APP);
-  const ask = async (scope) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }', scope } });
-  const n = (r) => r.json.rows[0].n.value;
+  const ask = async (scope: string) => call(s.port, 'POST', '/v1/query', { origin: APP, token, body: { query: 'SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }', scope } });
+  const n = (r: Awaited<ReturnType<typeof ask>>) => r.json.rows[0].n.value;
   assert.equal(n(await ask('hierarchy')), n(await ask('asserted')));
   // 파생 상한에 걸려 계층도 끝까지 만들 수 없는 적재본.
   const { id } = await makeLoad(project, { model: MODEL, data: DATA, inference: { maxDerived: 1 } });
@@ -811,7 +894,7 @@ test('paired metric readers preview but only explicit writers can confirm and pi
   const s = await server(t, project);
   const reader = await pair(s, APP);
   const writer = await pair(s, STUDIO, ['graph:read', 'metrics:write']);
-  const request = (page, path, body) => call(s.port, body ? 'POST' : 'GET', '/v1/metrics' + path, { origin: page === reader ? APP : STUDIO, token: page.token, body });
+  const request = (page: typeof reader, path: string, body?: object) => call(s.port, body ? 'POST' : 'GET', `/v1/metrics${path}`, { origin: page === reader ? APP : STUDIO, token: page.token, body });
   const id = 'net', version = 1, dimensions = { day: 'Monday' };
   const definition = { id, version, dimensions: ['day'], title: 'Net sales', unit: 'USD', type: 'Sales', formula: '[gross]-[refund]' };
   const candidate = { definition, loadId, checks: [{ question: 'Net on Monday?', dimensions, expected: 40 }] };
@@ -839,7 +922,7 @@ test('period ratios require graph scope and agree across HTTP and MCP', async t 
   const s = await server(t, project);
   const denied = await pair(s, APP, ['metrics:write']);
   const writer = await pair(s, STUDIO, ['graph:read', 'metrics:write']);
-  const post = (page, action, body) => call(s.port, 'POST', '/v1/metrics/' + action, { origin: page === denied ? APP : STUDIO, token: page.token, body });
+  const post = (page: typeof denied, action: string, body: object) => call(s.port, 'POST', `/v1/metrics/${action}`, { origin: page === denied ? APP : STUDIO, token: page.token, body });
   const definition = {
     id: 'fail_rate', version: 1, title: 'Fail rate', type: 'Day', unit: '%', dimensions: [],
     formula: { kind: 'ratio', date: 'date', numerator: 'failed', denominator: 'tested', inputUnit: '건', precision: 2 },
@@ -855,7 +938,7 @@ test('period ratios require graph scope and agree across HTTP and MCP', async t 
   assert.equal((await post(writer, 'confirm', candidate)).json.active, true);
   const graph = graphHost(dir, { timeoutSeconds: 10 });
   t.after(() => graph.close());
-  const mcp = allowRows => createTools({ root: project, dir, graph, allowRows, transport: 'stdio' }).call;
+  const mcp = (allowRows: boolean) => createTools({ root: project, dir, graph, allowRows, transport: 'stdio' }).call;
   for (const { period, expected } of checks) {
     const args = { id: definition.id, version: 1, dimensions: {}, period };
     for (const action of ['calculate', 'explain']) {

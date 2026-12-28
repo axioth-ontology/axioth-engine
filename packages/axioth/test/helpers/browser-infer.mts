@@ -20,14 +20,19 @@ const RULES = [
 const MAX_INFERRED = 300_000;
 
 /** 저장소에 추론한 트리플을 더하고, 더한 수를 돌려준다. 너무 많이 늘어나면 멈춘다. @param {import('oxigraph').Store} store @returns {number} */
-export function infer(store) {
+export function infer(store: import('oxigraph').Store) {
   const start = store.size;
   for (let round = 0; round < 8; round++) {
     const before = store.size;
     for (const r of RULES) store.update(P + r);
     // 이행 속성은 속성마다 경로식으로 펼친다(SPARQL은 경로에 변수를 받지 않는다).
     const trans = store.query(P + 'SELECT DISTINCT ?p WHERE { ?p a owl:TransitiveProperty FILTER(isIRI(?p)) }');
-    for (const row of trans) { const p = row.get('p').value; store.update(`${P}INSERT { ?s <${p}> ?o } WHERE { ?s <${p}>+ ?o FILTER(?s != ?o) }`); }
+    if (!Array.isArray(trans)) throw new Error('Expected SELECT results');
+    for (const row of trans) {
+      const p = row instanceof Map && row.get('p')?.value;
+      if (!p) throw new Error('Missing ?p');
+      store.update(`${P}INSERT { ?s <${p}> ?o } WHERE { ?s <${p}>+ ?o FILTER(?s != ?o) }`);
+    }
     if (store.size === before || store.size - start > MAX_INFERRED) break;
   }
   return store.size - start;

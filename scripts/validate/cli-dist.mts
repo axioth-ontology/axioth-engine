@@ -27,18 +27,55 @@ const PG = process.env.AXIOTH_TEST_PG_URL;
 if (process.env.AXIOTH_TEST_PG_REQUIRED && !PG) throw new Error('AXIOTH_TEST_PG_REQUIRED인데 AXIOTH_TEST_PG_URL이 없습니다.');
 
 const work = realpathSync(mkdtempSync(path.join(tmpdir(), 'axioth 시험 ')));
-const step = async (name, f) => { const at = performance.now(); const r = await f(); console.log(`ok  ${name} (${Math.round(performance.now() - at)}ms)`); return r; };
-const write = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
-const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
+type Distribution = { version: string; sha256: string; bytes: number };
+type Cli = ReturnType<typeof runner>;
+type RunOptions = { input?: string; code?: number; extra?: NodeJS.ProcessEnv };
+type Load = {
+  executor: string;
+  store: string;
+  triples: { derived: number };
+  maps: unknown;
+  warnings: unknown[];
+  model: { files: unknown[] };
+  mappings: unknown;
+  inference: Record<string, unknown>;
+};
+type Verdict = Record<string, unknown> & { ms?: number; seconds?: number };
+type ServeResponses = {
+  '/v1/status': { version: string };
+  '/v1/query': { rows: unknown[] };
+  '/v1/db/schema': unknown;
+  '/v1/llm': { drivers: { id: string }[] };
+  '/v1/llm/run': { data: unknown };
+  '/mcp': { result?: { isError?: boolean } };
+};
+type Observations = {
+  schema?: string;
+  load?: Omit<Load, 'executor' | 'store'>;
+  facts?: string;
+  explain?: string;
+  r2rml?: string[];
+  verdicts?: Record<string, unknown>[];
+  published?: Record<string, unknown>;
+  sent?: [string, string, unknown][];
+  tools?: string[];
+  served?: unknown[];
+  tables?: boolean;
+  drivers?: string[];
+};
+
+const step = async <T,>(name: string, f: () => T | Promise<T>) => { const at = performance.now(); const r = await f(); console.log(`ok  ${name} (${Math.round(performance.now() - at)}ms)`); return r; };
+const write = (file: string, text: string) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
+const json = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'));
 /** 빈 환경: 운영체제가 필요로 하는 것과 PATH뿐이다. */
-const cleanEnv = (home) => ({
+const cleanEnv = (home: string): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SystemDrive', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
   HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'AppData', 'Local'), APPDATA: path.join(home, 'AppData', 'Roaming'),
 });
 
-/** 계약의 "놓기"를 그대로 한다. @returns {{ launcher: string, entry: string, about: object, home: string }} */
+/** 계약의 "놓기"를 그대로 한다. */
 function install() {
-  const about = json(path.join(path.dirname(tarball), 'axioth-cli.json'));
+  const about: Distribution = JSON.parse(readFileSync(path.join(path.dirname(tarball), 'axioth-cli.json'), 'utf8'));
   const bytes = readFileSync(tarball), sha = createHash('sha256').update(bytes).digest('hex');
   assert.equal(sha, about.sha256);
   assert.equal(readFileSync(tarball + '.sha256', 'utf8'), `${sha}  axioth-cli.tar.gz\n`);
@@ -51,8 +88,13 @@ function install() {
   // Windows 10부터 있는 System32의 tar.exe. PATH의 tar(Git Bash의 GNU tar)는 C:를 원격 주소로 읽는다.
   // tar.exe는 시스템 코드 페이지에 없는 글자가 든 경로를 인자로 받지 못한다. 받은 파일을 풀 폴더에 두고 그 안에서 상대 이름으로 부른다.
   if (WIN) writeFileSync(path.join(place, 'axioth-cli.tar.gz'), bytes);
-  const r = WIN ? spawnSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xzf', 'axioth-cli.tar.gz', '--strip-components', '1'], { cwd: place, encoding: 'utf8' })
-    : spawnSync('tar', ['-xzf', tarball, '-C', place, '--strip-components', '1'], { encoding: 'utf8' });
+  let tar = 'tar';
+  if (WIN) {
+    assert.ok(process.env.SystemRoot);
+    tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
+  }
+  const r = WIN ? spawnSync(tar, ['-xzf', 'axioth-cli.tar.gz', '--strip-components', '1'], { cwd: place, encoding: 'utf8' })
+    : spawnSync(tar, ['-xzf', tarball, '-C', place, '--strip-components', '1'], { encoding: 'utf8' });
   if (WIN) rmSync(path.join(place, 'axioth-cli.tar.gz'));
   assert.equal(r.status, 0, r.stderr);
   const entry = path.join(place, 'bin', 'axioth.mjs');
@@ -63,10 +105,10 @@ function install() {
 }
 
 /** 한 벌의 CLI(배포물이나 소스)를 자기 HOME에서 돌리는 것. */
-function runner(entry, home) {
+function runner(entry: string, home: string) {
   const env = cleanEnv(home);
   mkdirSync(home, { recursive: true });
-  const run = (cwd, args, { input = '', code = 0, extra = {} } = {}) => {
+  const run = (cwd: string, args: readonly string[], { input = '', code = 0, extra = {} }: RunOptions = {}) => {
     const r = spawnSync(process.execPath, [entry, ...args], { cwd, input, encoding: 'utf8', env: { ...env, ...extra }, timeout: 120_000 });
     assert.equal(r.status, code, `axioth ${args.join(' ')}\n${r.error ?? ''}${r.stdout}${r.stderr}`);
     return r;
@@ -74,16 +116,26 @@ function runner(entry, home) {
   return { entry, home, env, run };
 }
 
-const freePort = () => new Promise((done, fail) => { const s = createServer(); s.once('error', fail); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); }); });
+const freePort = () => new Promise<number>((done, fail) => {
+  const s = createServer();
+  s.once('error', fail);
+  s.listen(0, '127.0.0.1', () => {
+    const address = s.address();
+    s.close(() => {
+      if (address && typeof address !== 'string') done(address.port);
+      else fail(new Error('No TCP address'));
+    });
+  });
+});
 
 /** 오래 도는 명령(serve, mcp). 우리가 띄운 이 프로세스만 끝낸다. */
-function start(cli, cwd, args) {
+function start(cli: Cli, cwd: string, args: string[]) {
   const child = spawn(process.execPath, [cli.entry, ...args], { cwd, env: cli.env, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = { text: '', errors: '' };
   child.stdout.setEncoding('utf8').on('data', (t) => { out.text += t; });
   child.stderr.setEncoding('utf8').on('data', (t) => { out.errors += t; });
-  const gone = new Promise((r) => child.once('exit', (code) => r(code)));
-  const until = async (pattern, seconds = 30) => {
+  const gone = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+  const until = async (pattern: RegExp, seconds = 30) => {
     for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) { const m = pattern.exec(out.text); if (m) return m; if (child.exitCode !== null) break; }
     throw new Error(`기다린 출력이 없습니다: ${pattern}\n${out.text}${out.errors}`);
   };
@@ -91,7 +143,7 @@ function start(cli, cwd, args) {
 }
 
 const T0 = performance.now();
-async function withoutDatabase(cli, about, launcher) {
+async function withoutDatabase(cli: Cli, about: Distribution, launcher: string) {
   const empty = path.join(work, 'empty');
   mkdirSync(empty, { recursive: true });
   await step('실행 파일: --version이 판과 커밋을 말한다', () => {
@@ -102,18 +154,19 @@ async function withoutDatabase(cli, about, launcher) {
   await step('도움말, 모르는 옵션과 명령', () => {
     const help = cli.run(empty, ['--help']).stdout;
     for (const word of ['axioth connect', 'axioth db', 'axioth serve']) assert.ok(help.includes(word), word);
-    for (const [args, code] of [[['serve', '--nope'], 1], [['nope'], 2]]) assert.match(cli.run(empty, args, { code }).stderr.trim().split('\n').at(-1), /workspace\.axioth\.com\/install\.(sh|ps1)/);
+    for (const [args, code] of [[['serve', '--nope'], 1], [['nope'], 2]] as const) assert.match(cli.run(empty, args, { code }).stderr.trim().split('\n').at(-1) ?? '', /workspace\.axioth\.com\/install\.(sh|ps1)/);
     for (const c of ['cq', 'db', 'r2rml', 'load', 'loads', 'query', 'infer', 'explain', 'serve', 'mcp', 'llm', 'store']) assert.match(cli.run(empty, [c, '--help']).stdout, new RegExp('axioth ' + c));
   });
   await step('질문 보드(묶은 스타일과 스크립트)', () => {
     const fixture = path.join(ROOT, 'packages/axioth/test/fixtures/library'), board = path.join(work, 'board.html');
     const r = spawnSync(process.execPath, [cli.entry, 'cq', '--questions', path.join(fixture, 'questions.json'), '--queries', path.join(fixture, 'queries'), '--ontology', path.join(fixture, 'library.ttl'), '--shapes', path.join(fixture, 'shapes.ttl'), '--out', board], { cwd: empty, env: cli.env, encoding: 'utf8' });
     assert.ok(existsSync(board), r.stderr);
-    const css = readFileSync(path.join(ROOT, 'packages/core/src/cq/board-tokens.css'), 'utf8').trim().split('\n').at(-2).trim();
-    assert.ok(readFileSync(board, 'utf8').includes(css));
+    const css = readFileSync(path.join(ROOT, 'packages/core/src/cq/board-tokens.css'), 'utf8').trim().split('\n').at(-2);
+    assert.ok(css !== undefined);
+    assert.ok(readFileSync(board, 'utf8').includes(css.trim()));
   });
   await step('SDK로 가져오기', async () => {
-    const sdk = await import(pathToFileURL(path.join(path.dirname(cli.entry), '..', 'lib', 'index.mjs')).href);
+    const sdk: typeof import('../../packages/axioth/src/index.mjs') = await import(pathToFileURL(path.join(path.dirname(cli.entry), '..', 'lib', 'index.mjs')).href);
     assert.deepEqual(Object.keys(sdk).sort(), ['DEFAULT_URL', 'Workspace', 'WorkspaceError', 'gitCommit', 'isModelFile', 'parseDsn', 'sync']);
     assert.deepEqual(await sdk.sync(empty, { dsn: '' }), { skipped: 'AXIOTH_DSN is not set' });
   });
@@ -161,10 +214,11 @@ ex:BookAuthor a sh:NodeShape ; sh:targetClass ex:Book ; ex:code "S-01" ; sh:prop
 };
 
 /** DB에서 답까지. 돌려주는 것은 실행마다 달라지는 값(적재본 ID, 시각, 걸린 시간, 폴더)을 뺀 결과다. */
-async function throughDatabase(label, cli, about, database, { native } = {}) {
+async function throughDatabase(label: string, cli: Cli, about: Pick<Distribution, 'version'>, database: string, { native }: { native?: string } = {}) {
   const project = path.join(work, 'work ' + label, 'library');
   for (const [name, text] of Object.entries(FILES)) write(path.join(project, name), text);
-  const seen = {};
+  const seen: Observations = {};
+  assert.ok(PG);
   const conn = new URL(PG);
   const url = `postgres://${conn.username}@${conn.host}/${database}`;
   await step(`${label}: db add --project, db schema`, () => {
@@ -181,11 +235,11 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
     cli.run(project, ['store', 'use', 'native']);
     assert.match(cli.run(project, ['store']).stdout, /설치됨 \(Oxigraph [\d.]+, sha256 확인함\)[\s\S]*native \(axioth store use\)/);
   });
-  let id;
-  await step(`${label}: load(추론 포함), loads, query, explain`, () => {
+  const id = await step(`${label}: load(추론 포함), loads, query, explain`, () => {
     const r = cli.run(project, ['load', '--base', 'https://example.org/data/', '--save']);
-    id = /적재본 (L-[0-9a-z-]+):/.exec(r.stdout)[1];
-    const { loads } = JSON.parse(cli.run(project, ['loads', 'list', '--json']).stdout);
+    const loadId = /적재본 (L-[0-9a-z-]+):/.exec(r.stdout)?.[1];
+    assert.ok(loadId);
+    const { loads }: { loads: Load[] } = JSON.parse(cli.run(project, ['loads', 'list', '--json']).stdout);
     assert.equal(loads.length, 1);
     assert.equal(loads[0].executor, 'axioth ' + about.version);
     assert.match(loads[0].store, native ? /\(native\)$/ : /\(wasm\)$/);
@@ -200,14 +254,15 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
     seen.explain = cli.run(project, ['explain', '<https://example.org/data/book/10>', 'a', '<http://example.com/ns#Book>'].map((x) => (x === 'a' ? '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>' : x))).stdout;
     assert.match(seen.explain, /타입 상속 \(cax-sco\)/);
     seen.r2rml = cli.run(project, ['r2rml', 'mappings/library.r2rml.ttl', '--base', 'https://example.org/data/']).stdout.split('\n').sort();
+    return loadId;
   });
   await step(`${label}: cq run`, () => {
-    const r = JSON.parse(cli.run(project, ['cq', 'run', '--json']).stdout);
+    const r: { results: Verdict[] } = JSON.parse(cli.run(project, ['cq', 'run', '--json']).stdout);
     seen.verdicts = r.results.map(({ ms, seconds, ...x }) => x);
     assert.equal(seen.verdicts.length, 3);
   });
   await step(`${label}: publish (--dry-run, 그리고 가짜 Workspace로 보내기)`, async () => {
-    const list = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort().map((f) => [path.relative(dir, f), f.endsWith('.json') ? json(f) : readFileSync(f, 'utf8')]));
+    const list = (dir: string): Record<string, unknown> => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort().map((f) => [path.relative(dir, f), f.endsWith('.json') ? json(f) : readFileSync(f, 'utf8')]));
     const out = path.join(work, 'published ' + label);
     cli.run(project, ['publish', '--class', 'Book', '--exclude', 'title', '--dry-run', '--out', out]);
     seen.published = list(out);
@@ -226,12 +281,14 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
   await step(`${label}: mcp (stdio)`, async () => {
     const s = start(cli, project, ['mcp']);
     try {
-      const say = (m) => s.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+      const say = (m: { id?: number; method: string; params?: Record<string, unknown> }) => s.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
       say({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } } });
       say({ method: 'notifications/initialized' });
       say({ id: 2, method: 'tools/list' });
       await s.until(/"id":2[\s\S]*\n/);
-      const [first, second] = s.out.text.trim().split('\n').map((l) => JSON.parse(l));
+      const [firstLine, secondLine] = s.out.text.trim().split('\n');
+      const first: { result: { serverInfo: { version: string } } } = JSON.parse(firstLine);
+      const second: { result: { tools: { name: string }[] } } = JSON.parse(secondLine);
       assert.equal(first.result.serverInfo.version, about.version);
       seen.tools = second.result.tools.map((t) => t.name);
     } finally { await s.stop(); }
@@ -242,9 +299,9 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
     const s = start(cli, project, ['serve', '--port', String(port), '--llm', '--llm-echo']);
     try {
       await s.until(/끝내려면/);
-      const page = (address, init = {}) => fetch(address, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers ?? {})), origin } });
+      const page: typeof fetch = (address, init: RequestInit = {}) => fetch(address, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers ?? {})), origin } });
       const session = await pairWithLocal({ port, origin, scopes: ['graph:read', 'db:schema', 'llm:run'], fetch: page, readCode: async () => (await s.until(/코드 {3}(\S+)/))[1] });
-      const ask = async (method, at, body, headers = { authorization: 'Bearer ' + session.token, origin }) => {
+      const ask = async <Path extends keyof ServeResponses>(method: 'GET' | 'POST', at: Path, body?: unknown, headers: Record<string, string> = { authorization: 'Bearer ' + session.token, origin }): Promise<ServeResponses[Path]> => {
         const r = await fetch(`http://127.0.0.1:${port}${at}`, { method, headers: { ...headers, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
         assert.equal(r.status, 200, `${at}: ${r.status} ${await r.clone().text()}`);
         return r.json();
@@ -258,16 +315,23 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
       const answer = await ask('POST', '/v1/llm/run', { driver: 'echo', system: 's', user: 'u', schema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } });
       assert.deepEqual(answer.data, { title: 'echo' });
       // 기억된 브라우저: 코드 없이 다시 연결하고, 명령으로 끊으면 떠 있는 serve에서도 끝난다.
-      const kept = new Map(), browser = { port, origin, fetch: page, store: { get: async (k) => kept.get(k), put: async (k, v) => { kept.set(k, v); }, remove: async (k) => { kept.delete(k); } } };
+      type Store = NonNullable<NonNullable<Parameters<typeof reconnectLocal>[0]>['store']>;
+      const kept = new Map<string, Parameters<Store['put']>[1]>();
+      const store: Store = {
+        get: async (key) => kept.get(key),
+        put: async (key, value) => { kept.set(key, value); },
+        remove: async (key) => { kept.delete(key); },
+      };
+      const browser = { port, origin, fetch: page, store };
       const codes = () => [...s.out.text.matchAll(/코드 {3}(\S+)/g)].map((m) => m[1]);
-      const remembered = await pairWithLocal({ ...browser, scopes: ['llm:run'], remember: true, readCode: async () => { await s.until(/코드 {3}\S+[\s\S]*코드 {3}\S+[\s\S]*기억 {3}/); return codes().at(-1); } });
+      const remembered = await pairWithLocal({ ...browser, scopes: ['llm:run'], remember: true, readCode: async () => { await s.until(/코드 {3}\S+[\s\S]*코드 {3}\S+[\s\S]*기억 {3}/); const code = codes().at(-1); assert.ok(code); return code; } });
       assert.equal(remembered.rememberProblem, null);
       const back = await reconnectLocal(browser);
       assert.equal((await back.fetch('/v1/llm')).status, 200);
       assert.match(cli.run(project, ['llm', 'browsers']).stdout, /https:\/\/workspace\.axioth\.com/);
       assert.match(cli.run(project, ['llm', 'browsers', 'forget', '--all']).stdout, /1개를 모두 끊었습니다/);
       assert.equal((await back.fetch('/v1/llm')).status, 401);
-      await assert.rejects(reconnectLocal(browser), (e) => e.reason === 'forgotten');
+      await assert.rejects(reconnectLocal(browser), (e) => typeof e === 'object' && e !== null && 'reason' in e && e.reason === 'forgotten');
       const token = cli.run(project, ['mcp', 'token']).stdout.trim();
       const cqs = await ask('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'axioth_run_cqs', arguments: {} } }, { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream' });
       assert.ok(cqs.result && !cqs.result.isError, JSON.stringify(cqs));
@@ -277,11 +341,11 @@ async function throughDatabase(label, cli, about, database, { native } = {}) {
       if (!WIN) assert.equal(code, 0, 'serve가 신호를 받고 차례로 닫히지 않았습니다');
     }
   });
-  const plain = (v) => JSON.parse(JSON.stringify(v).replaceAll(id, '<id>').replaceAll(id.replace(/[^A-Za-z0-9]/g, ''), '<id>').replaceAll(JSON.stringify(project).slice(1, -1), '<project>').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<시각>'));
+  const plain = (v: Observations): Observations => JSON.parse(JSON.stringify(v).replaceAll(id, '<id>').replaceAll(id.replace(/[^A-Za-z0-9]/g, ''), '<id>').replaceAll(JSON.stringify(project).slice(1, -1), '<project>').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<시각>'));
   return plain(seen);
 }
 
-let failed = null, drop = null;
+let failed: unknown = null, drop: (() => Promise<unknown>) | null = null;
 try {
   const { launcher, entry, about, home } = await step('놓기: sha256, 풀기, 실행 파일', install);
   console.log(`    ${process.platform} ${process.arch}, Node ${process.version}, ${(about.bytes / 1e6).toFixed(2)} MB, 파일 ${readdirSync(path.join(path.dirname(entry), '..', 'lib')).length}개(lib)`);

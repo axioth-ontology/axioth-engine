@@ -18,12 +18,12 @@ const T = 'http://purl.org/NET/rdb2rdf-test#';
 const DC = 'http://purl.org/dc/elements/1.1/';
 
 /** zip 파일을 { 경로: Buffer }로 읽는다. 저장(0)과 deflate(8)만 다룬다. */
-export function unzip(buffer) {
+export function unzip(buffer: Buffer) {
   const end = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   if (end < 0) throw new Error('zip 파일이 아닙니다.');
   const count = buffer.readUInt16LE(end + 10);
   let at = buffer.readUInt32LE(end + 16);
-  const files = new Map();
+  const files = new Map<string, Buffer>();
   for (let i = 0; i < count; i++) {
     if (buffer.readUInt32LE(at) !== 0x02014b50) throw new Error('zip 목록을 읽지 못했습니다.');
     const method = buffer.readUInt16LE(at + 10), packed = buffer.readUInt32LE(at + 20), size = buffer.readUInt32LE(at + 24);
@@ -64,17 +64,22 @@ export async function loadSuite(env = process.env) {
  * @returns {{ id: string, title: string, dir: string, sql: string, mapping: string, mappingFile: string, expected: string | null }[]}
  *   expected: 기대하는 N-Quads. null이면 오류가 나야 하는 케이스다.
  */
-export function r2rmlCases(files) {
+export function r2rmlCases(files: ReadonlyMap<string, Buffer>) {
   const cases = [];
   for (const [path, data] of files) {
     if (!path.endsWith('/manifest.ttl')) continue;
     const dir = dirname(path);
     const quads = new Parser({ baseIRI: 'http://www.w3.org/2001/sw/rdb2rdf/test-cases/' }).parse(data.toString('utf8'));
-    const value = (s, p) => quads.find((q) => q.subject.equals(s) && q.predicate.value === p)?.object.value;
-    const text = (name) => { const f = files.get(dir + '/' + name); if (!f) throw new Error(`${dir}/${name}이 묶음에 없습니다.`); return f.toString('utf8'); };
+    const value = (s: import('n3').Term, p: string) => {
+      const result = quads.find((q) => q.subject.equals(s) && q.predicate.value === p)?.object.value;
+      if (result === undefined) throw new Error(`${path}: missing ${p}`);
+      return result;
+    };
+    const text = (name: string) => { const f = files.get(dir + '/' + name); if (!f) throw new Error(`${dir}/${name}이 묶음에 없습니다.`); return f.toString('utf8'); };
     for (const q of quads) {
       if (q.predicate.value !== 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' || q.object.value !== T + 'R2RML') continue;
-      const database = quads.find((d) => d.subject.equals(q.subject) && d.predicate.value === T + 'database').object;
+      const database = quads.find((d) => d.subject.equals(q.subject) && d.predicate.value === T + 'database')?.object;
+      if (!database) throw new Error(`${path}: missing database`);
       const mappingFile = value(q.subject, T + 'mappingDocument');
       cases.push({
         id: value(q.subject, DC + 'identifier'), title: value(q.subject, DC + 'title'), dir,
@@ -91,4 +96,4 @@ export function r2rmlCases(files) {
  *   VARBINARY(n) → BYTEA,  X'89AB…' → '\x89AB…'::bytea
  * 값과 구조는 바꾸지 않는다.
  */
-export const forPostgres = (sql) => sql.replace(/\bVARBINARY\s*\(\s*\d+\s*\)/gi, 'BYTEA').replace(/\bX'([0-9A-Fa-f]*)'/g, "'\\x$1'::bytea");
+export const forPostgres = (sql: string) => sql.replace(/\bVARBINARY\s*\(\s*\d+\s*\)/gi, 'BYTEA').replace(/\bX'([0-9A-Fa-f]*)'/g, "'\\x$1'::bytea");

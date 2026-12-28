@@ -1,14 +1,14 @@
 // R2RML 실행 계획: 값의 정규형, IRI 안전 변환, 매핑 읽기와 검사, SQL 만들기, 행에서 쿼드 만들기. 데이터베이스 없이 돈다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { R2rmlError, checkQuery, graphMapCount, parseTemplate, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
+import { type PlanOptions, type PlanStep, type Skip, R2rmlError, checkQuery, graphMapCount, parseTemplate, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
 import { R2rmlDataError, blankLabel, iriSafe, naturalLexical, quadLine, toIri, wellTyped } from '@axioth/core/r2rml-values';
 
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
 const P = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix ex: <http://example.com/ns#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n';
 const BASE = 'http://example.com/base/';
-const plan = (ttl, options = {}) => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), { base: BASE, ...options });
-const lines = (step, row, kinds) => step.quads(row, kinds ?? row.map(() => 'string')).map(quadLine).join('');
+const plan = (ttl: string, options: Partial<PlanOptions> = {}) => planR2rml(readR2rml([{ path: 'm.ttl', text: P + ttl }]), { base: BASE, ...options });
+const lines = (step: PlanStep, row: (string | null)[], kinds: string[]) => step.quads(row, kinds ?? row.map(() => 'string')).map(quadLine).join('');
 
 test('naturalLexical writes each SQL type in its XSD canonical form', () => {
   const cases = [
@@ -72,7 +72,7 @@ test('wellTyped checks the datatypes of the natural mapping and lets others thro
 });
 
 test('quadLine escapes literals and writes the graph only when there is one', () => {
-  const s = { type: 'iri', value: 'http://e/s' }, p = { type: 'iri', value: 'http://e/p' };
+  const s = { type: 'iri' as const, value: 'http://e/s' }, p = { type: 'iri' as const, value: 'http://e/p' };
   assert.equal(quadLine({ s, p, o: { type: 'literal', value: 'a "b"\\c\nd\re' }, g: null }), '<http://e/s> <http://e/p> "a \\"b\\"\\\\c\\nd\\re" .\n');
   assert.equal(quadLine({ s: { type: 'blank', value: 'b1' }, p, o: { type: 'literal', value: 'x', language: 'en' }, g: { type: 'iri', value: 'http://e/g' } }), '_:b1 <http://e/p> "x"@en <http://e/g> .\n');
   assert.equal(quadLine({ s, p, o: { type: 'literal', value: '1', datatype: XSD + 'integer' } }), `<http://e/s> <http://e/p> "1"^^<${XSD}integer> .\n`);
@@ -102,9 +102,9 @@ test('checkQuery accepts one reading statement and nothing else', () => {
 });
 
 test('a mapping that breaks the Recommendation is refused with a reason', () => {
-  const tm = (body) => `<#M> a rr:TriplesMap ; ${body} .`;
+  const tm = (body: string) => `<#M> a rr:TriplesMap ; ${body} .`;
   const lt = 'rr:logicalTable [ rr:tableName "t" ] ;';
-  const cases = [
+  const cases: [string, RegExp][] = [
     [tm('rr:subjectMap [ rr:template "x/{id}" ]'), /rr:logicalTable/],
     [tm('rr:logicalTable [ rr:tableName "t" ; rr:sqlQuery "SELECT 1" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /꼭 하나/],
     [tm('rr:logicalTable [ rr:tableName "t; DROP TABLE x" ] ; rr:subjectMap [ rr:template "x/{id}" ]'), /SQL 식별자/],
@@ -276,11 +276,11 @@ test('a date that is infinite or before the common era leaves out only its own l
     rr:predicateObjectMap [ rr:predicate ex:dateTime ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:dateTime ] ] ;
     rr:predicateObjectMap [ rr:predicate ex:string ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:string ] ] ;
     rr:predicateObjectMap [ rr:predicate ex:text ; rr:objectMap [ rr:template "until {v}" ; rr:termType rr:Literal ] ] .`);
-  const run = (v, kind, skip) => step.quads(step.columns.map((c) => (c === 't.v' ? v : '1')), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), skip);
-  const own = { date: 'date', timestamp: 'dateTime', timestamptz: 'dateTime' };
+  const run = (v: string, kind: string, skip?: Skip) => step.quads(step.columns.map((c) => (c === 't.v' ? v : '1')), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), skip);
+  const own: Record<string, string> = { date: 'date', timestamp: 'dateTime', timestamptz: 'dateTime' };
   for (const [v, reason] of [['infinity', 'infinity'], ['-infinity', 'infinity'], ['0044-03-15 BC', 'bc'], ['0044-03-15 12:00:00 BC', 'bc'], ['0044-03-15 12:00:00+00 BC', 'bc']])
     for (const kind of Object.keys(own)) {
-      const left = [];
+      const left: [string, string, string][] = [];
       const quads = run(v, kind, (column, datatype, why) => left.push([column, datatype.slice(XSD.length), why]));
       assert.equal(quads[0].s.value, 'http://example.com/base/m/1/' + encodeURIComponent(v));
       assert.deepEqual(quads.slice(1).map((q) => [q.p.value.split('#')[1], q.o.value]), [['string', v], ['text', `until ${v}`]]);
@@ -301,10 +301,11 @@ test('a number that is not finite stays where the datatype has a word for it, an
     rr:predicateObjectMap [ rr:predicate ex:int ; rr:objectMap [ rr:column "v" ; rr:datatype xsd:int ] ] ;
     rr:predicateObjectMap [ rr:predicate ex:of ; rr:objectMap [ rr:template "{v}/{w}" ; rr:termType rr:Literal ; rr:datatype xsd:decimal ] ] ;
     rr:predicateObjectMap [ rr:predicate ex:text ; rr:objectMap [ rr:template "v {v}" ; rr:termType rr:Literal ] ] .`);
-  const run = (v, kind) => {
-    const left = [];
-    const quads = step.quads(step.columns.map((c) => ({ 't.id': '1', 't.v': v, 't.w': null })[c]), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), (column, datatype) => left.push([column, datatype.slice(XSD.length)]));
-    return [quads.slice(1).map((q) => [q.p.value.split('#')[1], q.o.value, q.o.datatype?.slice(XSD.length)]), left];
+  const run = (v: string, kind: string) => {
+    const left: [string, string][] = [];
+    const row: Record<string, string | null> = { 't.id': '1', 't.v': v, 't.w': null };
+    const quads = step.quads(step.columns.map((c) => row[c]), step.columns.map((c) => (c === 't.v' ? kind : 'integer')), (column, datatype) => left.push([column, datatype.slice(XSD.length)]));
+    return [quads.slice(1).map((q) => [q.p.value.split('#')[1], q.o.value, 'datatype' in q.o ? q.o.datatype?.slice(XSD.length) : undefined]), left];
   };
   for (const [given, said] of [['NaN', 'NaN'], ['Infinity', 'INF'], ['-Infinity', '-INF']]) {
     assert.deepEqual(run(given, 'double'), [[['natural', said, 'double'], ['double', said, 'double'], ['float', said, 'float'], ['text', `v ${said}`, undefined]], [['v', 'decimal'], ['v', 'int']]]);

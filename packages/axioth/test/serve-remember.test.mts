@@ -8,19 +8,25 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PairingError, REMEMBER_DAYS, REMEMBER_VERSION, forgetLocal, pairWithLocal, reconnectLocal, rememberedLocal, reconnectTranscript } from '@axioth/core/pairing';
-import { REMEMBER, browserLabel, createMemories, newMemoryId, newProgramKey, signText, verifyText } from '../src/serve/remember.mjs';
-import { RECONNECT, gatekeeper } from '../src/serve/security.mjs';
+import { type BrowserMemory, REMEMBER, browserLabel, createMemories, newMemoryId, newProgramKey, signText, verifyText } from '../src/serve/remember.mjs';
+import { type GateEvent, type Session, RECONNECT, gatekeeper } from '../src/serve/security.mjs';
 import { ask, browser, configFolder, impostor, send, serve } from './helpers/remember.mjs';
 import { sandbox } from './helpers/loads.mjs';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const PAGE = 'http://127.0.0.1:3178', OTHER = 'http://127.0.0.1:3179', DAY = 24 * 3600_000;
 const posix = process.platform !== 'win32';
-const reason = (want) => (e) => { assert.ok(e instanceof PairingError, String(e)); assert.equal(e.reason, want); return true; };
-const pair = (s, b, options = {}) => pairWithLocal({ port: s.port, scopes: ['llm:run'], remember: true, readCode: () => s.code(), ...b.options, ...options });
-const fileOf = (dir) => join(dir, 'remembered.json');
-const saved = (dir) => JSON.parse(readFileSync(fileOf(dir), 'utf8')).browsers;
-const until = async (check, what) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`기다렸지만 되지 않았다: ${what}`); };
+const reason = (want: string) => (e: unknown) => { assert.ok(e instanceof PairingError, String(e)); assert.equal(e.reason, want); return true; };
+type Browser = ReturnType<typeof browser>;
+function stored(b: Browser) {
+  const record = b.kept.get('');
+  assert.ok(record?.memory);
+  return record;
+}
+const pair = (s: Awaited<ReturnType<typeof serve>>, b: Browser, options: Partial<NonNullable<Parameters<typeof pairWithLocal>[0]>> = {}) => pairWithLocal({ port: s.port, scopes: ['llm:run'], remember: true, readCode: () => s.code(), ...b.options, ...options });
+const fileOf = (dir: string) => join(dir, 'remembered.json');
+const saved = (dir: string): BrowserMemory[] => JSON.parse(readFileSync(fileOf(dir), 'utf8')).browsers;
+const until = async (check: () => boolean | Promise<boolean>, what: string) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 25)); } assert.fail(`기다렸지만 되지 않았다: ${what}`); };
 
 test('1, 2, 8: remembering needs the code; the page can then reconnect without it, for llm:run only, and nothing kept on either side opens a connection by itself', async (t) => {
   const dir = configFolder(t), s = await serve(t, { origins: [PAGE, OTHER] }), b = browser(PAGE);
@@ -40,14 +46,19 @@ test('1, 2, 8: remembering needs the code; the page can then reconnect without i
   assert.equal(await rememberedLocal(b.options), null);
 
   // 그래프와 함께 짝지어도 기억되는 것은 llm:run뿐이다.
-  const states = [];
+  const states: object[] = [];
   const first = await pair(s, b, { scopes: ['graph:read', 'llm:run'], readCode: (state) => { states.push(state); return s.code(); } });
   assert.deepEqual([first.scopes, first.rememberProblem, states], [['graph:read', 'llm:run'], null, [{ attemptsLeft: 3, expiresIn: 120, remember: true }]]);
+  assert.ok(first.remembered);
   assert.ok(Math.abs(Date.parse(first.remembered.expiresAt) - Date.now() - REMEMBER_DAYS * DAY) < 60_000);
   // 터미널: 기억을 청했다는 것이 코드와 함께, 기억했다는 것이 이름과 함께 나온다.
   const name = saved(dir)[0].id.slice(0, 8);
-  assert.deepEqual([s.events.findLast((e) => e.type === 'code').remember, s.events.at(-1).type, s.events.at(-1).remembered], [true, 'paired', name]);
-  assert.deepEqual(Object.keys(await rememberedLocal(b.options)), ['port', 'createdAt', 'expiresAt']);
+  const last = s.events.at(-1);
+  assert.ok(last?.type === 'paired');
+  assert.deepEqual([s.events.findLast((e) => e.type === 'code')?.remember, last.type, last.remembered], [true, 'paired', name]);
+  const remembered = await rememberedLocal(b.options);
+  assert.ok(remembered);
+  assert.deepEqual(Object.keys(remembered), ['port', 'createdAt', 'expiresAt']);
 
   // 새로 고친 페이지: 저장소만 남았다. 코드 없이 다시 연결되고, AI만 열린다.
   const codes = s.events.filter((e) => e.type === 'code').length;
@@ -62,10 +73,10 @@ test('1, 2, 8: remembering needs the code; the page can then reconnect without i
   assert.equal((await (await first.fetch('/v1/status')).json()).project, 'project');
 
   // 브라우저에 남은 것: 토큰이 없고, 비밀 키는 꺼낼 수 없다.
-  const record = b.kept.get('');
+  const record = stored(b);
   assert.deepEqual(Object.keys(record).sort(), ['createdAt', 'expiresAt', 'keys', 'memory', 'port', 'programKey']);
   assert.equal(record.keys.privateKey.extractable, false);
-  for (const format of ['jwk', 'pkcs8']) await assert.rejects(crypto.subtle.exportKey(format, record.keys.privateKey));
+  for (const format of ['jwk', 'pkcs8'] as const) await assert.rejects(crypto.subtle.exportKey(format, record.keys.privateKey));
   // 프로그램에 남은 것: 브라우저의 공개 키뿐이다. 토큰은 파일에도 기록에도 없다. 기한은 써도 늘지 않는다.
   const file = readFileSync(fileOf(dir), 'utf8'), logs = s.logs.join('\n');
   for (const token of [first.token, again.token]) assert.ok(!file.includes(token) && !logs.includes(token));
@@ -86,7 +97,7 @@ test('3: the page does not go on with a program that cannot prove it is the one 
   configFolder(t);
   const s = await serve(t, { origins: [PAGE] }), b = browser(PAGE);
   await pair(s, b);
-  const { port } = s, { memory } = b.kept.get('');
+  const { port } = s, { memory } = stored(b);
   // 진짜가 다른 포트에 있고 가짜가 요청을 그대로 넘긴다: 진짜의 서명은 진짜의 주소에 대한 것이라 맞지 않는다.
   const relay = await impostor(t, async (path, body) => send(port, 'POST', path, { headers: { origin: PAGE }, body: JSON.stringify(body) }));
   await assert.rejects(reconnectLocal({ ...b.options, port: relay.port }), reason('server'));
@@ -97,7 +108,7 @@ test('3: the page does not go on with a program that cannot prove it is the one 
   const mine = newProgramKey(), authority = `127.0.0.1:${port}`;
   const answers = [
     () => old,
-    (body) => { const r = { request: 'r'.repeat(22), server: 's'.repeat(43), version: REMEMBER_VERSION }; return { ...r, proof: signText(mine.privateKey, 'program\n' + reconnectTranscript({ origin: PAGE, authority, memory: body.memory, client: body.client, ...r })) }; },
+    (body: unknown) => { assert.ok(body && typeof body === 'object' && 'memory' in body && typeof body.memory === 'string' && 'client' in body && typeof body.client === 'string'); const r = { request: 'r'.repeat(22), server: 's'.repeat(43), version: REMEMBER_VERSION }; return { ...r, proof: signText(mine.privateKey, 'program\n' + reconnectTranscript({ origin: PAGE, authority, memory: body.memory, client: body.client, ...r })) }; },
     () => ({ request: 'r'.repeat(22), server: 's'.repeat(43), version: REMEMBER_VERSION, token: 't'.repeat(43) }),
   ];
   for (const answer of answers) {
@@ -109,7 +120,7 @@ test('3: the page does not go on with a program that cannot prove it is the one 
   }
   // 첫 서명은 진짜였는데 토큰에 서명이 없으면 그것도 버린다.
   const real = await serve(t, { origins: [PAGE], port });
-  const swapped = { ...b.options, fetch: async (url, init) => { const r = await b.options.fetch(url, init); return url.endsWith('/token') ? { ...r, json: async () => ({ ...(await r.json()), token: 'x'.repeat(43) }) } : r; } };
+  const swapped = { ...b.options, fetch: async (...[url, init = {}]: Parameters<typeof b.options.fetch>) => { const r = await b.options.fetch(url, init); return String(url).endsWith('/token') ? Response.json({ ...(await r.json()), token: 'x'.repeat(43) }, { status: r.status }) : r; } };
   await assert.rejects(reconnectLocal(swapped), reason('server'));
   assert.equal((await ask(await reconnectLocal(b.options))).status, 200);
   assert.ok(real.events.length);
@@ -120,19 +131,22 @@ test('4: replays, other origins, forged proofs, expiry, revocation, a clock set 
   let clock = Date.now();
   const s = await serve(t, { origins: [PAGE, OTHER], now: () => clock }), b = browser(PAGE);
   await pair(s, b);
-  const { memory } = b.kept.get(''), post = (path, body, origin = PAGE) => send(s.port, 'POST', path, { headers: { origin }, body: JSON.stringify(body) });
+  const { memory } = stored(b), post = (path: string, body: unknown, origin = PAGE) => send(s.port, 'POST', path, { headers: { origin }, body: JSON.stringify(body) });
   // 다시 쓰기: 통한 서명을 그대로 다시 내면 일회용 값이 없다. 새 일회용 값에도 맞지 않는다.
   await reconnectLocal(b.options);
-  const used = b.sent.at(-1).body;
+  const used = b.sent.at(-1)?.body;
+  assert.ok(used);
   assert.equal((await post('/v1/remember/token', used)).status, 404);
   const hello = (origin = PAGE, id = memory) => post('/v1/remember', { memory: id, client: 'c'.repeat(43), version: REMEMBER_VERSION }, origin);
   const fresh = (await hello()).json;
+  assert.ok(fresh);
   assert.deepEqual((await post('/v1/remember/token', { request: fresh.request, proof: used.proof })).json, { error: 'proof' });
   // 틀린 서명 한 번이면 그 일회용 값은 끝이다.
   assert.equal((await post('/v1/remember/token', { request: fresh.request, proof: used.proof })).status, 404);
   // 다른 출처: 있는지도 알려 주지 않는다. 모르는 이름과 답이 같다. 다른 출처가 일회용 값을 가로채도 쓰지 못한다.
   assert.deepEqual([(await hello(OTHER)).json, (await hello(OTHER, 'f'.repeat(32))).json, (await hello(OTHER, '__proto__')).json], [{ error: 'unknown' }, { error: 'unknown' }, { error: 'unknown' }]);
   const held = (await hello()).json;
+  assert.ok(held);
   assert.equal((await post('/v1/remember/token', { request: held.request, proof: used.proof }, OTHER)).status, 404);
   assert.equal((await send(s.port, 'POST', '/v1/remember', { body: JSON.stringify({ memory, client: 'c'.repeat(43), version: REMEMBER_VERSION }) })).status, 403);
   assert.equal((await hello('https://evil.example')).status, 403);
@@ -147,7 +161,7 @@ test('4: replays, other origins, forged proofs, expiry, revocation, a clock set 
   for (const tab of tabs) assert.equal((await tab.fetch('/v1/llm')).status, 200);
   // 횟수: 한 출처가 1분에 여섯 번. 짝짓기의 횟수와 따로 센다.
   for (let i = 3; i < RECONNECT.perMinute; i++) await reconnectLocal(b.options);
-  await assert.rejects(reconnectLocal(b.options), (e) => reason('refused')(e) && e.status === 429 && e.error === 'too_many');
+  await assert.rejects(reconnectLocal(b.options), (e) => e instanceof PairingError && reason('refused')(e) && e.status === 429 && e.error === 'too_many');
   assert.equal((await post('/v1/pair', { scopes: ['llm:run'], client: 'c'.repeat(43) })).status, 202);
   assert.equal((await hello(OTHER)).status, 404);
 
@@ -170,7 +184,7 @@ test('4: replays, other origins, forged proofs, expiry, revocation, a clock set 
   assert.equal((await last.fetch('/v1/llm')).status, 401);
   await assert.rejects(reconnectLocal(b.options), reason('forgotten'));
   // 페이지도 제 시계로 센다: 지났으면 부르지 않는다.
-  b.kept.get('').expiresAt = Date.now() - 1;
+  stored(b).expiresAt = Date.now() - 1;
   const before = b.sent.length;
   assert.equal(await rememberedLocal(b.options), null);
   await assert.rejects(reconnectLocal(b.options), reason('none'));
@@ -180,11 +194,11 @@ test('4: replays, other origins, forged proofs, expiry, revocation, a clock set 
 test('4: a memory forgotten between the two steps gives no token, and reconnecting often does not push out a paired connection', async (t) => {
   configFolder(t);
   let clock = Date.now();
-  const memories = createMemories({ now: () => clock }), ended = [], events = [];
+  const memories = createMemories({ now: () => clock }), ended: Session[] = [], events: GateEvent[] = [];
   const gate = gatekeeper({ origins: [PAGE], port: 20001, now: () => clock, memories, onEnd: (x) => ended.push(x), notify: (e) => events.push(e) });
   const page = newProgramKey();
   const remember = () => memories.add({ id: newMemoryId(), origin: PAGE, pageKey: page.publicKey, privateKey: newProgramKey().privateKey, label: 'Chrome' });
-  const start = async (m) => { const client = 'c'.repeat(43), r = await gate.startReconnect(PAGE, { memory: m.id, client, version: REMEMBER_VERSION }); return { request: r.body.request, proof: signText(page.privateKey, 'page\n' + reconnectTranscript({ origin: PAGE, authority: '127.0.0.1:20001', memory: m.id, client, ...r.body })) }; };
+  const start = async (m: { id: string }) => { const client = 'c'.repeat(43), r = await gate.startReconnect(PAGE, { memory: m.id, client, version: REMEMBER_VERSION }); assert.ok(r.body.request && r.body.server); return { request: r.body.request, proof: signText(page.privateKey, 'page\n' + reconnectTranscript({ origin: PAGE, authority: '127.0.0.1:20001', memory: m.id, client, ...r.body })) }; };
   let m = await remember();
   const half = await start(m);
   await memories.forget([m.id]);
@@ -196,7 +210,7 @@ test('4: a memory forgotten between the two steps gives no token, and reconnecti
   const auth = [];
   for (let i = 0; i < RECONNECT.sessions + 2; i++) { clock += 20_000; const r = await gate.finishReconnect(PAGE, await start(m)); auth.push('Bearer ' + r.body.token); }
   assert.equal(gate.counts().sessions, RECONNECT.sessions);
-  assert.deepEqual([await gate.live(PAGE, auth[0]), (await gate.live(PAGE, auth.at(-1))).scopes], [null, ['llm:run']]);
+  assert.deepEqual([await gate.live(PAGE, auth[0]), (await gate.live(PAGE, auth.at(-1)))?.scopes], [null, ['llm:run']]);
   // 한도 때문에 밀려난 세 세션도 실행 중인 로그인과 함께 끝낸다.
   assert.equal(ended.length, 3);
   ended.length = 0;
@@ -255,7 +269,7 @@ test('5: many programs changing the file at once lose nothing', { timeout: 60_00
     const m = createMemories(), kept = [];
     for (let i = 0; i < 4; i++) { const k = newProgramKey(); const r = await m.add({ id: newMemoryId(), origin: 'https://a.example', pageKey: k.publicKey, privateKey: k.privateKey, label: 'x' }); await m.use(r.id, r.origin); if (i % 2) await m.forget([r.id]); else kept.push(r.id); }
     console.log(JSON.stringify(kept));`;
-  const kept = (await Promise.all(Array.from({ length: 5 }, () => new Promise((resolve, reject) => {
+  const kept = (await Promise.all(Array.from({ length: 5 }, () => new Promise<string[]>((resolve, reject) => {
     const c = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, env: { ...process.env, AXIOTH_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     c.stdout.on('data', (d) => { out += d; });
@@ -282,11 +296,11 @@ test('6: without --llm a remembered browser gets nothing', async (t) => {
 test('7: forgetting at the terminal cuts a running serve at once, the run included; the page can forget by itself', async (t) => {
   const dir = configFolder(t);
   let aborted = 0;
-  const slow = { id: 'slow', label: 'slow', kind: 'test', detect: async () => ({ installed: true, signedIn: true, models: [], defaultModel: null }),
-    run: ({ signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => { aborted++; reject(new Error('stop')); }, { once: true }); }) };
+  const slow = { id: 'slow', label: 'slow', kind: 'test' as const, detect: async () => ({ installed: true, signedIn: true, models: [], defaultModel: null }),
+    run: ({ signal }: { signal: AbortSignal }) => new Promise<never>((_, reject) => { signal.addEventListener('abort', () => { aborted++; reject(new Error('stop')); }, { once: true }); }) };
   const s = await serve(t, { origins: [PAGE], llm: { echo: true, drivers: [slow] } }), b = browser(PAGE);
   const { env, project } = sandbox(t);
-  const cli = (...args) => new Promise((resolve) => {
+  const cli = (...args: string[]) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const c = spawn(process.execPath, [bin, 'llm', 'browsers', ...args], { cwd: project, env: { ...env, AXIOTH_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     c.stdout.on('data', (d) => { out += d; });
@@ -331,10 +345,10 @@ test('7: forgetting at the terminal cuts a running serve at once, the run includ
 test('8: the terminal says that remembering was asked, when a browser comes back, and how to end it', async (t) => {
   const { project, env } = sandbox(t), b = browser(PAGE);
   const child = spawn(process.execPath, [bin, 'serve', '--port', String(24000 + Math.floor(Math.random() * 2000)), '--allow-origin', PAGE, '--llm', '--llm-echo'], { cwd: project, env: { ...env, PATH: join(project, 'no-bin'), OLLAMA_HOST: '127.0.0.1:9' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => child.kill('SIGKILL'));
+  t.after(() => { child.kill('SIGKILL'); });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
-  const seen = async (pattern) => { await until(() => pattern.test(out), String(pattern)); return out.match(pattern); };
+  const seen = async (pattern: RegExp) => { await until(() => pattern.test(out), String(pattern)); const match = out.match(pattern); assert.ok(match); return match; };
   const port = Number((await seen(/axioth serve: http:\/\/127\.0\.0\.1:(\d+)/))[1]);
   const session = await pairWithLocal({ port, scopes: ['llm:run'], remember: true, readCode: async () => (await seen(/코드 {3}(\S+)[\s\S]*기억 {3}이 브라우저를 30일 동안 기억해 달라고 합니다/))[1], ...b.options });
   const [, name] = await seen(/연결됨: .*이 브라우저를 30일 동안 기억합니다\(이름 ([0-9a-f]{8})\)\./);
@@ -350,15 +364,15 @@ test('9: an old page meets a new program, and a new page meets an old program', 
   const s = await serve(t, { origins: [PAGE] }), b = browser(PAGE);
   // 옛 화면: 기억을 말하지 않는다. 주고받는 것이 전과 글자까지 같다.
   const old = await pair(s, b, { remember: false });
-  assert.deepEqual(b.sent.map((x) => [Object.keys(x.body), Object.keys(x.json)]), [[['scopes', 'client', 'version'], ['request', 'server', 'salt', 'version', 'scopes', 'expiresIn', 'attempts']], [['request', 'proof'], ['token', 'scopes', 'expiresAt', 'proof']]]);
+  assert.deepEqual(b.sent.map((x) => { assert.ok(x.body && x.json); return [Object.keys(x.body), Object.keys(x.json)]; }), [[['scopes', 'client', 'version'], ['request', 'server', 'salt', 'version', 'scopes', 'expiresIn', 'attempts']], [['request', 'proof'], ['token', 'scopes', 'expiresAt', 'proof']]]);
   assert.equal((await ask(old)).status, 200);
   assert.ok(!('remember' in s.events[0]) && !('remembered' in s.events[1]));
   assert.equal(b.kept.size, 0);
   // 새 화면은 토큰 없이도 지원하는지 볼 수 있다.
   assert.equal((await (await b.options.fetch(`http://127.0.0.1:${s.port}/v1/status`)).json()).remember, REMEMBER_VERSION);
   // 옛 프로그램: 모르는 이름은 무시하고 짝짓기만 한다. 기억의 주소는 없는 주소다.
-  const without = { ...b.options, fetch: async (url, init) => { const body = init.body && JSON.parse(init.body); if (url.includes('/v1/remember')) return { status: 404, json: async () => ({ error: 'not_found' }) }; if (body) delete body.remember; return b.options.fetch(url, { ...init, ...(body ? { body: JSON.stringify(body) } : {}) }); } };
-  const states = [];
+  const without = { ...b.options, fetch: async (...[url, init = {}]: Parameters<typeof b.options.fetch>) => { assert.ok(init.body == null || typeof init.body === 'string'); const body: { remember?: unknown } | null = init.body ? JSON.parse(init.body) : null; if (String(url).includes('/v1/remember')) return Response.json({ error: 'not_found' }, { status: 404 }); if (body) delete body.remember; return b.options.fetch(url, { ...init, ...(body ? { body: JSON.stringify(body) } : {}) }); } };
+  const states: (boolean | undefined)[] = [];
   const plain = await pair(s, b, { ...without, readCode: (x) => { states.push(x.remember); return s.code(); } });
   assert.deepEqual([plain.remembered, plain.rememberProblem, states], [null, 'unsupported', [false]]);
   assert.equal((await ask(plain)).status, 200);
@@ -367,6 +381,7 @@ test('9: an old page meets a new program, and a new page meets an old program', 
   await assert.rejects(reconnectLocal(without), reason('version'));
   // 더 새로운 버전의 기억을 청하는 화면: 기억하지 않을 뿐 짝짓기는 한다.
   const later = await send(s.port, 'POST', '/v1/pair', { headers: { origin: PAGE }, body: JSON.stringify({ scopes: ['llm:run'], client: 'c'.repeat(43), remember: { version: 'axioth-remember/9' } }) });
+  assert.ok(later.json);
   assert.deepEqual([later.status, 'remember' in later.json], [202, false]);
 });
 
@@ -388,7 +403,7 @@ test('a memory that cannot be kept does not stop the pairing: a browser without 
 test('signatures and labels', () => {
   const a = newProgramKey(), sig = signText(a.privateKey, 'x');
   assert.ok(verifyText(a.publicKey, 'x', sig));
-  for (const [key, text, s] of [[a.publicKey, 'y', sig], [newProgramKey().publicKey, 'x', sig], [a.publicKey, 'x', 'A'.repeat(86)], [a.publicKey, 'x', undefined], ['bad', 'x', sig], [a.publicKey, 'x', sig + 'A']]) assert.equal(verifyText(key, text, s), false);
+  for (const [key, text, s] of [[a.publicKey, 'y', sig], [newProgramKey().publicKey, 'x', sig], [a.publicKey, 'x', 'A'.repeat(86)], [a.publicKey, 'x', undefined], ['bad', 'x', sig], [a.publicKey, 'x', sig + 'A']] as const) assert.equal(verifyText(key, text, s), false);
   assert.deepEqual(['Mozilla/5.0 (Windows NT 10.0) Chrome/160 Safari/537.36 Edg/160', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/19 Safari/605', 'Mozilla/5.0 (X11; Linux) Gecko Firefox/150', '\x1b[31mevil', null].map(browserLabel),
     ['Edge, Windows', 'Safari, macOS', 'Firefox, Linux', '알 수 없는 브라우저', '알 수 없는 브라우저']);
 });

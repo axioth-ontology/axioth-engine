@@ -11,9 +11,10 @@ import { sandbox } from './helpers/loads.mjs';
 
 const model = [{ path: 'm.ttl', kind: 'ontology', text: '@prefix : <http://e/> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . :p rdfs:subPropertyOf :q .' }];
 /** 추론은 되었는데 내려 쓰다 실패하는 저장소. */
-const failing = (dump) => ({ derive: async () => ({ derived: 1, rounds: 1, capped: null, seconds: 0, perRule: [] }), dump });
-const infer = (dir, dump) => runInference(failing(dump), 'L-1', { files: model, settings: inferenceSettings(undefined, undefined), graphs: { data: 'urn:d', model: null }, source: 1, out: { derived: join(dir, 'derived.nq'), rules: join(dir, 'rules.json') } });
-const openIn = (dir) => readdirSync('/proc/self/fd').flatMap((fd) => { try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; } }).filter((p) => p.startsWith(dir));
+type Dump = Parameters<typeof runInference>[0]['dump'];
+const failing = (dump: Dump) => ({ derive: async () => ({ derived: 1, rounds: 1, capped: null, seconds: 0, perRule: [] }), dump });
+const infer = (dir: string, dump: Dump) => runInference(failing(dump), 'L-1', { files: model, settings: inferenceSettings(undefined, undefined), graphs: { data: 'urn:d', model: null }, source: 1, out: { derived: join(dir, 'derived.nq'), rules: join(dir, 'rules.json') } });
+const openIn = (dir: string) => readdirSync('/proc/self/fd').flatMap((fd) => { try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; } }).filter((p) => p.startsWith(dir));
 
 test('when writing the derived facts fails, the file is closed before the failure is reported, even if it had not opened yet', async (t) => {
   const dir = join(sandbox(t).dir, 'candidate');

@@ -4,16 +4,21 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 
-const opening = new Set();
+const opening = new Set<fs.PathLike>();
 const { open } = fs, { rm } = fs.promises;
-fs.open = (path, flags, ...rest) => {
-  if (flags !== 'w' || !/\.(nq|part)$/.test(String(path))) return open(path, flags, ...rest);
-  const done = rest.pop();
+type Done = (error: NodeJS.ErrnoException | null, fd: number) => void;
+const delayedOpen = (path: fs.PathLike, flags: fs.OpenMode | undefined | Done, mode?: fs.Mode | null | Done, callback?: Done) => {
+  if (typeof flags === 'function') return open(path, flags);
+  const done = typeof mode === 'function' ? mode : callback;
+  if (!done) throw new TypeError('Missing callback');
+  const start = (cb: Done) => typeof mode === 'function' ? open(path, flags, cb) : open(path, flags, mode, cb);
+  if (flags !== 'w' || !/\.(nq|part)$/.test(String(path))) return start(done);
   opening.add(path);
-  setTimeout(() => open(path, flags, ...rest, (...answer) => { opening.delete(path); done(...answer); }), 300);
+  setTimeout(() => start((...answer) => { opening.delete(path); done(...answer); }), 300);
 };
+fs.open = Object.assign(delayedOpen, { __promisify__: open.__promisify__ });
 fs.promises.rm = (path, options) => {
-  for (const file of opening) if (file === path || file.startsWith(path + '/')) console.error('REMOVED_WHILE_OPENING ' + file);
+  for (const file of opening) if (file === path || String(file).startsWith(path + '/')) console.error('REMOVED_WHILE_OPENING ' + file);
   return rm(path, options);
 };
 syncBuiltinESMExports();

@@ -35,11 +35,15 @@ test('a hierarchy that cannot be made in time is refused from then on, leaves no
   const { dir } = await makeLoad(box.project, { model: ':A rdfs:subClassOf :B .', data });
   const host = graphHost(dir, { timeoutSeconds: 20, hierarchySeconds: 0.001 });
   t.after(() => host.close());
-  const ask = (scope) => host.ask('query', { sparql: 'SELECT ?s WHERE { ?s a <http://e/B> }', scope, limit: 1 });
+  const ask = (scope: 'all' | 'asserted' | 'hierarchy') => host.ask('query', { sparql: 'SELECT ?s WHERE { ?s a <http://e/B> }', scope, limit: 1 });
   await assert.rejects(ask('hierarchy'), (e) => e instanceof NoHierarchy && /0\.001초 안에/.test(e.message));
-  assert.equal((await ask('all')).result.rows.length, 1);
+  const all = (await ask('all')).result;
+  assert.equal(all.form, 'SELECT');
+  assert.equal(all.rows.length, 1);
   await assert.rejects(ask('hierarchy'), NoHierarchy);
-  assert.equal((await ask('asserted')).result.rows.length, 0);
+  const asserted = (await ask('asserted')).result;
+  assert.equal(asserted.form, 'SELECT');
+  assert.equal(asserted.rows.length, 0);
   await host.close();
   assert.deepEqual(readdirSync(join(dir, 'loads')).filter((n) => n.startsWith('.scratch')), []);
 });

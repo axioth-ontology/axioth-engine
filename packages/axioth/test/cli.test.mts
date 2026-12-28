@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const pkg: { version: string } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-function axioth(t, ...args) {
+function axioth(t: import('node:test').TestContext, ...args: string[]) {
   const dir = mkdtempSync(join(tmpdir(), 'axioth-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // 이 컴퓨터의 로그인과 연결 파일, CI의 환경 변수가 끼어들지 않게 빈 폴더와 빈 환경에서 돌린다.
@@ -51,12 +51,12 @@ test('an unknown command or option says in one line how to get a newer version',
     [['frobnicate'], 2, 'Unknown command: frobnicate'], [['push', '--frobnicate'], 2, 'Unknown option: --frobnicate'],
     [['serve', '--frobnicate'], 1, '--frobnicate'], [['db', 'add', 'main', '--frobnicate'], 1, '--frobnicate'], [['db', 'frobnicate'], 1, 'db frobnicate'],
     [['loads', 'frobnicate'], 1, 'loads frobnicate'], [['cq', 'frobnicate'], 1, 'frobnicate'],
-  ]) {
+  ] as const) {
     const r = axioth(t, ...args);
     const lines = r.stderr.trim().split('\n');
     assert.equal(r.status, status, r.stderr);
     assert.ok(r.stderr.includes(said), r.stderr);
-    assert.ok(lines.at(-1).includes(how) && lines.at(-1).includes(pkg.version), lines.at(-1));
+    assert.ok(lines.at(-1)?.includes(how) && lines.at(-1)?.includes(pkg.version), lines.at(-1));
   }
   // 다른 실패에는 붙지 않는다.
   assert.doesNotMatch(axioth(t, 'db', 'add').stderr, /install\.(sh|ps1)/);

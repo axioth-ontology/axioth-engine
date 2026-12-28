@@ -20,11 +20,18 @@ export const PUBLISHED = ['MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-
  * 허용 목록 밖이지만 확인하고 받아들인 것. 라이선스 표기가 여기 적은 것과 달라지면 다시 걸린다. 지금은 없다.
  * @type {Record<string, { license: string, reason: string }>}
  */
-export const EXCEPTIONS = {};
+export const EXCEPTIONS: Record<string, {license: string, reason: string}> = {};
 
 /** package.json의 라이선스 표기를 SPDX 식 하나로. 옛 표기(객체, licenses 배열)도 읽는다. 없으면 ''. */
-export function licenseOf(pkg) {
-  const one = (v) => (typeof v === 'string' ? v : v && typeof v.type === 'string' ? v.type : '');
+type License = string | {type?: string, url?: string} | null;
+type LicenseFields = {license?: License, licenses?: License[]};
+type Manifest = LicenseFields & {
+  name: string, version?: string, dependencies?: Record<string, string>,
+  optionalDependencies?: Record<string, string>, peerDependencies?: Record<string, string>
+};
+type Dependency = {name: string, version: string, license: string, dir: string, via: string};
+export function licenseOf(pkg: LicenseFields) {
+  const one = (v: License) => (typeof v === 'string' ? v : v && typeof v.type === 'string' ? v.type : '');
   if (pkg.license) return one(pkg.license).trim();
   if (Array.isArray(pkg.licenses)) return pkg.licenses.map(one).filter(Boolean).join(' OR ');
   return '';
@@ -35,12 +42,12 @@ export function licenseOf(pkg) {
  * 식이 아닌 표기(UNLICENSED, SEE LICENSE IN …, 빈 값)는 거짓이다.
  * @param {string} expression @param {string[]} allowed
  */
-export function satisfies(expression, allowed) {
+export function satisfies(expression: string, allowed: string[]) {
   const tokens = String(expression || '').match(/\(|\)|[^\s()]+/g) || [];
   if (!tokens.length) return false;
   const ok = new Set(allowed.map((a) => a.toLowerCase()));
   let i = 0;
-  const atom = () => {
+  const atom = (): boolean => {
     const t = tokens[i++];
     if (t === undefined || t === ')' || /^(AND|OR|WITH)$/i.test(t)) throw new Error('bad expression');
     if (t === '(') {
@@ -76,10 +83,10 @@ export function satisfies(expression, allowed) {
   }
 }
 
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const readJson = (file: string): Manifest => JSON.parse(readFileSync(file, 'utf8'));
 
 /** dir에서 위로 올라가며 node_modules/<name>을 찾는다(Node의 방식). 못 찾으면 null. */
-function locate(dir, name) {
+function locate(dir: string, name: string) {
   for (let d = dir; ; d = path.dirname(d)) {
     const candidate = path.join(d, 'node_modules', name, 'package.json');
     if (existsSync(candidate)) return realpathSync(path.dirname(candidate));
@@ -92,13 +99,13 @@ function locate(dir, name) {
  * @param {string} dir 패키지 폴더
  * @returns {{ name: string, version: string, license: string, dir: string, via: string }[]} 이름순. via는 처음 끌고 온 패키지.
  */
-export function closure(dir) {
+export function closure(dir: string) {
   const start = realpathSync(dir);
-  const seen = new Map();
+  const seen = new Map<string, Dependency>();
   const missing = [];
   const queue = [{ dir: start, via: '' }];
   while (queue.length) {
-    const at = queue.shift();
+    const at = queue.shift()!;
     const pkg = readJson(path.join(at.dir, 'package.json'));
     const groups = [[pkg.dependencies, true], [pkg.optionalDependencies, false], [pkg.peerDependencies, false]];
     for (const [deps, required] of groups) {
@@ -121,7 +128,7 @@ export function closure(dir) {
  * @param {ReturnType<typeof closure>} deps
  * @param {{ own?: Set<string>, exceptions?: typeof EXCEPTIONS }} [options] own: 이 저장소의 패키지 이름(같은 라이선스로 낸다).
  */
-export function check(deps, { own = new Set(), exceptions = EXCEPTIONS } = {}) {
+export function check(deps: Dependency[], { own = new Set(), exceptions = EXCEPTIONS }: {own?: Set<string>, exceptions?: typeof EXCEPTIONS} = {}) {
   const violations = [];
   const excepted = [];
   for (const d of deps) {
@@ -150,7 +157,7 @@ export function audit(root = ROOT) {
   });
 }
 
-function main(argv) {
+function main(argv: string[]) {
   const results = audit();
   const failed = results.some((r) => r.violations.length || !r.selfOk);
   if (argv.includes('--json')) {
@@ -163,7 +170,7 @@ function main(argv) {
     return failed ? 1 : 0;
   }
   for (const r of results) {
-    const counts = new Map();
+    const counts = new Map<string, number>();
     for (const d of r.deps) counts.set(d.license || '(없음)', (counts.get(d.license || '(없음)') || 0) + 1);
     const summary = [...counts].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} ${n}`).join(', ');
     console.log(`${r.name} : 의존성 ${r.deps.length}개${summary ? ' · ' + summary : ''}`);

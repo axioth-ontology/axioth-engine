@@ -13,13 +13,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
-const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
 /** 진짜 홈. 테스트 실행기가 이미 바꿔 둔 HOME을 물려받은 프로세스에서는 처음의 것을 물려받는다. */
 export const REAL_HOME = real(process.env.AXIOTH_TEST_REAL_HOME || homedir());
 process.env.AXIOTH_TEST_REAL_HOME = REAL_HOME;
 
 /** @param {{ command?: string }} [options] command: git은 .axioth를 찾지 않으므로 실행 폴더를 보지 않는다(판을 말할 때 저장소에서 부른다). @returns {string | null} 이 환경과 폴더로 띄우면 진짜 홈에 닿는 까닭. 닿지 않으면 null */
-export function touchesRealHome({ cwd = process.cwd(), env = process.env, command } = {}) {
+export function touchesRealHome({ cwd = process.cwd(), env = process.env, command }: { cwd?: string | URL, env?: NodeJS.ProcessEnv, command?: string } = {}) {
   const home = env.HOME ?? (process.platform === 'win32' ? env.USERPROFILE : undefined);
   if (home !== undefined && real(home) === REAL_HOME) return `HOME이 진짜 홈(${REAL_HOME})입니다`;
   if (command === 'git') return null;
@@ -40,17 +40,26 @@ if (isMainThread) {
   process.chdir(box);
   process.on('exit', () => { try { process.chdir(tmpdir()); rmSync(box, { recursive: true, force: true }); } catch {} });
 
-  for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync']) {
+  for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync'] as const) {
     const original = child_process[name];
-    const check = (args) => {
-      const { cwd, env } = args.slice(1).find((a) => a && typeof a === 'object' && !Array.isArray(a)) ?? {};
-      const why = touchesRealHome({ cwd, env, command: args[0] });
+    const check = (args: unknown[]) => {
+      const options = args.slice(1).find((a): a is import('node:child_process').CommonOptions =>
+        !!a && typeof a === 'object' && !Array.isArray(a));
+      const { cwd, env } = options ?? {};
+      const why = touchesRealHome({ cwd, env, command: typeof args[0] === 'string' ? args[0] : undefined });
       if (why) throw new Error(`테스트가 진짜 홈에 닿으려 합니다: ${why}. 임시 폴더에서, 임시 HOME으로 띄우세요(${name} ${String(args[0])}).`);
     };
-    const guarded = function (...args) { check(args); return original.apply(this, args); };
+    const guarded = function (this: unknown, ...args: unknown[]) { check(args); return Reflect.apply(original, this, args); };
     // promisify(execFile)가 { stdout, stderr }를 주는 것을 지킨다.
-    for (const key of Object.getOwnPropertySymbols(original)) guarded[key] = (...args) => { check(args); return original[key](...args); };
-    child_process[name] = guarded;
+    for (const key of Object.getOwnPropertySymbols(original)) {
+      const custom: unknown = Reflect.get(original, key);
+      Reflect.set(guarded, key, (...args: unknown[]) => {
+        check(args);
+        if (typeof custom !== 'function') throw new TypeError(String(key));
+        return Reflect.apply(custom, original, args);
+      });
+    }
+    Reflect.set(child_process, name, guarded);
   }
   syncBuiltinESMExports();
 }

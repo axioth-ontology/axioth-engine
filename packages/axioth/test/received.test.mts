@@ -16,11 +16,11 @@ import { PROJECT, TOKEN, fakeWorkspace } from './helpers/workspace.mjs';
 const bin = fileURLToPath(new URL('../bin/axioth.mjs', import.meta.url));
 const MAPPING = '@prefix rr: <http://www.w3.org/ns/r2rml#> .\n<#A> rr:logicalTable [ rr:tableName "a" ] ; rr:subjectMap [ rr:template "a/{id}" ; rr:class <urn:A> ] .\n';
 const ONTOLOGY = '<urn:A> a <http://www.w3.org/2002/07/owl#Class> .\n';
-const sha = (text) => createHash('sha256').update(text).digest('hex');
-const item = (path, text = MAPPING, kind = 'mapping') => ({ path, kind, sha256: sha(text), size: text.length, text });
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const item = (path: string, text = MAPPING, kind = 'mapping') => ({ path, kind, sha256: sha(text), size: text.length, text });
 
 /** 연결하고 로그인한 빈 폴더와, 거기서 axioth를 부르는 함수. */
-function folder(t, url, { login = true, link = {} } = {}) {
+function folder(t: import('node:test').TestContext, url: string, { login = true, link = {} }: { login?: boolean, link?: { project?: string } | null } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'axioth-received-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const project = join(work, 'project'), cfg = join(work, 'cfg'), data = join(work, 'data');
@@ -28,7 +28,7 @@ function folder(t, url, { login = true, link = {} } = {}) {
   mkdirSync(cfg, { mode: 0o700 });
   if (link) writeFileSync(join(project, '.axioth', 'project.json'), JSON.stringify({ base: 'https://e.example/', url, project: PROJECT, name: '도서관', dir: '.', ...link }));
   if (login) writeFileSync(join(cfg, 'credentials.json'), JSON.stringify({ [url]: { token: TOKEN } }), { mode: 0o600 });
-  const run = (args = ['load'], extra = {}) => new Promise((done) => {
+  const run = (args = ['load'], extra: NodeJS.ProcessEnv = {}) => new Promise<{ status: number | string, stdout: string, stderr: string, lines: string[] }>((done) => {
     // 포트 1에는 아무것도 없다: 매핑을 얻었으면 여기서 "접속하지 못했습니다"로 멈춘다.
     const env = { PATH: process.env.PATH, HOME: work, AXIOTH_CONFIG_DIR: cfg, AXIOTH_DATA_DIR: data, AXIOTH_PG_URL: 'postgres://u:p@127.0.0.1:1/none', ...extra };
     execFile(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', env, timeout: 60000 }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr, lines: stderr.trim().split('\n') }));
@@ -50,7 +50,7 @@ test('an empty linked folder takes the mapping and the model of its project; not
   assert.deepEqual(readdirSync(f.project), ['.axioth']);
   assert.deepEqual(readdirSync(join(f.project, '.axioth')), ['project.json']);
   const copy = JSON.parse(readFileSync(f.copy(), 'utf8'));
-  assert.deepEqual([copy.project, copy.url, copy.files.map((x) => [x.path, x.kind, x.text])], [PROJECT, ws.url, [['map/a.ttl', 'mapping', MAPPING], ['onto/a.ttl', 'ontology', ONTOLOGY]]]);
+  assert.deepEqual([copy.project, copy.url, copy.files.map((x: ReturnType<typeof item>) => [x.path, x.kind, x.text])], [PROJECT, ws.url, [['map/a.ttl', 'mapping', MAPPING], ['onto/a.ttl', 'ontology', ONTOLOGY]]]);
   assert.ok(!readFileSync(f.copy(), 'utf8').includes(TOKEN));
   if (process.platform !== 'win32') assert.equal(statSync(f.copy()).mode & 0o077, 0);
   // 다시 받으면 통째로 바뀌고, 무엇이 달라졌는지 말한다. 같으면 말하지 않는다.
@@ -90,7 +90,7 @@ test('a mapping in the folder is used as it is; one line says when the project h
 
 test('when nothing can be taken, one line says what to do next', async (t) => {
   const ws = await fakeWorkspace(t);
-  const says = async (f, pattern, extra, args) => {
+  const says = async (f: ReturnType<typeof folder>, pattern: RegExp, extra?: NodeJS.ProcessEnv, args?: string[]) => {
     const r = await f.run(args, extra);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(r.lines.length, 1, r.stderr);
@@ -145,10 +145,10 @@ test('without a network the last copy is used and said; a copy of another projec
 
 test('what the server answers is not trusted: paths, hashes, sizes, and the place of the copy', async (t) => {
   const ws = await fakeWorkspace(t);
-  let files;
+  let files: unknown;
   ws.answer = (res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ for: 'load', files })); };
   const f = folder(t, ws.url);
-  const refused = async (list, pattern) => {
+  const refused = async (list: unknown, pattern: RegExp) => {
     files = list;
     const r = await f.run();
     assert.equal(r.status, 1);
@@ -176,18 +176,20 @@ test('what the server answers is not trusted: paths, hashes, sizes, and the plac
   ws.answer = (res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ for: 'load', files })); };
   if (process.platform !== 'win32') { writeFileSync(join(f.work, 'mine'), 'mine'); symlinkSync(join(f.work, 'mine'), f.copy()); }
   assert.match((await f.run()).stderr, REACHED);
-  assert.deepEqual(JSON.parse(readFileSync(f.copy(), 'utf8')).files.map((x) => x.path), ['a.ttl']);
+  assert.deepEqual(JSON.parse(readFileSync(f.copy(), 'utf8')).files.map((x: ReturnType<typeof item>) => x.path), ['a.ttl']);
   if (process.platform !== 'win32') assert.equal(readFileSync(join(f.work, 'mine'), 'utf8'), 'mine');
 });
 
 test('a sign-in never follows a redirect', async (t) => {
-  const got = [];
+  const got: (string | null)[] = [];
   const other = createServer((req, res) => { got.push(req.headers.authorization ?? null); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ for: 'load', files: [item('a.ttl')] })); });
-  await new Promise((done) => other.listen(0, '127.0.0.1', done));
-  t.after(() => other.close());
+  await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+  t.after(() => { other.close(); });
+  const address = other.address();
+  assert.ok(address && typeof address !== 'string');
   const ws = await fakeWorkspace(t);
   for (const status of [301, 302, 307, 308]) {
-    ws.answer = (res) => { res.writeHead(status, { location: `http://127.0.0.1:${other.address().port}/x` }); res.end(); };
+    ws.answer = (res) => { res.writeHead(status, { location: `http://127.0.0.1:${address.port}/x` }); res.end(); };
     const r = await folder(t, ws.url).run();
     assert.equal(r.status, 1);
     assert.equal(r.lines.length, 1, r.stderr);
@@ -197,9 +199,9 @@ test('a sign-in never follows a redirect', async (t) => {
 });
 
 test('the folder comes first: its mapping alone, or its model beside the mapping of the project', () => {
-  const f = (path, kind) => ({ path, kind, text: '' });
+  const f = (path: string, kind: string) => ({ path, kind, text: '' });
   const got = { files: [f('p/m.ttl', 'mapping'), f('p/o.ttl', 'ontology'), f('p/rules.json', 'rules')] };
-  const paths = (inFolder, from = got) => withReceived(inFolder, from).map((x) => x.path);
+  const paths = (inFolder: typeof got.files, from: typeof got | null = got) => withReceived(inFolder, from).map((x) => x.path);
   assert.deepEqual(paths([]), ['p/m.ttl', 'p/o.ttl', 'p/rules.json']);
   assert.deepEqual(paths([f('s.ttl', 'shapes')]), ['p/m.ttl', 'p/o.ttl', 'p/rules.json', 's.ttl']);
   assert.deepEqual(paths([f('o.ttl', 'ontology')]), ['o.ttl', 'p/m.ttl']);

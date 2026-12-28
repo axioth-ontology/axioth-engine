@@ -13,7 +13,7 @@ test('Docker vault binds encrypted connections and snapshots to one project acro
   t.after(() => rm(root, { recursive: true, force: true }));
   const keys = join(root, 'keys'), vault = join(root, 'vault'), source = join(root, 'loads', 'first');
   for (const dir of [keys, vault, source]) await mkdir(dir, { recursive: true });
-  const store = await dockerVault(keys, vault);
+  const store = await dockerVault(keys, vault, 'host.docker.internal');
   const conn = { password: 'local-example-only' };
   await store.save('a', conn);
   const encrypted = await readFile(join(vault, 'a'));
@@ -24,7 +24,7 @@ test('Docker vault binds encrypted connections and snapshots to one project acro
   await store.snapshot('a', root, 'first');
   const file = join(vault, 'a-first', 'data.nq');
   assert.ok(!(await readFile(file)).includes('private data'));
-  const next = await dockerVault(keys, vault);
+  const next = await dockerVault(keys, vault, 'host.docker.internal');
   assert.deepEqual(await next.load('a'), conn);
   await next.forget('a');
   assert.equal(await store.load('a'), null);
@@ -34,25 +34,28 @@ test('Docker vault binds encrypted connections and snapshots to one project acro
   await writeFile(file, 'corrupt');
   await assert.rejects(next.restore('a', join(root, 'broken')));
   await rm(join(keys, 'master'));
-  await assert.rejects(dockerVault(keys, vault));
+  await assert.rejects(dockerVault(keys, vault, 'host.docker.internal'));
 });
 
 test('Docker only advertises DB and load to the configured origin and enforces local approval', async () => {
   const origin = 'https://workspace.example', port = 17894, host = '127.0.0.1:' + port;
-  const desktop = { origin, vault: { localHost: 'host.docker.internal' }, database: true, background: true };
+  const unexpected = async (): Promise<never> => assert.fail('Unexpected vault access');
+  const vault = { localHost: 'host.docker.internal', secure: true, load: unexpected, save: unexpected, forget: unexpected };
+  const desktop = { origin, vault, database: true, background: true };
   const gate = gatekeeper({ origins: [origin], port, desktop, scopes: [] });
-  const app = createApp({ desktop, port, gate, dir: '/tmp' });
-  const request = (path, extra = {}, method = 'GET') => app(new Request('http://' + host + path, {
+  const app = createApp({ desktop, port, gate, dir: '/tmp', root: '/tmp', version: 'test' });
+  const request = (path: string, extra: Record<string, string> = {}, method = 'GET') => app(new Request('http://' + host + path, {
     method, headers: { host, origin, ...extra },
   }));
   assert.equal((await request('/v1/status', { host: 'localhost:17894' })).status, 421);
   assert.equal((await request('/v1/status', { origin: 'https://wrong.example' })).status, 403);
-  assert.equal((await (await request('/v1/status')).json()).dbPlatform, 'docker');
+  const status: { dbPlatform: string } = await (await request('/v1/status')).json();
+  assert.equal(status.dbPlatform, 'docker');
   for (const path of ['/mcp', '/v1/pair', '/v1/remember', '/v1/llm/run']) {
     assert.equal((await request(path, {}, 'POST')).status, 404);
   }
   for (const path of ['/db-helper', '/load-helper']) assert.equal((await request(path, {}, 'POST')).status, 403);
-  const { token, scopes } = gate.load(origin, { restored: true, projectId: 'project' });
+  const { token, scopes } = gate.load(origin, { restored: true, projectId: 'project', close: async () => {} });
   assert.deepEqual(scopes, ['graph:read']);
   const headers = { authorization: 'Bearer ' + token, 'x-axioth-project': 'project' };
   assert.equal((await request('/v1/load/start', headers, 'POST')).status, 403);

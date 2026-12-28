@@ -23,9 +23,9 @@ test('kindOf reads the kind from the path and, where the path is not enough, fro
 
 test('isModelFile keeps what makes up the model and leaves other JSON and text out', () => {
   // CLI가 따로 들고 있던 복사본과 같은 답을 낸다.
-  const old = (path, text) => {
+  const old = (path: string, text: string) => {
     const lower = path.toLowerCase();
-    const name = lower.split('/').pop();
+    const name = lower.slice(lower.lastIndexOf('/') + 1);
     if (/(^|\/)vendor\//.test(lower)) return true;
     if (name === 'manifest.json' || name === 'rules.json') return true;
     if (/\.(rq|sparql|ttl|turtle|nt|n3|owl|rdf|jsonld|trig)$/.test(name)) return true;

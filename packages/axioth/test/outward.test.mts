@@ -22,18 +22,18 @@ const NATIVE = process.env.AXIOTH_TEST_STORE === 'native';
 const MODEL = ':Book a owl:Class .', DATA = ':b1 a :Book .';
 
 /** serve를 띄우고, 짝지은 페이지와 MCP 에이전트가 받는 답을 모두 모은다. */
-async function outside(t, project) {
-  const events = [];
+async function outside(t: import('node:test').TestContext, project: string) {
+  const events: { type: string; code?: string }[] = [];
   const s = await startServer({ root: project, port: 0, notify: (e) => events.push(e), log: () => {}, mcpAllowRows: true });
   t.after(() => s.close());
   const at = `http://127.0.0.1:${s.port}`;
   const { token } = await pairWithLocal({
     origin: APP, port: s.port, scopes: ['graph:read'], client: 'test', fetch: (url, init) => fetch(url, { ...init, headers: { ...init?.headers, origin: APP } }),
-    readCode: async () => events.findLast((e) => e.type === 'code').code,
+    readCode: async () => { const code = events.findLast((e) => e.type === 'code')?.code; assert.ok(code); return code; },
   });
   const { token: local } = await localToken();
-  const page = async (method, path, body) => { const r = await fetch(at + path, { method, headers: { origin: APP, authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }); return { from: path, status: r.status, text: await r.text() }; };
-  const tool = async (name, args = {}) => { const r = await fetch(at + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${local}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }); return { from: name, status: r.status, text: await r.text() }; };
+  const page = async (method: string, path: string, body?: object) => { const r = await fetch(at + path, { method, headers: { origin: APP, authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) }); return { from: path, status: r.status, text: await r.text() }; };
+  const tool = async (name: string, args: object = {}) => { const r = await fetch(at + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${local}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }); return { from: name, status: r.status, text: await r.text() }; };
   const query = 'SELECT * WHERE { ?s ?p ?o }', fact = { s: { type: 'uri', value: E + 'b1' }, p: { type: 'uri', value: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' }, o: { type: 'uri', value: E + 'Book' } };
   return async () => [
     await page('GET', '/v1/status'), await page('GET', '/v1/loads'), await page('POST', '/v1/query', { query }), await page('POST', '/v1/query', { query, scope: 'hierarchy' }),
@@ -41,11 +41,11 @@ async function outside(t, project) {
     await tool('axioth_status'), await tool('axioth_describe_model'), await tool('axioth_list_loads'), await tool('axioth_query', { query }), await tool('axioth_get_entity', { iri: E + 'b1' }), await tool('axioth_run_cqs'),
   ];
 }
-const places = (dir) => [dir, tmpdir(), homedir(), configDir(), process.cwd()];
-function assertNoPath(answers, dir) {
+const places = (dir: string) => [dir, tmpdir(), homedir(), configDir(), process.cwd()];
+function assertNoPath(answers: Awaited<ReturnType<Awaited<ReturnType<typeof outside>>>>, dir: string) {
   for (const a of answers) for (const path of places(dir)) assert.ok(!a.text.includes(path), `${a.from} ${a.status}: ${a.text}`);
 }
-const said = (answers, from) => answers.find((a) => a.from === from).text;
+const said = (answers: Awaited<ReturnType<Awaited<ReturnType<typeof outside>>>>, from: string) => { const answer = answers.find((a) => a.from === from); assert.ok(answer); return answer.text; };
 
 test('a load whose file is gone is told by the name of the file, not by where it was', async (t) => {
   const { project, dir } = sandbox(t);
@@ -86,7 +86,7 @@ test('an engine file that may not be read is told without its place', { skip: !N
 
 test('what is taken out of an error is the path and nothing else', () => {
   const root = '/srv/teams/my project', home = homedir();
-  const out = (text) => withoutPaths(text, [root]);
+  const out = (text: string) => withoutPaths(text, [root]);
   assert.equal(out("ENOENT: no such file or directory, open '/anywhere/else/data.nq'"), "ENOENT: no such file or directory, open 'data.nq'");
   assert.equal(out("EXDEV: cross-device link not permitted, rename '/a/b/x.tmp' -> '/c/d/x'"), "EXDEV: cross-device link not permitted, rename 'x.tmp' -> 'x'");
   assert.equal(out("EPERM: operation not permitted, open 'C:\\Users\\someone\\data.nq'"), "EPERM: operation not permitted, open 'data.nq'");
