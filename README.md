@@ -8,19 +8,33 @@ English | [한국어](README.ko.md)
 
 ## Install
 
-You need Git, [pnpm](https://pnpm.io/installation) and Node.js 22 or later.
+You need Node.js 22 or later. On Linux and macOS:
+
+```sh
+curl -fsSL https://workspace.axioth.com/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://workspace.axioth.com/install.ps1 | iex
+```
+
+Open a new terminal and check it with `axioth --version`. To update, run the same command again. The program is not on npm.
+
+### Build it from source
+
+You also need Git and [pnpm](https://pnpm.io/installation).
 
 ```sh
 git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
 ```
 
-Check it with `axioth --version`. To update, run `git pull` in that folder and repeat the steps after `cd`.
-
-The program is not on npm. An earlier version, without `db`, `load` or `serve`, is what `workspace.axioth.com/install.sh` may still give you; `axioth --version` fails on that one.
+To update, run `git pull` in that folder and repeat the steps after `cd`.
 
 ## Try it
 
-The repository has a small library example: eight questions, six queries, an ontology and a few rows of data. From the `axioth-engine` folder:
+The repository has a small library example: eight questions, six queries, an ontology and a few rows of data. Clone the repository (`git clone https://github.com/axioth-ontology/axioth-engine.git`) and, in the `axioth-engine` folder, run:
 
 ```sh
 cd packages/axioth/test/fixtures/library
