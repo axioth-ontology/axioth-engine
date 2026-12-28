@@ -194,7 +194,13 @@ $s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AX_LINK)
 $s.TargetPath=$env:AX_NODE
 $s.Arguments='"'+$env:AX_FILE+'"'
 $s.WindowStyle=7
-$s.Save()`], { windowsHide: true, timeout: 10000, env: { ...process.env, AX_LINK: link, AX_NODE: process.execPath, AX_FILE: file } });
+$s.Save()`], {
+        windowsHide: true, timeout: 60000,
+        env: { ...process.env, AX_LINK: link, AX_NODE: process.execPath, AX_FILE: file },
+      }).catch(error => {
+        if (error.killed) throw new Error('Timed out creating the Windows startup shortcut.');
+        throw error;
+      });
   }
   const child = spawn(process.execPath, [file], { cwd: dirname(file), windowsHide: true, stdio: 'ignore' });
   await new Promise((resolve, reject) => {
