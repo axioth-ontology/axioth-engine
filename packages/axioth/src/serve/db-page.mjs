@@ -1,0 +1,138 @@
+import { randomBytes } from 'node:crypto';
+
+// Self-contained browser code, also embedded in the single CLI distribution.
+function helperClient() {
+  const el = id => document.getElementById(id);
+  const say = text => { el('notice').textContent = text; };
+  const errors = {
+    role: '쓰기 또는 관리 권한이 있습니다. SELECT만 허용한 계정으로 다시 시도하세요.',
+    password: '사용자 이름과 비밀번호를 확인하세요.',
+    database: '데이터베이스 이름을 확인하세요.',
+    expired: '테스트가 만료됐습니다. 연결을 다시 테스트하세요.',
+    storage: '저장소를 열 수 없습니다. 저장을 해제하고 다시 테스트하세요.',
+    connection: '호스트, 포트, TLS 인증서와 접근 권한을 확인하세요. TLS 끄기는 로컬 DB만 가능합니다.',
+    busy: '다른 요청을 처리하고 있습니다. 잠시 후 다시 시도하세요.',
+  };
+  async function open(event) {
+    if (!opener || event.source !== opener || event.data?.type !== 'axioth.db.open') return;
+    window.removeEventListener('message', open);
+    const { origin, data: { projectId, scopes } } = event;
+    const request = async (action, fields = {}) => {
+      const response = await fetch('/db-helper', {
+        method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ origin, projectId, action, ...fields }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(errors[result.error] || 'Workspace 출처와 프로젝트를 확인하고 다시 여세요.');
+      return result;
+    };
+    const source = el('source');
+    const editor = el('editor');
+    let ticket;
+    function edit() {
+      ticket = null;
+      editor.hidden = source.value !== 'new';
+      el('confirm').hidden = true;
+      el('test').hidden = false;
+      say('');
+    }
+    const run = async fn => {
+      el('controls').disabled = true;
+      try { await fn(); } catch (e) {
+        edit();
+        say(e instanceof TypeError ? '도우미를 다시 열어 주세요.' : e.message);
+      } finally { el('controls').disabled = false; }
+    };
+    await run(async () => {
+      const { saved, secure, cli, locked } = await request('options');
+      el('context').textContent = origin + ' · ' + projectId;
+      el('duration').textContent = secure ? 'Windows 계정으로 암호화해 이 프로젝트에 저장' : '도우미가 종료될 때까지 메모리에 저장';
+      el('sampleRow').hidden = !scopes?.includes('db:sample');
+      if (cli) source.add(new Option('CLI · ' + cli, 'cli'));
+      if (saved) source.add(new Option('저장됨 · ' + saved, 'saved', true, true));
+      el('forget').hidden = !(saved || locked);
+      el('controls').hidden = false;
+      edit();
+      if (locked) say('암호화된 연결을 열 수 없습니다. 다시 입력하세요.');
+    });
+    source.onchange = edit;
+    editor.oninput = edit;
+    el('forget').onclick = () => run(async () => {
+      await request('forget');
+      source.querySelector('[value=saved]')?.remove();
+      el('forget').hidden = true;
+      edit();
+      say('저장한 연결을 삭제했습니다.');
+    });
+    el('test').onclick = () => {
+      const fields = { source: source.value };
+      if (source.value === 'new') {
+        for (const field of editor.querySelectorAll('input,select')) {
+          if (!field.reportValidity()) return;
+          fields[field.id] = field.type === 'number' ? field.valueAsNumber : field.value;
+        }
+        el('password').value = '';
+      }
+      run(async () => {
+        say('읽기 권한을 확인하는 중입니다…');
+        const result = await request('test', fields);
+        ticket = result.ticket;
+        editor.hidden = el('test').hidden = true;
+        el('confirm').hidden = false;
+        el('saveRow').hidden = source.value !== 'new';
+        el('save').checked = el('sample').checked = false;
+        say('연결 성공 · ' + result.target);
+      });
+    };
+    el('edit').onclick = edit;
+    el('approve').onclick = () => run(async () => {
+      if (!opener || opener.closed) throw new Error('Workspace에서 다시 열어 주세요.');
+      const session = await request('approve', { ticket, sample: el('sample').checked, save: el('save').checked });
+      opener.postMessage({ type: 'axioth.db.connected', projectId, ...session }, origin);
+      el('controls').hidden = true;
+      say('연결했습니다. Workspace로 돌아가세요.');
+    });
+  }
+  window.addEventListener('message', open);
+  opener?.postMessage({ type: 'axioth.db.ready' }, '*');
+  window.addEventListener('pagehide', () => { el('password').value = ''; });
+}
+
+export function helperPage() {
+  const nonce = randomBytes(24).toString('base64');
+  return new Response(`<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Axioth · 로컬 연결 도우미</title>
+<style nonce="${nonce}">
+*{box-sizing:border-box}body{font:14px/1.5 system-ui;color:#161616;margin:28px auto;padding:0 24px;max-width:500px;overflow-wrap:anywhere}
+h1{font-size:24px;margin:6px 0}p,small{color:#575757}fieldset{border:0;padding:0;margin:0;min-width:0}
+label{display:block;font-weight:550;margin:12px 0}select,input,button{font:inherit;color:inherit;background:white;padding:10px;border:1px solid #ccc;border-radius:9px;max-width:100%}
+select,input:not([type=checkbox]){display:block;width:100%;margin-top:4px}button{cursor:pointer}button:disabled{opacity:.5}button.primary{background:#111;color:white;border:none;width:100%;padding:13px;margin:10px 0;font-weight:600}
+.row{display:grid;grid-template-columns:2fr 1fr;gap:12px}.row label{margin:0}#notice{color:#165647;font-weight:600}
+</style>
+<strong>Axioth</strong><h1>로컬 연결 도우미</h1><small id="context"></small>
+<p>접속 정보는 이 컴퓨터에서만 사용합니다. SELECT 권한만 있는 계정으로 연결하세요.</p>
+<p id="notice" role="status">Workspace에서 이 창을 열어 주세요.</p>
+<fieldset id="controls" hidden>
+<label>연결<select id="source"><option value="new">새 연결</option></select></label>
+<button id="forget" hidden>저장한 연결 삭제</button>
+<div id="editor" autocomplete="off">
+<label>DB 종류<select><option>PostgreSQL</option></select></label>
+<div class="row"><label>호스트<input id="host" required autocomplete="off" value="127.0.0.1"></label><label>포트<input id="port" type="number" min="1" max="65535" value="5432" required></label></div>
+<label>데이터베이스<input id="database" required autocomplete="off"></label>
+<label>사용자<input id="user" required autocomplete="off"></label>
+<label>비밀번호<input id="password" type="password" required autocomplete="new-password"></label>
+<label>TLS<select id="ssl"><option value="disable">끄기 · 로컬 전용</option><option value="verify-full">서버 인증서 검증</option></select></label>
+</div><button id="test" class="primary">연결 테스트</button>
+<div id="confirm" hidden>
+<p>위 프로젝트에서 12시간 동안 테이블 구조를 읽도록 허용합니다. AI 사용 권한은 포함되지 않습니다.</p>
+<label id="sampleRow"><input id="sample" type="checkbox"> 표본 행 조회도 허용</label>
+<label id="saveRow"><input id="save" type="checkbox"> <span id="duration"></span></label>
+<button id="approve" class="primary">구조 조회 허용하고 연결</button><button id="edit">다시 입력</button>
+</div></fieldset><script nonce="${nonce}">(${helperClient.toString()})()</script></html>`, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff',
+      'content-security-policy': `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'`,
+    },
+  });
+}

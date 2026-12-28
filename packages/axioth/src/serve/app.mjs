@@ -31,6 +31,7 @@ import { metricService } from '../metrics/service.mjs';
 import { bearerMatches } from '../mcp/token.mjs';
 import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
+import { dbHelper } from './db-helper.mjs';
 import { hostAllowed } from './security.mjs';
 
 /** 질의 결과의 행 수: 기본값과 상한. 요청 본문의 크기 상한(바이트). */
@@ -54,6 +55,7 @@ const TERM = (t) => t && typeof t === 'object' && ['uri', 'literal'].includes(t.
  * @returns {(request: Request) => Promise<Response>}
  */
 export function createApp({ desktop, port, version, gate, graph, dir, root, project, db, llm, mcp = null, log = () => {} }) {
+  const helper = (!desktop || desktop.database) && dbHelper({ gate, port, db });
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
   async function body(request, any = false) {
@@ -67,19 +69,19 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
   // 여는 것은 프로젝트 설정(.axioth/project.json의 db)이 이름으로 가리킨 연결뿐이다. 이름이 없으면, 저장해 둔 연결이 하나뿐이어도
   // 환경 변수에 주소가 있어도 열지 않는다: 페이지가 읽는 DB는 사용자가 이 프로젝트의 것이라고 적은 것이어야 하고, status가 말하는 것과 같아야 한다.
   let dbSessions = 0;
-  async function withDb(work) {
-    if (!db) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
+  async function withDb(approval, work) {
+    if (!db && !approval) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
     // 페이지가 사용자의 DB 연결 자리를 다 쓰지 못하게, 한 번에 여는 세션의 수를 묶는다.
     if (dbSessions >= DB_SESSIONS) throw { status: 429, error: 'db_busy', detail: `DB 요청은 한 번에 ${DB_SESSIONS}개까지 받습니다. 앞의 요청이 끝난 뒤 다시 청하세요.` };
     dbSessions++;
     try {
       let conn;
-      try { conn = await resolveConnection(db); } catch { throw { status: 409, error: 'no_db', detail: `프로젝트 설정의 db가 가리키는 연결을 찾지 못했습니다. axioth db list로 확인하세요.` }; }
+      try { conn = approval?.conn ?? await resolveConnection(db); } catch { throw { status: 409, error: 'no_db', detail: `프로젝트 설정의 db가 가리키는 연결을 찾지 못했습니다. axioth db list로 확인하세요.` }; }
       let session;
       try { session = await openReadOnly(conn); } catch { throw { status: 502, error: 'db_unreachable' }; }
       try { return await work(session); } catch (e) {
         if (e?.status) throw e;
-        throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: scrub(String(e.message).split('\n')[0], conn.password) };
+        throw { status: e.code === '57014' ? 504 : 400, error: e.code === '57014' ? 'timeout' : 'db', detail: approval ? 'DB 요청을 확인하세요.' : scrub(String(e.message).split('\n')[0], conn.password) };
       } finally { await session.close(); }
     } finally { dbSessions--; }
   }
@@ -123,13 +125,14 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       const { result, load } = await graph.ask('model');
       return { ...result, load };
     } },
-    'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url) => withDb(async (session) => {
+    'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url, { session: auth }) => withDb(auth.database, async (session) => {
       const schema = await readSchema(session, { schemas: url.searchParams.getAll('schema'), tables: url.searchParams.getAll('table') });
+      if (auth.database) schema.database = 'PostgreSQL';
       const ddl = schemaDdl(schema);
       // 표 구조 화면이 받는 한도를 넘는지도 함께 알려 준다. 넘으면 페이지가 스키마나 테이블을 고르게 한다.
       return { schema, ddl, problems: schemaProblems(schema, ddl), limits: DDL_LIMITS };
     }) },
-    'POST /v1/db/sample': { scope: 'db:sample', run: (input) => withDb(async (session) => {
+    'POST /v1/db/sample': { scope: 'db:sample', run: (input, _url, { session: auth }) => withDb(auth.database, async (session) => {
       const rows = input.rows ?? SAMPLE.rows;
       if (typeof input.table !== 'string' || !input.table || input.table.length > 200) throw { status: 400, error: 'table' };
       if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw { status: 400, error: 'rows', max: SAMPLE.max };
@@ -172,6 +175,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 페이지에서 나온 요청에 브라우저가 붙이는 Sec-Fetch-Site(cross-site, same-site, same-origin)가 있어도 받지 않는다.
       // (Sec-Fetch-Mode는 보지 않는다: Node의 fetch도 붙이므로 에이전트의 요청과 가려낼 수 없다.)
       // 그 다음에 로컬 토큰을 본다. 짝짓기로 받은 브라우저 토큰은 여기서 통하지 않는다.
+      if (helper && url.pathname === '/db-helper') return done(await helper(request));
       if (url.pathname === '/mcp') {
         const site = request.headers.get('sec-fetch-site');
         if (origin !== null || request.method === 'OPTIONS' || (site !== null && site !== 'none')) return done(json(403, { error: 'origin' }));
@@ -191,7 +195,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       if (request.method === 'OPTIONS') {
         if (!known) return done(json(403, { error: 'origin' }));
         return done(new Response(null, { status: 204, headers: {
-          ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600',
+          ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': request.headers.get('access-control-request-headers')?.toLowerCase().split(/, */).includes('x-axioth-project') ? 'authorization, content-type, x-axioth-project' : 'authorization, content-type', 'access-control-max-age': '600',
           // 공개 사이트의 페이지가 이 컴퓨터의 주소를 부를 때 브라우저가 먼저 묻는다(Private Network Access).
           ...(request.headers.get('access-control-request-private-network') === 'true' ? { 'access-control-allow-private-network': 'true' } : {}),
         } }));
@@ -203,10 +207,11 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         if (key === 'GET /v1/status') {
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
+          if (!session && known && helper) Object.assign(base, { dbHelper: true, dbDesktop: Boolean(desktop) });
           if (known && desktop?.secret && desktop.until >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);
           // 코드 없이 다시 연결한 것에는 프로젝트와 적재본과 DB의 이름을 주지 않는다: 사람이 다시 승인한 것은 AI뿐이고, 전과 다른 프로젝트일 수 있다.
-          if (desktop || session.reconnected) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
+          if (desktop || session.reconnected || session.database) return reply(200, { ...base, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
           // 기준 IRI와 추론 설정은 그래프를 읽도록 승인받은 연결에만 준다.
           const load = await graph.current({ settings: session.scopes.includes('graph:read') }).catch((e) => (e instanceof NoLoad ? null : Promise.reject(e)));
           return reply(200, { ...base, project, load, db: db ?? null, llm: Boolean(llm), scopes: session.scopes, expiresAt: new Date(session.expires).toISOString() });
@@ -230,6 +235,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
         if (!route) return reply(Object.keys(routes).some((k) => k.endsWith(' ' + url.pathname)) || ['/v1/status', '/v1/pair', '/v1/pair/token', '/v1/pair/revoke', '/v1/remember', '/v1/remember/token', '/v1/remember/forget'].includes(url.pathname) ? 405 : 404, { error: 'not_found' });
         // 3. 토큰: 이 출처에 내준, 아직 살아 있는 토큰. 4. 범위: 승인받은 것만.
         if (!session) return reply(401, { error: 'token' });
+        if (session.database && request.headers.get('x-axioth-project') !== session.database.projectId) return reply(403, { error: 'project' });
         if (!session.scopes.includes(route.scope)) return reply(403, { error: 'scope', needs: route.scope });
         const input = request.method === 'POST' ? await body(request) : {};
         const result = await route.run(input, url, { session, signal: request.signal, origin });
