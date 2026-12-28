@@ -4,9 +4,15 @@ import { R2rmlError, type PlanStep, type SkipReason } from '@axioth/core/r2rml-p
 import { quadLine, type R2rmlQuad } from '@axioth/core/r2rml-values';
 import type { ReadOnlySession } from '../db/session.mjs';
 
+import type { LoadProgress } from './progress.mjs';
+import { IncompleteLoad } from './coverage.mjs';
+
 type Session = Pick<ReadOnlySession, 'query' | 'queryText' | 'reassert'>;
 interface RunOptions {
+  progress?: LoadProgress;
+  stage?: (name: string) => void;
   batch?: number;
+  checkRow?: (step: number, quads: R2rmlQuad[]) => void;
   signal?: AbortSignal;
   emptyAsNull?: boolean;
   line?: (quad: R2rmlQuad) => string;
@@ -75,10 +81,35 @@ export async function checkPlan(session: Session, steps: readonly PlanStep[]): P
  * @returns {Promise<{ map: string, rows: number, quads: number, skipped?: { column: string, datatype: string, reason?: 'infinity' | 'bc', rows: number }[] }[]>} 단계마다 읽은 행 수와 낸 쿼드 수.
  *   skipped: 데이터타입이 담지 못해 뺀 값이 있으면, 열과 데이터타입과 까닭마다 몇 행인가. reason이 없으면 유한하지 않은 수, infinity와 bc는 무한대와 기원전인 날짜
  */
-export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
+export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { progress, stage, checkRow, batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
   const kinds = await checkPlan(session, steps);
+  if (progress) {
+    stage?.('count');
+    const sources = steps.filter(step => !step.joinStep);
+    progress.tableCount = sources.length;
+    // Count the approved projection (including sample LIMIT) in the cursor's
+    // repeatable-read snapshot. A timeout must not poison the transaction.
+    await session.query('SAVEPOINT axioth_count');
+    try {
+      let total = 0;
+      for (const step of sources) {
+        signal?.throwIfAborted();
+        await pin(session);
+        const { rows } = await session.queryText(`SELECT count(*) FROM (\n${step.sql}\n) AS axioth_source`);
+        total += Number(rows[0][0]);
+      }
+      if (Number.isSafeInteger(total)) progress.totalRows = total;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === '57014')) throw error;
+      await session.query('ROLLBACK TO SAVEPOINT axioth_count');
+    }
+    await session.query('RELEASE SAVEPOINT axioth_count');
+  }
   const counts: PlanCount[] = [];
   for (const [i, step] of steps.entries()) {
+    signal?.throwIfAborted();
+    progress?.enter(step, i);
+    stage?.(step.joinStep ? 'join' : 'read');
     const count = { map: step.map, rows: 0, quads: 0 };
     const skipped = new Map<string, Skipped>();
     await pin(session);
@@ -89,6 +120,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
       await pin(session);
       const { rows } = await session.queryText(`FETCH FORWARD ${Number(batch)} FROM axioth_rows`);
       if (!rows.length) break;
+      const before = count.quads;
       let text = '';
       for (const row of rows) {
         let quads;
@@ -99,6 +131,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
             const key = JSON.stringify([column, datatype, reason]);
             if (left.has(key)) return;
             left.add(key);
+            if (progress) progress.skippedValues++;
             const previous = skipped.get(key);
             if (previous) previous.rows++;
             else skipped.set(key, { column, datatype, ...(reason === 'number' ? {} : { reason }), rows: 1 });
@@ -107,11 +140,19 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
           if (e instanceof Error) e.message = `${step.map}, ${count.rows + 1}번째 행: ${e.message}`;
           throw e;
         }
+        if (step.classStep && checkRow) {
+          try { checkRow(i, quads); }
+          catch (error) {
+            if (progress && error instanceof IncompleteLoad) progress.missingRows++;
+            throw error;
+          }
+        }
         count.rows++;
         count.quads += quads.length;
         for (const q of quads) text += line(q);
       }
       if (text) await write(text);
+      progress?.batch(Boolean(step.joinStep), rows.length, count.quads - before);
       if (rows.length < batch) break;
     }
     await session.query('CLOSE axioth_rows');

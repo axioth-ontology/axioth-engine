@@ -1,3 +1,5 @@
+import { IncompleteLoad, rowCoverage } from './coverage.mjs';
+import { storageError } from '../storage-error.mjs';
 import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { graphMapCount, planR2rml, readR2rml } from '@axioth/core/r2rml-plan';
@@ -11,6 +13,7 @@ import { writeOut } from '../out-file.mjs';
 import { type PlanCount, runPlan, skippedWarnings } from './execute.mjs';
 import { chooseStore, dataGraph, largeHint, modelGraph, openStore } from '../store/graph-store.mjs';
 
+import type { LoadProgress } from './progress.mjs';
 import type { inferenceSettings } from '@axioth/core/inference';
 
 interface LoadValues { only?: string[]; store?: string; 'allow-partial'?: boolean }
@@ -21,7 +24,7 @@ export interface PrepareOptions {
   limitRows?: number;
   values?: LoadValues;
 }
-interface LoadReport { stage?: string; attempts?: number }
+interface LoadReport { progress?: LoadProgress; stage?: string; attempts?: number }
 export interface MaterializeOptions {
   prepared: ReturnType<typeof prepareLoad>;
   conn: Connection & Partial<Pick<ResolvedConnection, 'name' | 'source'>>;
@@ -65,6 +68,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
   const { mappings, base, limitRows, steps, warnings, modelFiles_, modelHash } = prepared;
   local?.signal.throwIfAborted();
   // 저장소도 DB를 읽기 전에 연다: 디스크 저장소가 설치되어 있지 않으면 여기서 멈춘다.
+  if (local?.snapshot) report.stage = 'validate';
   const kind = await chooseStore(dir, values.store);
   const store = await openStore(kind);
   report.stage = 'lock';
@@ -99,8 +103,16 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
     let counts;
     try {
       const active = session;
-      counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, { signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
+      const coverage = local?.snapshot && await rowCoverage(made.dir);
+      try {
+        counts = await writeOut(made.data, (write) => runPlan(active, steps, (text) => { hash.update(text); bytes += Buffer.byteLength(text); return write(text); }, {
+          progress: report.progress, stage: report.progress && (name => { report.stage = name; }),
+          checkRow: coverage?.check, signal: local?.signal, emptyAsNull: local?.emptyAsNull, line: (q) => quadLine({ s: scoped(q.s), p: q.p, o: scoped(q.o), g: graph }) }));
+      } finally { await coverage?.close(); }
+      if (coverage && counts.some(c => c.skipped?.length)) throw new IncompleteLoad();
     } catch (e) {
+      if (local && (e instanceof IncompleteLoad || storageError(e) ||
+          (e instanceof Error && 'code' in e && e.code === '42501'))) throw e;
       if (e instanceof Error && 'code' in e && e.code === '57014') throw new Error(`시간 제한(${session.timeouts.statement}초)을 넘어 멈췄습니다. --timeout으로 늘리거나 --only로 나눠 적재하세요.`);
       throw new Error(scrub(e instanceof Error ? e.message : String(e), conn.password));
     }
@@ -175,7 +187,7 @@ export async function materialize({ prepared, conn, dir, inferring, values = {},
     report.stage = 'switch';
     const pointer = await setCurrent(dir, id, { allowPartial: true });
     await local?.snapshot?.(id);
-    Object.assign(report, { stage: 'prune', switched: true, id, asOf, triples: distinct, warnings: warnings.length });
+    Object.assign(report, { rows: counts.reduce((sum, c, i) => sum + (steps[i].joinStep ? 0 : c.rows), 0), stage: 'prune', switched: true, id, asOf, triples: distinct, warnings: warnings.length });
     const gone = local ? [] : await prune(dir, keep);
     console.log(`지금 쓰는 적재본을 바꿨습니다${pointer.previous ? ` (이전: ${pointer.previous}. 되돌리려면 axioth loads rollback)` : ''}.`);
     if (gone.length) console.log(`오래된 적재본 ${gone.length}개를 지웠습니다: ${gone.join(', ')}`);

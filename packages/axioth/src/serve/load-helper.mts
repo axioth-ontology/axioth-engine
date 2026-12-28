@@ -1,3 +1,6 @@
+import { LoadProgress } from '../r2rml/progress.mjs';
+import { IncompleteLoad } from '../r2rml/coverage.mjs';
+import { storageError } from '../storage-error.mjs';
 import type { ReadOnlySession } from '../db/session.mjs';
 import type { HelperOptions } from './db-helper.mjs';
 import type { DatabaseVault, Connection } from './db-vault.mjs';
@@ -5,7 +8,7 @@ import type { Gate, LocalLoad } from './security.mjs';
 
 interface Plan {
   key: string; projectId: string; prepared: ReturnType<typeof prepareLoad>;
-  conn: Connection; emptyAsNull: boolean; until: number;
+  labels: (string | undefined)[]; conn: Connection; emptyAsNull: boolean; until: number;
 }
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
@@ -37,6 +40,13 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
   const local = 'http://127.0.0.1:' + port;
   const tickets = new Map<string, Plan>();
   let checking = false;
+  async function grant(origin: string, job: LocalLoad) {
+    try { return reply(gate.load(origin, job)); }
+    catch {
+      await job.close();
+      return fail('busy', 429);
+    }
+  }
   return async (request: Request) => {
     if (request.method === 'GET') {
       const params = new URL(request.url).searchParams;
@@ -54,14 +64,14 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       const dir = join(dataDir(), 'workspace', randomBytes(16).toString('hex'));
       try {
         const pinned = await vault.restore(key, dir);
-        const graph = graphHost(dir, { timeoutSeconds: 10, pinned });
-        return reply(gate.load(origin, {
+        const graph = graphHost(dir, { timeoutSeconds: 10, modelSeconds: vault.snapshot ? 300 : 10, pinned });
+        return grant(origin, {
           projectId, graph, restored: true,
           async close() { await graph.close(); await rm(dir, { recursive: true, force: true }); },
-        }));
-      } catch {
+        });
+      } catch (e) {
         await rm(dir, { recursive: true, force: true });
-        return fail('no_load', 409);
+        return fail(storageError(e) ? 'storage' : e instanceof Error && e.message === 'no_load' ? 'no_load' : 'incomplete', 409);
       }
     }
     if (action === 'approve') {
@@ -69,7 +79,7 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       const plan = tickets.get(ticket);
       if (plan?.key !== key || plan.until <= Date.now()) return fail('expired', 403);
       tickets.delete(ticket);
-      return reply(gate.load(origin, newJob(plan, vault)));
+      return grant(origin, newJob(plan, vault));
     }
     if (action !== 'check' || !Array.isArray(files) || !files.length || files.length > 256 ||
         typeof base !== 'string' || !/^(https?:\/\/|urn:)[^\s<>"]{1,2048}$/.test(base)) return fail('input');
@@ -96,7 +106,7 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       const { steps } = prepared;
       if (!steps.length || steps.length > 1000) return fail('mapping');
       error = 'unsafe';
-      await checkStatements(steps);
+      const labels = await checkStatements(steps);
       error = 'missing';
       const conn = await vault.load(key) ?? (db && await resolveConnection(db));
       if (!conn) return fail('missing');
@@ -110,7 +120,7 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       } finally { await session.close(); }
       const id = randomBytes(32).toString('base64url');
       if (tickets.size >= 8) tickets.delete(tickets.keys().next().value!);
-      tickets.set(id, { key, projectId, prepared, conn, emptyAsNull: emptyAsNull === true, until: Date.now() + 120000 });
+      tickets.set(id, { labels, key, projectId, prepared, conn, emptyAsNull: emptyAsNull === true, until: Date.now() + 120000 });
       setTimeout(() => tickets.delete(id), 120000).unref();
       return reply({ ticket: id, target: describe(conn), steps: steps.length, tables: prepared.tables, queries: prepared.queries });
     } catch { return fail(error); }
@@ -123,7 +133,8 @@ function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
   const { projectId, key } = plan;
   const dir = join(dataDir(), 'workspace', vault.snapshot ? randomBytes(16).toString('hex') : key);
   const controller = new AbortController();
-  const report: { stage: string; switched?: boolean; id?: string; triples?: unknown } = { stage: 'ready' };
+  const progress = new LoadProgress(plan.labels);
+  const report: { progress: LoadProgress; stage: string; switched?: boolean; id?: string; rows?: number; triples?: unknown } = { progress, stage: 'ready' };
   const until = Date.now() + 120000;
   let status = 'ready', error: string | undefined, graph: ReturnType<typeof graphHost> | undefined, running: Promise<void> | undefined;
   async function execute() {
@@ -131,7 +142,7 @@ function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
       report.stage = 'lock';
       await mkdir(join(dir, 'loads'), { recursive: true, mode: 0o700 });
       await materialize({
-        dir, conn: plan!.conn, prepared: plan!.prepared, inferring: inferenceSettings(), values: { store: 'wasm' },
+        dir, conn: plan!.conn, prepared: plan!.prepared, inferring: inferenceSettings(), values: { store: vault.snapshot ? 'native' : 'wasm' },
         job: {
           report, local: { snapshot: vault.snapshot && (id => vault.snapshot!(key, dir, id)), emptyAsNull: plan!.emptyAsNull, signal: controller.signal },
           async connect(open) {
@@ -141,14 +152,21 @@ function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
           },
         },
       });
-    } catch {
+    } catch (e) {
+      if (e instanceof Error && 'code' in e && e.code === '42501') error = 'permission';
+      if (storageError(e)) error = 'storage';
+      if (e instanceof IncompleteLoad) error = 'incomplete';
       if (!report.switched && !controller.signal.aborted) error ??= report.stage === 'lock' ? 'busy' : report.stage === 'connect' ? 'connection' : report.stage;
     } finally {
+      progress.finish();
       plan = null;
       if (report.switched) {
-        graph = graphHost(dir, { timeoutSeconds: 10, pinned: report.id });
+        graph = graphHost(dir, { timeoutSeconds: 10, modelSeconds: vault.snapshot ? 300 : 10, pinned: report.id });
         status = 'succeeded';
-      } else status = controller.signal.aborted ? 'cancelled' : 'failed';
+      } else {
+        if (vault.snapshot) await rm(dir, { recursive: true, force: true }).catch(() => { error = 'storage'; });
+        status = controller.signal.aborted ? 'cancelled' : 'failed';
+      }
     }
   }
   function cancel() {
@@ -157,6 +175,7 @@ function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
   }
   return {
     projectId,
+    get running() { return status === 'running'; },
     get graph() { return graph; },
     async close() { cancel(); await running; await graph?.close(); if (vault.snapshot) await rm(dir, { recursive: true, force: true }); },
     run(action, input) {
@@ -165,10 +184,11 @@ function newJob(plan: Plan | null, vault: DatabaseVault): LocalLoad {
         if (status !== 'ready') throw { status: 409, error: 'duplicate' };
         if (Date.now() >= until) throw { status: 403, error: 'expired' };
         status = 'running';
+        progress.start();
         running = execute();
       }
       if (action === 'cancel') cancel();
-      return { status, stage: report.stage, error, id: report.id, triples: report.triples };
+      return { ...progress.snapshot(report.stage), status, stage: report.stage, error, id: report.id, rows: report.rows, triples: report.triples };
     },
   };
 }
