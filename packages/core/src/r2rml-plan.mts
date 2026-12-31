@@ -33,6 +33,8 @@ type Get = (column: string) => Cell | null;
 type Read = (index: number) => Cell | null;
 type Bound = (read: Read, skip?: Skip) => Term | null;
 export interface PlanStep {
+  // Dialects other than PostgreSQL compile from identifiers only, never from SQL text.
+  relation?: { table: string; parent?: string; joins?: { child: string; parent: string }[]; limit?: number };
   joinStep?: boolean;
   classStep?: boolean;
   map: string;
@@ -41,7 +43,7 @@ export interface PlanStep {
   views: string[];
   quads(row: (string | null)[], kinds: string[], skip?: Skip, emptyAsNull?: boolean): R2rmlQuad[];
 }
-export interface PlanOptions { base?: string; only?: readonly string[]; limitRows?: unknown; graphs?: boolean }
+export interface PlanOptions { rowNumber?: boolean; base?: string; only?: readonly string[]; limitRows?: unknown; graphs?: boolean }
 
 const RR = 'http://www.w3.org/ns/r2rml#';
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
@@ -321,7 +323,7 @@ const DEFAULT_GRAPH = RR + 'defaultGraph';
  *   quads(row, kinds): 질의 결과의 한 행(열마다 데이터베이스가 준 글이나 null)과 열마다의 SQL 타입 종류를 받아 쿼드를 돌려준다.
  *     skip: 유한하지 않은 수(NaN, Infinity)를 담을 수 없는 데이터타입이라 그 값만 뺄 때 열과 데이터타입을 알린다. 주지 않으면 R2rmlDataError를 던진다.
  */
-export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs: useGraphs = true }: PlanOptions) {
+export function planR2rml(mapping: Mapping, { base, only = [], limitRows, rowNumber, graphs: useGraphs = true }: PlanOptions) {
   if (limitRows !== undefined && !(typeof limitRows === 'number' && Number.isInteger(limitRows) && limitRows > 0)) throw new R2rmlError('limitRows는 1 이상의 정수입니다.');
   if (!base) throw new R2rmlError('기준 IRI(base)가 필요합니다.');
   const byId = new Map(mapping.maps.map((m) => [m.id, m]));
@@ -349,7 +351,12 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
     // 질의 하나를 만드는 틀: 쓰는 열을 모아 SELECT 목록으로, 행을 받아 열 이름으로 값을 찾는 함수로.
     const query = (fromClause: string, where?: string) => {
       const refs: string[] = [];
-      const ref = (alias: string, column: string) => { const key = alias + '.' + column; let i = refs.indexOf(key); if (i < 0) i = refs.push(key) - 1; return i; };
+      const ref = (alias: string, column: string) => {
+        const synthetic = rowNumber && (column === '__axioth_row_number' || column === '"__axioth_row_number"');
+        const key = synthetic ? 'row_number() OVER ()' : alias + '.' + column;
+        const i = refs.indexOf(key);
+        return i < 0 ? refs.push(key) - 1 : i;
+      };
       // 용어 맵의 열 참조를 이 질의의 결과 위치에 묶는다.
       const bind = (map: TermMap, alias: string): Bound => {
         const index = new Map(columnsOf(map).map((c) => [c, ref(alias, c)]));
@@ -381,6 +388,7 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
       graphs: pom.graphs.map((g) => main.bind(g, 't')),
     }));
     steps.push({
+      ...('table' in tm.logical && { relation: { table: tm.logical.table, limit: limitRows } }),
       classStep: tm.subject.classes.length > 0, map: tm.name, sql: main.sql(), columns: main.columns(), views: 'sql' in tm.logical ? [tm.logical.sql] : [],
       quads(row, kinds, skip, emptyAsNull) {
         const read = reader(row, kinds, emptyAsNull);
@@ -413,6 +421,9 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
         const predicates = pom.predicates.map((p) => join.bind(p, 'child'));
         const object = join.bind(stripGraphs(parent.subject), 'parent');
         steps.push({
+          ...('table' in tm.logical && 'table' in parent.logical && {
+            relation: { table: tm.logical.table, parent: parent.logical.table, joins: o.joins, limit: limitRows },
+          }),
           joinStep: true, map: tm.name, sql: join.sql(), columns: join.columns(), views: [tm.logical, parent.logical].filter((l) => 'sql' in l).map((l) => l.sql),
           quads(row, kinds, _skip, emptyAsNull) {
             const read = reader(row, kinds, emptyAsNull);

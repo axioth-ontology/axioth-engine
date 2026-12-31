@@ -35,7 +35,9 @@ const el=id=>document.getElementById(id);
 const params=new URLSearchParams(location.search),origin=params.get('origin'),projectId=params.get('projectId');
 const embedded=${Boolean(parentOrigin)};
 const peer=embedded?(window.parent===window?null:window.parent):window.opener, show=text=>el('result').textContent=text;
-el('identity').textContent=origin+' · '+projectId;
+const graphSlot=params.get('graphSlot')||undefined, rowNumber=params.get('rowNumber')==='1';
+el('identity').textContent=origin+' · '+projectId+(graphSlot?' · 별도 그래프 '+graphSlot+(rowNumber?' · 임시 행 번호 사용':''):'');
+if(graphSlot){el('sample').disabled=true;el('sample').parentElement.hidden=true;}
 el('base').value=params.get('base')||'';
 el('remote').style.display='none';
 let remote,ticket,files=[],revision=0;
@@ -66,7 +68,7 @@ window.addEventListener('message',e=>{
   el('remote').hidden=false;el('remote').style.display='block';
   el('remote').append(' ('+remote.map(f=>f.path).join(', ')+')');
 });
-const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요. 검색 경로 밖에서 표 이름이 겹치면 스키마를 지정하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
+const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'MySQL과 SQL Server는 rr:tableName만 지원합니다. PostgreSQL은 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열이 바뀌었다면 다시 선택하세요. SELECT 권한을 확인하세요. 검색 경로 밖에서 표 이름이 겹치면 스키마를 지정하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
 async function send(action){
   if(el('fields').disabled)return;
   el('fields').disabled=el('check').disabled=el('approve').disabled=true;
@@ -74,7 +76,7 @@ async function send(action){
   show(action==='restore'?'그래프와 색인을 복원하고 있습니다. 대용량은 몇 분 걸릴 수 있습니다…':action==='check'?'저장한 연결과 매핑을 점검하고 있습니다…':'승인 중…');
   try{
     const body=action==='restore'?{}:action==='approve'?{ticket}:{files,base:el('base').value,sample:el('sample').checked,emptyAsNull:el('empty').checked};
-    const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,action,...body})});
+    const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,graphSlot,...(action==='check'&&rowNumber?{rowNumber:true}:{}),action,...body})});
     const data=await res.json();
     if(!res.ok){el('check').hidden=false;show(errors[data.error]||'점검을 다시 실행하세요.');el('approve').hidden=true;return}
     if(action==='check'){
@@ -86,7 +88,7 @@ async function send(action){
       el('preview').textContent=data.tables.join(', ')+'\\n'+files.map(f=>f.path+(f.kind==='mapping'?'\\n'+f.text:'')).join('\\n');
       el('approve').hidden=false;
     }else{
-      peer.postMessage({type:'axioth:load-approved',projectId,...data},origin);
+      peer.postMessage({type:'axioth:load-approved',projectId,...(graphSlot?{graphSlot}:{}),...data},origin);
       show('Workspace에서 진행 상황을 확인하세요.');el('approve').hidden=true;
       if(!embedded)setTimeout(()=>window.close(),500);
     }
@@ -102,7 +104,7 @@ if(params.get('restore')==='1'){
   el('check').textContent='저장한 그래프 조회 승인';
   el('check').onclick=()=>send('restore');
 }
-if(peer)peer.postMessage({type:'axioth:load-ready',projectId},origin);
+if(peer)peer.postMessage({type:'axioth:load-ready',projectId,...(graphSlot?{graphSlot}:{})},origin);
 else{el('check').disabled=true;show('Workspace에서 이 창을 다시 여세요.')}
 </script></html>`, { headers: {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',

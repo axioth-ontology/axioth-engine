@@ -1,6 +1,5 @@
 // axioth cq run: 적재본에 질문을 실행한 판정이 브라우저의 길(파일을 한 저장소에 넣고 infer()로 추론한 뒤 같은 함수로 판정)과 같은지,
 // 보고서에 추론 설정이 적히고 설정이 다르면 basis가 달라지는지, 추론에 기대는 질문을 가려내는지, SHACL이 정의역·치역으로 얻은 타입을 보지 않는지,
-// 그리고 쓴 보고서를 axioth push가 올리는 파일로 보는지 확인한다. 데이터베이스 없이 돈다.
 import './helpers/guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -158,7 +157,6 @@ test('the report is written in the Workspace format, and its basis changes with 
     assert.equal(r.status, 1, r.stderr);
     const file = join(box.project, 'reports', 'cq-verification.local.json');
     const text = readFileSync(file, 'utf8');
-    // axioth push가 올리는 파일이다: 종류가 판정 보고서로 잡힌다.
     assert.equal(kindOf('reports/cq-verification.local.json', text), 'verification');
     assert.equal(isModelFile('reports/cq-verification.local.json', text), true);
     return { box, text, body: readReport(text), inference: box.load.manifest.inference };
@@ -261,13 +259,11 @@ test('what the run stood on is said: sample loads, a model edited after the load
   assert.ok(body.inputs.every(([path]: string[]) => path.startsWith('lib/')));
   assert.ok(!body.inputs.some(([path]: string[]) => path.includes('cq-verification')));
 
-  // 폴더에 쓴 보고서는 axioth push가 올리는 파일에 든다(서버는 가짜다: 올릴 목록만 본다). 경로는 basis에 적은 것과 같은 말이 붙는다.
   const mock = join(box.dir, 'mock.mjs');
-  writeFileSync(mock, 'globalThis.fetch = async () => Response.json({ files: [] });');
+  writeFileSync(mock, 'globalThis.fetch = async () => { throw Error("unexpected request"); };');
   const pushed = spawnSync(process.execPath, ['--import', mock, bin, 'push', '--dry-run'], { cwd: box.project, encoding: 'utf8', input: '', env: { ...box.env, AXIOTH_URL: 'https://workspace.example', AXIOTH_TOKEN: 'axw_' + 'a'.repeat(64) } });
-  assert.equal(pushed.status, 0, pushed.stderr + pushed.stdout);
-  assert.match(pushed.stdout, /^\+ lib\/reports\/cq-verification\.local\.json$/m);
-  assert.match(pushed.stdout, /^\+ lib\/queries\/manifest\.json$/m);
+  assert.notEqual(pushed.status, 0);
+  assert.match(pushed.stderr, /Local-only/);
 });
 
 test('by default the report holds no value read from the data: verdicts and counts only, and it says so; values come only when asked for, with a warning', async (t) => {
@@ -324,7 +320,7 @@ test('by default the report holds no value read from the data: verdicts and coun
   assert.equal(readReport(full).values, 'included');
   assert.deepEqual(byId(readReport(full).results)['T-1'].actual, ['낮', '밤']);
   assert.ok(leaks(full).length > 3);
-  assert.match(asked.stderr, /주의: 이 보고서에는 질문의 답\(데이터베이스에서 읽은 값\)이 들어 있습니다\. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다\./);
+  assert.match(asked.stderr, /로컬 전용/);
   assert.doesNotMatch(asked.stdout, /자료의 값은 넣지 않았습니다/);
   // 값을 넣은 보고서와 뺀 보고서의 판정은 같다.
   assert.deepEqual(readReport(full).results.map((x) => [x.id, x.ok, x.unverified ?? false, x.errorKind ?? null]), body.results.map((x) => [x.id, x.ok, x.unverified ?? false, x.errorKind ?? null]));

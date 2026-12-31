@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { configDir, readJson, writeSecret } from '../config.mjs';
 
 export interface Connection {
+  driver?: 'postgres' | 'mysql' | 'sqlserver';
   host: string;
   port: number;
   database: string;
@@ -65,7 +66,7 @@ export async function removeConnection(name: string) {
  * 저장한 비밀번호가 없으면 PGPASSWORD를 쓴다(그것도 없으면 드라이버가 ~/.pgpass를 찾는다).
  */
 export async function resolveConnection(name?: string | null, env: NodeJS.ProcessEnv = process.env): Promise<ResolvedConnection> {
-  let conn, source;
+  let conn: Connection, source;
   if (!name && env.AXIOTH_PG_URL) {
     const u = fromUrl(env.AXIOTH_PG_URL);
     if (!u.database || !u.user) throw new Error('AXIOTH_PG_URL에 사용자와 DB 이름이 있어야 합니다.');
@@ -83,8 +84,9 @@ export async function resolveConnection(name?: string | null, env: NodeJS.Proces
     conn = all[name];
     source = 'connections.json';
   }
-  const passwordFrom = conn.password ? source : env.PGPASSWORD ? 'PGPASSWORD' : '없음';
-  return { name: name ?? null, source, ...conn, password: conn.password || env.PGPASSWORD || undefined, passwordFrom };
+  const fallback = !conn.driver || conn.driver === 'postgres' ? env.PGPASSWORD : undefined;
+  const passwordFrom = conn.password ? source : fallback ? 'PGPASSWORD' : '없음';
+  return { name: name ?? null, source, ...conn, password: conn.password || fallback || undefined, passwordFrom };
 }
 
 /** 사람에게 보여 줄 접속 대상. 비밀번호는 넣지 않는다. */

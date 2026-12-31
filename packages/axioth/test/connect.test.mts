@@ -61,7 +61,7 @@ test('with a base IRI in the settings the next command is shown as it is, and it
 
 test('a folder with model files keeps the list and the push advice', async (t) => {
   const ws = await fakeWorkspace(t);
-  const f = folder(t, { [ws.url]: TOKEN }, { 'ontology/a.ttl': '<urn:a> <urn:b> <urn:c> .', 'notes.txt': 'x' });
+  const f = folder(t, { [ws.url]: TOKEN }, { 'ontology/a.ttl': '<urn:a> a <http://www.w3.org/2002/07/owl#Class> .', 'notes.txt': 'x' });
   const r = await f.run('connect', page(ws.url));
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /\n\+ project\/ontology\/a\.ttl\n모델 파일 1개를 찾았습니다.*새 파일 1개, 바뀐 파일 0개, 그대로인 파일 0개, 올리지 않는 파일 1개\.\n아직 올리지 않았습니다\. .*`axioth push`/);

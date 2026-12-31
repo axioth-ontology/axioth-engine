@@ -57,7 +57,6 @@ type Observations = {
   r2rml?: string[];
   verdicts?: Record<string, unknown>[];
   published?: Record<string, unknown>;
-  sent?: [string, string, unknown][];
   tools?: string[];
   served?: unknown[];
   tables?: boolean;
@@ -170,6 +169,25 @@ async function withoutDatabase(cli: Cli, about: Distribution, launcher: string) 
     assert.deepEqual(Object.keys(sdk).sort(), ['DEFAULT_URL', 'Workspace', 'WorkspaceError', 'gitCommit', 'isModelFile', 'parseDsn', 'sync']);
     assert.deepEqual(await sdk.sync(empty, { dsn: '' }), { skipped: 'AXIOTH_DSN is not set' });
   });
+  await step('로컬 전용 자료 차단 (publish, push, sync)', async () => {
+    const sdk: typeof import('../../packages/axioth/src/index.mjs') = await import(pathToFileURL(path.join(path.dirname(cli.entry), '..', 'lib', 'index.mjs')).href);
+    const { PROJECT, TOKEN, fakeWorkspace } = await import('../../packages/axioth/test/helpers/workspace.mjs');
+    const ws = await fakeWorkspace(null);
+    try {
+      const dir = path.join(work, 'local-only');
+      write(path.join(dir, 'model.ttl'), '<urn:Book> a <http://www.w3.org/2002/07/owl#Class> .\n<urn:b> <urn:name> "SYNTHETIC_ROW" .');
+      const env = { ...cli.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT };
+      for (const args of [['publish', '--class', 'Book', '--yes'], ['push', PROJECT, '.']]) {
+        const run = start({ ...cli, env }, dir, args);
+        assert.equal(await run.gone, args[0] === 'publish' ? 1 : 2);
+        assert.match(run.out.errors, /로컬 전용|Local-only/);
+        assert.doesNotMatch(run.out.errors, /SYNTHETIC_ROW/);
+      }
+      const dsn = ws.url.replace('://', '://axp_' + 'a'.repeat(64) + '@') + '/' + PROJECT;
+      assert.deepEqual(await sdk.sync(dir, { dsn, warn: () => {} }), { error: 'sync_failed' });
+      assert.deepEqual(ws.requests, []);
+    } finally { await ws.close(); }
+  });
   await step('홈에 옛 연결이 있을 때: --project는 지금 폴더에 적고, 가려진 연결을 말한다', () => {
     const own = runner(cli.entry, path.join(work, 'home with link')), fresh = path.join(own.home, 'new');
     const linked = { url: 'https://workspace.axioth.com', project: 'p1', name: 'Shop', dir: '.' };
@@ -261,7 +279,7 @@ async function throughDatabase(label: string, cli: Cli, about: Pick<Distribution
     seen.verdicts = r.results.map(({ ms, seconds, ...x }) => x);
     assert.equal(seen.verdicts.length, 3);
   });
-  await step(`${label}: publish (--dry-run, 그리고 가짜 Workspace로 보내기)`, async () => {
+  await step(`${label}: publish (--dry-run, 그리고 서버 전송 차단)`, async () => {
     const list = (dir: string): Record<string, unknown> => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort().map((f) => [path.relative(dir, f), f.endsWith('.json') ? json(f) : readFileSync(f, 'utf8')]));
     const out = path.join(work, 'published ' + label);
     cli.run(project, ['publish', '--class', 'Book', '--exclude', 'title', '--dry-run', '--out', out]);
@@ -273,9 +291,8 @@ async function throughDatabase(label: string, cli: Cli, about: Pick<Distribution
     try {
       // 받는 서버가 이 프로세스에 있으므로 기다리는 동안 막지 않는다.
       const s = start({ ...cli, env: { ...cli.env, AXIOTH_TOKEN: TOKEN, AXIOTH_URL: ws.url, AXIOTH_PROJECT: PROJECT } }, project, ['publish', '--class', 'Book', '--exclude', 'title', '--yes']);
-      assert.equal(await s.gone, 0, s.out.text + s.out.errors);
-      seen.sent = [...ws.files].map(([name, f]) => [name, f.kind, name.endsWith('.json') ? JSON.parse(f.text) : f.text]);
-      assert.ok(seen.sent.length >= 2);
+      assert.equal(await s.gone, 1, s.out.text + s.out.errors);
+      assert.deepEqual(ws.requests, []);
     } finally { await ws.close(); }
   });
   await step(`${label}: mcp (stdio)`, async () => {

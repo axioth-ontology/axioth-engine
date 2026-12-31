@@ -2,7 +2,7 @@
 
 English | [한국어](README.ko.md)
 
-`axioth` is a command-line program for people who build an ontology and want to know whether it works. It reads your competency questions, queries and ontology files and shows which questions can be answered and which concepts are still missing. It can also read your PostgreSQL database (read-only), run W3C R2RML mappings on it, keep the result as a graph on your own computer, and answer SPARQL queries over that graph with inferred facts. Your data stays on your computer unless you run the one command that sends it (`axioth publish`), which shows what will leave and asks first.
+`axioth` is a command-line program for people who build an ontology and want to know whether it works. It reads your competency questions, queries and ontology files and shows which questions can be answered and which concepts are still missing. It can also read your PostgreSQL database (read-only), run W3C R2RML mappings on it, keep the result as a graph on your own computer, and answer SPARQL queries over that graph with inferred facts. Source rows, samples, RDF data and snapshots stay local regardless of size. Workspace sync accepts supported model and competency question definitions only. Keep data and reports outside the folder you push.
 
 **New here? Follow the [15-minute tutorial](docs/tutorial.md)** (Korean): it starts a sample PostgreSQL, asks it a question, and shows why the answer is right. No account needed.
 
@@ -84,7 +84,7 @@ Answers are the same with either store. Nothing is downloaded or switched unless
 | `axioth serve` | Local API for paired browsers. [Metric](docs/metrics.md) changes require separate permission |
 | `axioth llm`, `serve --llm` | Lets a paired page run a prompt on your own AI. Off by default. A page may ask to be remembered for 30 days; `axioth llm browsers` lists and ends these |
 | `axioth mcp` | MCP server for your agent. Row values are withheld unless you turn them on |
-| `axioth publish` | Sends chosen classes to a Workspace project, after showing them and asking |
+| `axioth publish --dry-run --class Book` | Writes a local snapshot without contacting Workspace |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | Keeps a repository's model files in step with a Workspace project |
 
 `axioth --help` lists everything; `axioth <command> --help` has the options. Some help texts and messages are in Korean.

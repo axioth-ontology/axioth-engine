@@ -1,12 +1,12 @@
 // Axioth Workspace client: the calls behind `axioth login`, `link`, `push` and `review`, and `sync()` for
-// services. No dependencies beyond @axioth/core's file filter; Node 20+ or any runtime with fetch.
+// services. Node 20+ or any runtime with fetch.
 // Moved here from the Workspace app's sdk/axioth-workspace.mjs, where it was one downloadable file.
 //
 //   import { Workspace } from 'axioth';
 //   const ws = new Workspace({ token: process.env.AXIOTH_TOKEN });
 //   const { review } = await ws.project(id);
-import { MAX_FILE, MODEL_KINDS, SKIP, TEXT, isModelFile } from '@axioth/core/file-kinds';
-import { isSnapshotPath } from '@axioth/core/snapshot';
+import { MAX_FILE, SKIP, TEXT, isModelFile } from '@axioth/core/file-kinds';
+import { definitionFile, definitionModel, definitionPath, localOnly } from './definitions.mjs';
 
 export { isModelFile };
 export const DEFAULT_URL = 'https://workspace.axioth.com';
@@ -78,6 +78,28 @@ export interface PushOptions {
 }
 export type PushResult = Awaited<ReturnType<Workspace['push']>>;
 
+const remoteDefinition = (file: RemoteFile) => definitionPath(file.path) &&
+  ['ontology', 'alignment', 'vendor', 'shapes', 'rules', 'manifest', 'query', 'mapping'].includes(file.kind);
+
+function validWrite(method: string, route: string, body: Record<string, unknown>) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const only = (...keys: string[]) => Object.keys(body).every(k => keys.includes(k));
+  const array = <T,>(v: unknown, test: (x: T) => boolean) => v === undefined || (Array.isArray(v) && v.every(test));
+  if (route === 'files') return method === 'PUT' && only('files', 'remove', 'adopt') &&
+    array(body.files, definitionFile) && array(body.remove, definitionPath) && array(body.adopt, definitionPath);
+  if (route === 'model') return method === 'PUT' && definitionModel(body);
+  if (method !== 'POST') return false;
+  const commit = body.commit as Commit | undefined;
+  if (commit !== undefined && (!commit || typeof commit.sha !== 'string' || !/^[a-f\d]{7,64}$/i.test(commit.sha) ||
+    Object.keys(commit).some(k => k !== 'sha'))) return false;
+  if (route === 'versions') return only('note', 'commit') && typeof body.note === 'string';
+  const counts = ['added', 'changed', 'removed', 'unchanged', 'took'];
+  return only('kind', 'client', 'version', 'commit', ...counts) &&
+    (body.kind === 'cli' || body.kind === 'sdk') && typeof body.client === 'string' &&
+    (body.version === undefined || typeof body.version === 'boolean') &&
+    counts.every(k => body[k] === undefined || Number.isSafeInteger(body[k]));
+}
+
 export class Workspace {
   base: string;
   token: string;
@@ -91,6 +113,27 @@ export class Workspace {
   }
   request<T = unknown>(path: string, options?: RequestOptions): Promise<T>;
   async request(path: string, { method = 'GET', body, headers = {}, signal, max }: RequestOptions = {}): Promise<unknown> {
+    // Check a serialized representation, including toJSON output, before even
+    // looking up server capabilities. Never retry a rejected write as a report.
+    let payload: string | undefined;
+    const readOnly = method === 'GET' && body === undefined;
+    const revoke = method === 'DELETE' && path === '/token' && body === undefined;
+    if (!readOnly && !revoke) {
+      const target = /^\/projects\/([\w-]+)\/(files|model|versions|syncs)$/.exec(path);
+      if (!target || body === undefined) localOnly();
+      let write;
+      try {
+        payload = JSON.stringify(body);
+        write = JSON.parse(payload);
+        if (!validWrite(method, target[2], write)) localOnly();
+      } catch { localOnly(); }
+      const existing = await this.#writableFiles(target[1]);
+      if (target[2] === 'files') {
+        const changes: FileChanges = write;
+        const paths = new Set([...(changes.files ?? []).map(f => f.path), ...changes.remove ?? [], ...changes.adopt ?? []]);
+        if (existing.some(f => paths.has(f.path) && !remoteDefinition(f))) localOnly();
+      }
+    }
     const res = await this.fetch(this.base + path, {
       method,
       headers: {
@@ -98,7 +141,7 @@ export class Workspace {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         ...headers,
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: payload,
       redirect: 'error',
       signal,
     });
@@ -106,8 +149,13 @@ export class Workspace {
     let data: unknown;
     if (max === undefined) data = await res.json().catch(() => ({}));
     else { const text = await textUpTo(res, max); try { data = JSON.parse(text); } catch { data = {}; } }
-    if (!res.ok) throw new WorkspaceError(res.status, data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' ? data.error : 'error');
+    if (!res.ok) throw new WorkspaceError(res.status, 'error');
     return data;
+  }
+  async #writableFiles(encodedId: string) {
+    const result = await this.request<{ localOnly?: boolean; files: RemoteFile[] }>('/projects/' + encodedId + '/files');
+    if (result.localOnly !== true || !Array.isArray(result.files)) throw new Error('Workspace does not confirm local-only protection. No write was sent.');
+    return result.files;
   }
   /** Projects of the token's owner. */
   projects() {
@@ -137,6 +185,7 @@ export class Workspace {
   async updateModel(id: string, change: (model: Project['model']) => Project['model'] | Promise<Project['model']>) {
     for (let attempt = 0; ; attempt++) {
       const p = await this.project(id);
+      if (!definitionModel(p.model)) localOnly();
       try {
         return await this.saveModel(id, await change(structuredClone(p.model)), p.revision);
       } catch (e) {
@@ -152,11 +201,11 @@ export class Workspace {
   }
   /**
    * Tell the project what a sync did: {kind: 'sdk'|'cli', client, commit?, added, changed, removed,
-   * unchanged, error?, version?}. It becomes the project's connection and shows under Settings → Connect;
+   * unchanged, version?}. It becomes the project's connection and shows under Settings → Connect;
    * a sync that changed files keeps a version unless `version` is false. Returns {version?, at}.
    */
   reportSync(id: string, report: SyncReport) {
-    return this.request<{ version?: number; at: string }>('/projects/' + encodeURIComponent(id) + '/syncs', { method: 'POST', body: report });
+    return this.request<{ version?: number; at: string }>('/projects/' + encodeURIComponent(id) + '/syncs', { method: 'POST', body: { ...report, ...(report.commit ? { commit: { sha: report.commit.sha } } : {}) } });
   }
   /** What fills the project: {connection: {kind: 'sdk'|'cli'|'repo', …} | null, syncs}. */
   connection(id: string) {
@@ -166,7 +215,7 @@ export class Workspace {
   createVersion(id: string, note = '', { commit }: { commit?: Commit } = {}) {
     return this.request<Version>('/projects/' + encodeURIComponent(id) + '/versions', {
       method: 'POST',
-      body: commit ? { note, commit } : { note },
+      body: commit ? { note, commit: { sha: commit.sha } } : { note },
     });
   }
   /**
@@ -200,10 +249,10 @@ export class Workspace {
   }
   /**
    * Sync a local folder into the project, like dropping it on the Files tab: only model files
-   * (RDF, SPARQL, manifest.json, rules.json, judgement reports), only the new or changed ones.
+   * (schema Turtle, SPARQL, manifest.json, rules.json), only the new or changed ones.
    * Paths start with the folder's name unless `as` says otherwise ('' for none).
    * `prune` removes project files under that prefix that the folder no longer has. The data snapshot
-   * (data/snapshot/ and data/snapshot.manifest.json) belongs to `axioth publish`: never sent or removed here.
+   * (data/snapshot/ and data/snapshot.manifest.json) is local only.
    */
   /**
    * Upload new and changed model files. With `commit` ({sha, branch, author, message, remote, dirty}, from
@@ -224,26 +273,29 @@ export class Workspace {
         const full = join(d, e.name);
         const path = prefix + relative(root, full).split(sep).join('/');
         if (SKIP.test(path)) continue;
-        // Published data goes out through `axioth publish` alone, which shows it and asks first.
-        if (isSnapshotPath(path)) {
-          log('! ' + path + ' (skipped: only axioth publish sends this path)');
-          skipped++;
-          continue;
-        }
         if (e.isDirectory()) await walk(full);
         else if (e.isFile()) {
-          if (!TEXT.test(path) || (await stat(full)).size > MAX_FILE) {
+          if (/\.(csv|tsv|jsonl|ndjson|nt|nq|rdf|trig|jsonld|n3|owl)$/i.test(path) || /(^|\/)data\//i.test(path)) localOnly();
+          if (!TEXT.test(path)) {
             skipped++;
             continue;
           }
+          if ((await stat(full)).size > MAX_FILE) localOnly();
           const text = await readFile(full, 'utf8');
-          if (isModelFile(path, text)) local.push({ path, text });
-          else skipped++;
+          if (isModelFile(path, text)) {
+            if (!definitionFile({ path, text })) localOnly();
+            local.push({ path, text });
+          } else skipped++;
         }
       }
     };
     await walk(root);
-    const remote = new Map((await this.listFiles(id)).map((f) => [f.path, f]));
+    if (report && !validWrite('POST', 'syncs', { ...report })) localOnly();
+    const remote = new Map((dryRun ? await this.listFiles(id) : await this.#writableFiles(encodeURIComponent(id))).map((f) => [f.path, f]));
+    for (const file of local) {
+      const previous = remote.get(file.path);
+      if (previous && !remoteDefinition(previous)) localOnly();
+    }
     const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
     const added = local.filter((f) => !remote.has(f.path));
     const changed = local.filter((f) => remote.has(f.path) && remote.get(f.path)?.sha256 !== sha(f.text));
@@ -251,7 +303,7 @@ export class Workspace {
     // Only what a sync brought ('source') is removed: files made on a Workspace screen are not this folder's to delete.
     const gone = prune
       ? [...remote.values()]
-          .filter((f) => f.path.startsWith(prefix) && !isSnapshotPath(f.path) && !here.has(f.path) && MODEL_KINDS.includes(f.kind) && f.origin === 'source')
+          .filter((f) => f.path.startsWith(prefix) && remoteDefinition(f) && !here.has(f.path) && f.origin === 'source')
           .map((f) => f.path)
       : [];
     // Unchanged files found here that the project does not yet count as coming from the source.
@@ -279,7 +331,7 @@ export class Workspace {
     if (!dryRun && report)
       version = (await this.reportSync(id, { ...report, ...(commit?.sha ? { commit } : {}), ...counts, ...(took ? { took } : {}) })).version;
     else if (!dryRun && commit?.sha && added.length + changed.length + gone.length)
-      version = (await this.createVersion(id, commit.message ?? '', { commit })).number;
+      version = (await this.createVersion(id, '', { commit })).number;
     return {
       ...(version ? { version } : {}),
       added: added.length,
@@ -351,10 +403,8 @@ export async function sync(dir = '.', { dsn = globalThis.process?.env?.AXIOTH_DS
   try {
     const commit = await gitCommit(dir).catch(() => null);
     return await ws.push(at.project, dir, { as, prune: true, commit, report, log });
-  } catch (e) {
-    const error = e instanceof Error ? ('code' in e ? e.code ?? e.message : e.message) : 'error';
-    warn('axioth: sync failed (' + error + '). The service is not affected.');
-    await ws.reportSync(at.project, { ...report, error: String(error) }).catch(() => {});
-    return { error: String(error) };
+  } catch {
+    warn('axioth: sync failed. The service is not affected.');
+    return { error: 'sync_failed' };
   }
 }

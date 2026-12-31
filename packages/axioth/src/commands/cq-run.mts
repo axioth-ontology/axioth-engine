@@ -39,7 +39,7 @@ SHACL 검증은 원본 사실에 계층(하위 클래스, 하위 속성)으로 �
 실패하거나 실행하지 못한 질문이 있으면 종료 코드 1로 끝난다.
 
 보고서에는 기본으로 자료의 값을 넣지 않는다: 질문마다 통과·실패, 나온 답의 수, 기대한 답과 맞은 수·빠진 수·남은 수만 적는다.
-보고서는 프로젝트 폴더에 쓰여 저장소에 커밋되거나 axioth push로 Workspace 서버에 올라갈 수 있기 때문이다.
+보고서는 로컬 전용이다. 저장소에 커밋하지 않도록 주의한다.
 --include-values를 주면 답의 값(데이터베이스에서 읽은 값)과 실행 오류의 글까지 넣는다. 그 파일이 커밋되거나 올라가면 그 값도 함께 나간다.`;
 
 const MARK: Record<string, string> = { pass: '통과', fail: '실패', error: '오류', todo: '보류', none: '없음' };
@@ -217,7 +217,7 @@ export async function runQuestions(argv: string[], { onlyInputs }: { onlyInputs?
     if (!values['include-values']) say('  자료의 값은 넣지 않았습니다(판정과 건수만). 답의 값까지 넣으려면 --include-values.');
   }
   // 값을 넣은 보고서는 그 파일이 가는 곳으로 자료의 값도 함께 간다.
-  if (values['include-values']) console.error('주의: 이 보고서에는 질문의 답(데이터베이스에서 읽은 값)이 들어 있습니다. 이 파일을 커밋하거나 axioth push로 Workspace 서버에 올리면 그 값도 함께 나갑니다.');
+  if (values['include-values']) console.error('주의: 이 보고서에는 질문의 답(데이터베이스에서 읽은 값)이 들어 있습니다. 로컬 전용이므로 커밋하지 마세요.');
   if (values.json) process.stdout.write(text);
   return { code: n.fail || n.error ? 1 : 0, ran: { dir, fingerprint, manifest: manifestFile.path, questions: list.length } };
 }

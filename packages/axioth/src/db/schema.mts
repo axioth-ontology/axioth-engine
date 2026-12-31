@@ -8,6 +8,7 @@ type ConstraintRow =
   | [string, 'c', string[] | null, null, null, null, string];
 
 // 스키마와 표본 행 읽기. pg_catalog에서 읽고, 읽기 전용 세션(session.mjs) 안에서만 질의한다.
+import { asText, catalog, kindOf, quote } from './catalog.mjs';
 import { SAMPLE, ident } from '@axioth/core/db-schema';
 
 // 사용자가 만든 스키마만: 시스템 스키마와 확장이 만든 테이블은 뺀다.
@@ -29,7 +30,13 @@ const splitName = (text: string) => { const i = text.indexOf('.'); return i < 0 
 /**
  * 고른 스키마와 테이블('이름' 또는 '스키마.이름'). 비우면 전부.
  */
-export async function readSchema(session: Pick<ReadOnlySession, 'query' | 'database' | 'asOf'>, { schemas = [], tables = [] }: { schemas?: string[]; tables?: string[] } = {}): Promise<DbSchema> {
+export async function readSchema(session: Pick<ReadOnlySession, 'query' | 'adapter' | 'database' | 'asOf'>, { schemas = [], tables = [] }: { schemas?: string[]; tables?: string[] } = {}): Promise<DbSchema> {
+  if (session.adapter) {
+    const all = (await catalog(session.adapter)).filter(t => (!schemas.length || schemas.includes(t.schema)) &&
+      (!tables.length || tables.includes(t.name) || tables.includes(t.schema + '.' + t.name)));
+    return { format: 'axioth.schema/1', database: session.adapter.label, schemas: [...new Set(all.map(t => t.schema))],
+      readAt: session.asOf, tables: all, warnings: [] };
+  }
   const { rows: found } = await session.query<[string, string, string, string | null, string | null, boolean]>(
     `SELECT c.oid::text, n.nspname::text, c.relname::text, obj_description(c.oid, 'pg_class'),
             CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint::text END, has_table_privilege(c.oid, 'SELECT')
@@ -98,8 +105,33 @@ export async function readSchema(session: Pick<ReadOnlySession, 'query' | 'datab
  * 표본 행. 가린 열과 이진 열은 데이터베이스에서 가져오지 않는다.
  * @param table '이름' 또는 '스키마.이름'
  */
-export async function readSample(session: Pick<ReadOnlySession, 'query' | 'asOf'>, table: string, { rows = SAMPLE.rows, mask = [], ignoreUnknownMask = false }: { rows?: number; mask?: string[]; ignoreUnknownMask?: boolean } = {}) {
+export async function readSample(session: Pick<ReadOnlySession, 'query' | 'adapter' | 'asOf'>, table: string, { rows = SAMPLE.rows, mask = [], select, probe, ignoreUnknownMask = false }: { select?: string[]; probe?: boolean; rows?: number; mask?: string[]; ignoreUnknownMask?: boolean } = {}) {
   if (!Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw new Error(`행 수는 1에서 ${SAMPLE.max} 사이여야 합니다.`);
+  const limit = rows + (probe ? 1 : 0);
+  function project<T extends { name: string }>(cols: T[]) {
+    return select ? select.map(name => {
+      const found = cols.find(c => c.name === name);
+      if (!found) throw { status: 400, error: 'columns', detail: '열이 변경되었습니다. 다시 선택하세요.' };
+      return found;
+    }) : cols;
+  }
+  const db = session.adapter;
+  if (db) {
+    const matches = (await catalog(db)).filter(t => t.name === table || t.schema + '.' + t.name === table);
+    if (matches.length !== 1) throw Error('table');
+    const { name, schema, columns: cols } = matches[0];
+    const q = (n: string) => quote(db.my,n);
+    const target = q(schema) + '.' + q(name);
+    const columns = project(cols).map(({ name, type }) => {
+      const kind = kindOf(db.my,type);
+      return { name, type, kind: ['integer','decimal','double'].includes(kind) ? 'number' : kind === 'boolean' ? 'boolean' : 'text',
+        hidden: mask.includes(name) ? 'masked' : kind === 'binary' ? 'binary' : null } as const;
+    });
+    const shown = columns.filter(c => !c.hidden);
+    const fields = shown.map(c => asText(db.my,q(c.name),c.type)).join(', ') || 'NULL';
+    const fetched = await db.read(`SELECT ${db.my ? '' : 'TOP (' + limit + ') '}${fields} FROM ${target}${db.my ? ' LIMIT ' + limit : ''}`);
+    return { schema, name, target, asOf: session.asOf, columns, shown, rows: shown.length ? fetched : fetched.map(() => []) };
+  }
   const want = splitName(table);
   const { rows: matches } = await session.query<[string, string, string]>(
     `SELECT c.oid::text, n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -118,12 +150,12 @@ export async function readSample(session: Pick<ReadOnlySession, 'query' | 'asOf'
   // 여러 테이블에 걸친 가릴 열 목록(프로젝트 설정)을 받을 때는 이 테이블에 없는 이름을 그냥 넘긴다.
   const unknown = ignoreUnknownMask ? [] : mask.filter((m) => !cols.some(([c]) => c === m));
   if (unknown.length) throw new Error(`가릴 열을 찾지 못했습니다: ${unknown.join(', ')}. 이 테이블의 열: ${cols.map(([c]) => c).join(', ')}`);
-  const columns = cols.map(([column, type, category, typname]) => ({
+  const columns = project(cols.map(([column, type, category, typname]) => ({
     name: column, type, kind: category === 'N' ? 'number' : category === 'B' ? 'boolean' : 'text',
     hidden: mask.includes(column) ? 'masked' : typname === 'bytea' ? 'binary' : null,
-  } as const));
+  } as const)));
   const shown = columns.filter((c) => !c.hidden);
   const target = ident(schema) + '.' + ident(name);
-  const { rows: fetched } = await session.query<(string | null)[]>(`SELECT ${shown.length ? shown.map((c) => ident(c.name) + '::text').join(', ') : 'NULL'} FROM ${target} LIMIT $1`, [rows]);
+  const { rows: fetched } = await session.query<(string | null)[]>(`SELECT ${shown.length ? shown.map((c) => ident(c.name) + '::text').join(', ') : 'NULL'} FROM ${target} LIMIT $1`, [limit]);
   return { schema, name, target, asOf: session.asOf, columns, shown, rows: shown.length ? fetched : fetched.map(() => []) };
 }

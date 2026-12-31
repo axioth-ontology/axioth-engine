@@ -1,6 +1,7 @@
 import type { Connection } from './connections.mjs';
 
-export type ReadOnlySession = Awaited<ReturnType<typeof openReadOnly>>;
+import { connect, type Adapter } from './drivers.mjs';
+export type ReadOnlySession = Awaited<ReturnType<typeof postgres>> & { adapter?: Adapter };
 // 읽기 전용 세션. 데이터베이스에 하는 모든 일은 여기서 연 세션의 읽기 전용 트랜잭션 안에서 한다.
 // 겹겹이 막는다:
 //   1. 연결한 역할의 권한을 살펴 쓰기 권한이 있으면 알리고, SELECT만 가진 역할을 만드는 SQL을 보여 준다(inspect, readerRoleSql).
@@ -18,7 +19,18 @@ export const TIMEOUTS = { connect: 10, statement: 30, lock: 5, idle: 60 };
 
 const sslOption = (mode: string) => (mode === 'disable' ? false : mode === 'require' ? { rejectUnauthorized: false } : { rejectUnauthorized: true });
 
-export async function openReadOnly(conn: Connection, { timeouts = {} }: { timeouts?: Partial<typeof TIMEOUTS> } = {}) {
+export async function openReadOnly(conn: Connection, options: { timeouts?: Partial<typeof TIMEOUTS> } = {}): Promise<ReadOnlySession> {
+  if (!conn.driver || conn.driver === 'postgres') return postgres(conn, options);
+  const timeouts = { ...TIMEOUTS, ...options.timeouts };
+  const adapter = await connect(conn, timeouts);
+  const unsupported = async (): Promise<never> => { throw Error('unsupported'); };
+  return {
+    adapter, timeouts, asOf: new Date().toISOString(), database: conn.database, user: conn.user, version: adapter.version,
+    query: unsupported, queryText: unsupported, reassert: unsupported, async close() { adapter.close(); },
+  };
+}
+
+async function postgres(conn: Connection, { timeouts = {} }: { timeouts?: Partial<typeof TIMEOUTS> } = {}) {
   const limit = { ...TIMEOUTS, ...timeouts };
   const { default: pg } = await import('pg');
   const client = new pg.Client({
@@ -81,7 +93,8 @@ export async function openReadOnly(conn: Connection, { timeouts = {} }: { timeou
 /**
  * 연결한 역할이 할 수 있는 일을 살핀다. 쓰기 권한이 있으면 warnings에 적는다.
  */
-export async function inspect(session: Pick<ReadOnlySession, 'query'>) {
+export async function inspect(session: Pick<ReadOnlySession, 'query' | 'adapter'>) {
+  if (session.adapter) return { superuser: false, replica: false, writableTables: 0, warnings: [] };
   const { rows: [[superuser, createRole, createDb, bypassRls, replica, createInDb]] } = await session.query<[boolean, boolean, boolean, boolean, boolean, boolean]>(
     `SELECT r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, pg_is_in_recovery(), has_database_privilege(current_database(), 'CREATE')
      FROM pg_roles r WHERE r.rolname = current_user`,

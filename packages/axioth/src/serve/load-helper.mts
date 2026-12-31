@@ -31,7 +31,7 @@ const allowed = (gate: Gate, origin: unknown, projectId: unknown) => typeof orig
 
 async function checkRole(session: ReadOnlySession) {
   if ((await inspect(session)).warnings.length) throw new Error('role');
-  await session.query('SET LOCAL standard_conforming_strings = on');
+  if (!session.adapter) await session.query('SET LOCAL standard_conforming_strings = on');
 }
 
 // Only the local page can create a ticket. No paths or SQL are accepted by the
@@ -55,11 +55,14 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
     if (request.method !== 'POST' || request.headers.get('origin') !== local ||
         request.headers.get('content-type') !== 'application/json') return fail('origin', 403);
     const input: Record<string, unknown> = await request.json().catch(() => null) ?? {};
-    const { origin, projectId, action, ticket, files, base, sample, emptyAsNull } = input;
+    const { origin, projectId, graphSlot, rowNumber, action, ticket, files, base, sample, emptyAsNull } = input;
     if (typeof origin !== "string" || typeof projectId !== "string" || !allowed(gate, origin, projectId)) return fail('origin', 403);
+    if (graphSlot !== undefined && (!vault.snapshot || typeof graphSlot !== 'string' || !/^[\w-]{1,80}$/.test(graphSlot) || sample)) return fail('input');
+    if (rowNumber !== undefined && (!graphSlot || rowNumber !== true || action !== 'check')) return fail('input');
     const fields = action === 'approve' ? ['ticket'] : ['files', 'base', 'sample', 'emptyAsNull'];
-    if (Object.keys(input).some(k => !['origin', 'projectId', 'action', ...fields].includes(k))) return fail('input');
-    const key = createHash('sha256').update(JSON.stringify([origin, projectId])).digest('hex');
+    if (Object.keys(input).some(k => !['origin', 'projectId', 'action', 'graphSlot', 'rowNumber', ...fields].includes(k))) return fail('input');
+    const connectionKey = createHash('sha256').update(JSON.stringify([origin, projectId])).digest('hex');
+    const key = graphSlot ? createHash('sha256').update(JSON.stringify([origin, projectId, graphSlot])).digest('hex') : connectionKey;
     if (action === 'restore' && vault.restore) {
       const dir = join(dataDir(), 'workspace', randomBytes(16).toString('hex'));
       try {
@@ -102,14 +105,15 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
       const warnings: string[] = [];
       await modelQuads(model, 'urn:axioth:check', warnings);
       if (warnings.length || !mappings.length) return fail('mapping');
-      const prepared = prepareLoad({ found: snapshot, mappings, base, limitRows: sample === true ? 100 : undefined });
+      const prepared = prepareLoad({ found: snapshot, mappings, base, rowNumber: rowNumber === true, limitRows: sample === true ? 100 : undefined });
       const { steps } = prepared;
       if (!steps.length || steps.length > 1000) return fail('mapping');
       error = 'unsafe';
+      if (graphSlot && (prepared.queries || (rowNumber && steps.length !== 1))) return fail('unsafe');
       const references = new Map<string, { name: string; offset: number }[]>();
       const labels = await checkStatements(steps, references);
       error = 'missing';
-      const conn = await vault.load(key) ?? (db && await resolveConnection(db));
+      const conn = await vault.load(connectionKey) ?? (db && await resolveConnection(db));
       if (!conn) return fail('missing');
       error = 'connection';
       const session = await openReadOnly(conn);
@@ -117,9 +121,12 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
         error = 'role';
         await checkRole(session);
         error = 'schema';
-        const resolved = await qualifyTables(session, steps, references);
+        if (session.adapter && prepared.queries) return fail('unsafe');
+        const resolved = session.adapter ? [] : await qualifyTables(session, steps, references);
         if (resolved.length) prepared.tables = [...new Set([...prepared.tables.filter(t => t.includes('.')), ...resolved])];
         await checkPlan(session, steps);
+        if (session.adapter) prepared.tables = [...new Set(steps.flatMap(s => s.relation?.parent ?
+          [s.relation.table, s.relation.parent] : [s.relation!.table]))];
       } finally { await session.close(); }
       const id = randomBytes(32).toString('base64url');
       if (tickets.size >= 8) tickets.delete(tickets.keys().next().value!);

@@ -27,6 +27,7 @@ interface Grant {
   localLoad: LocalLoad | null;
 }
 export interface Session extends Grant {
+  closeRead?: () => Promise<void>;
   hash: Buffer;
   origin: string;
   scopes: string[];
@@ -160,6 +161,10 @@ export const pairingProof = (key: Buffer, role: 'client' | 'server', transcript:
  *   memories: 기억된 브라우저의 장부. 없으면 기억하지 않는다. onEnd: 기억을 끊어 끝난 세션(돌던 실행을 멈추게 한다).
  */
 export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, notify = () => {}, now = Date.now, random = randomBytes, memories = null, onEnd = () => {} }: GateOptions) {
+  const end = (session: Session) => {
+    void session.closeRead?.();
+    onEnd(session);
+  };
   const allowed = new Set(origins.map(checkOrigin));
   const authority = authorityOf(port);
   /** @type {Map<string, { origin: string, scopes: string[], created: number, attempts: number, transcript: string, key: Buffer }>} */
@@ -177,7 +182,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     const t = now();
     for (const [id, r] of requests) if (t - r.created > PAIRING.seconds * 1000) { requests.delete(id); notify({ type: 'expired', origin: r.origin }); }
     for (const [id, c] of challenges) if (t - c.created > RECONNECT.seconds * 1000 || t < c.created) challenges.delete(id);
-    for (const s of sessions) if (s.expires <= t) onEnd(s);
+    for (const s of sessions) if (s.expires <= t) end(s);
     sessions = sessions.filter((s) => s.expires > t);
   };
   const newCode = () => [...random(PAIRING.codeLength)].map((b) => CODE_ALPHABET[b & 31]).join('');
@@ -191,7 +196,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
       const victim = same.find(s => !s.localLoad?.running);
       if (!victim) throw new Error('busy');
       sessions = sessions.filter(s => s !== victim);
-      onEnd(victim);
+      end(victim);
     }
     const token = b64url(random(32)), expires = now() + ms;
     sessions.push({ hash: sha256(token), origin, scopes, expires, memory, reconnected, database, localLoad });
@@ -202,22 +207,23 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     const gone = sessions.filter((s) => s.memory === id);
     if (!gone.length) return;
     sessions = sessions.filter((s) => s.memory !== id);
-    for (const s of gone) onEnd(s);
+    for (const s of gone) end(s);
     notify({ type: 'forgotten', origin: gone[0].origin, name: nameOf(id) });
   };
 
   return {
-    closeLoads: () => Promise.all(sessions.map(s => s.localLoad?.close())),
+    closeLoads: () => Promise.all(sessions.flatMap(s => [s.localLoad?.close(), s.closeRead?.()])),
     load(origin: string, localLoad: LocalLoad) {
       sweep();
       if (!allowed.has(origin)) throw new Error('origin');
       const scopes = localLoad.restored ? ['graph:read'] : ['graph:read', 'load:run'];
       return { scopes, ...grant(origin, scopes, TOKEN_HOURS * 3600_000, { localLoad }) };
     },
-    database(origin: string, projectId: string, conn: Connection, sample: boolean) {
+    database(origin: string, projectId: string, conn: Connection, sample: boolean, read = false) {
       sweep();
       if (!allowed.has(origin)) throw new Error('origin');
       const scopes = sample ? ['db:schema', 'db:sample'] : ['db:schema'];
+      if (read) scopes.push('db:read');
       return { scopes, ...grant(origin, scopes, TOKEN_HOURS * 3600_000, { database: { projectId, conn } }) };
     },
     origins: [...allowed],
@@ -380,7 +386,7 @@ export function gatekeeper({ desktop, origins, port, scopes: offered = SCOPES, n
     /** 토큰을 버린다(페이지가 끝낼 때). */
     revoke(origin: string | null, authorization?: string | null) {
       const s = this.session(origin, authorization);
-      if (s) { sessions = sessions.filter((x) => x !== s); onEnd(s); }
+      if (s) { sessions = sessions.filter((x) => x !== s); end(s); }
       return Boolean(s);
     },
     counts: () => (sweep(), { sessions: sessions.length, pending: requests.size }),

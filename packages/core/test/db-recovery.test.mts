@@ -87,5 +87,15 @@ test('inline discovery prefers Windows background and binds frame, origin, proje
   }
   assert.equal(opened, 1);
   assert.equal((await result).dbPlatform, 'windows');
+  await assert.rejects(embedDatabase({ iframe, helper, projectId, driver: 'mysql' }));
+  const multi = { ...helper, drivers: ['postgres', 'mysql', 'sqlserver'] };
+  const peer = { postMessage(data: unknown) {
+    assert.deepEqual(data, { type: 'axioth.db.open', projectId, scopes: ['db:schema'], driver: 'sqlserver' });
+  } };
+  const connected = embedDatabase({ iframe: { contentWindow: peer }, helper: multi, projectId, driver: 'sqlserver' });
+  receive({ source: peer, origin, data: { type: 'axioth.db.ready', projectId } });
+  for (const driver of ['mysql', 'sqlserver']) receive({ source: peer, origin,
+    data: { type: 'axioth.db.connected', driver, projectId, token: 'x'.repeat(43), scopes: ['db:schema'] } });
+  assert.equal((await connected).db, 'SQL Server');
   assert.equal(listeners.receive, null);
 });
