@@ -1,6 +1,7 @@
-// axioth publish를 처음부터 끝까지: 진짜 PostgreSQL → axioth load → axioth publish → 시험용 Workspace. 건수는 데이터베이스와 axioth query에 따로 물어 견준다.
+// axioth publish를 처음부터 끝까지: 진짜 PostgreSQL → axioth load → axioth publish → 로컬 스냅샷. 건수는 데이터베이스와 axioth query에 따로 물어 견준다.
 // AXIOTH_TEST_PG_URL이 있을 때만 돈다.
 import './helpers/guard.mjs';
+import { readSnapshot } from './helpers/local-snapshot.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -20,9 +21,16 @@ const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', X = 'http://exam
 const work = mkdtempSync(join(tmpdir(), 'axioth-publish-'));
 const project = join(work, 'project');
 let db: Awaited<ReturnType<typeof tempDatabase>>, env: NodeJS.ProcessEnv, ws: Awaited<ReturnType<typeof fakeWorkspace>>;
-const axioth = (...args: string[]) => new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => {
+const execute = (...args: string[]) => new Promise<{ status: string | number; stdout: string; stderr: string }>((done) => {
   execFile(process.execPath, [bin, ...args], { cwd: project, encoding: 'utf8', env, maxBuffer: 1e8 }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr }));
 });
+const axioth = async (...args: string[]) => {
+  const before = ws.requests.length;
+  const result = await execute(...args, ...(args[0] === 'publish' ? ['--out', join(work, 'snapshot')] : []));
+  if (args[0] === 'publish') assert.equal(ws.requests.length, before);
+  if (!result.status && args[0] === 'publish') readSnapshot(ws, join(work, 'snapshot'));
+  return result;
+};
 const rows = async (text: string) => Number((await sql(text, db.name)).rows[0].n);
 const asked = async (pattern: string) => Number((await axioth('query', '-e', `PREFIX ex: <${X}> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ${pattern} }`)).stdout.trim().split('\n')[1]);
 const manifest = () => {
@@ -71,7 +79,7 @@ after(async () => {
 });
 
 test('from the database to the project: a sampled class, a whole class, an empty one, and nothing else', { skip }, async () => {
-  const r = await axioth('publish', '--class', 'Order', '--class', 'Customer', '--class', 'Refund', '--exclude', 'email', '--yes');
+  const r = await axioth('publish', '--class', 'Order', '--class', 'Customer', '--class', 'Refund', '--exclude', 'email', '--dry-run');
   assert.equal(r.status, 0, r.stderr);
   const m = manifest(), facts = published();
   assert.ok(checkParts(m, ws.list()).ok);
@@ -94,10 +102,6 @@ test('from the database to the project: a sampled class, a whole class, an empty
   const sent = ws.requests.map((x) => JSON.stringify(x.body ?? '')).join('\n');
   assert.ok(admin && admin.password !== undefined);
   for (const secret of ['private.example', 'STAFF-ONLY', X + 'Party', db.name, admin.password.length > 3 ? admin.password : '\u0000']) assert.ok(!sent.includes(secret), secret);
-  // 자료는 요청 하나로 가고, 서버와 플랫폼의 한도 아래다.
-  const put = ws.requests.filter((x) => x.body?.files?.some((f) => f.path.endsWith('.nt')));
-  assert.equal(put.length, 1);
-  assert.ok(put[0].length < 4 * 1024 * 1024 && put[0].bytes < 4_500_000, String(put[0].bytes));
   assert.ok(m.parts.reduce((n, p) => n + p.bytes, 0) <= 3_500_000);
   assert.deepEqual(m.basis.mappings.map((f) => [f.path, /^axioth-content\/1:/.test(f.contentHash ?? '')]), [['shop/shop.r2rml.ttl', true]]);
 });
@@ -106,10 +110,10 @@ test('publishing again after a reload gives the same bytes, and a smaller choice
   const parts = () => ws.list().filter((f) => f.path.startsWith('data/snapshot/')).map((f) => [f.path, f.sha256]);
   const before = parts();
   assert.equal((await axioth('load')).status, 0);
-  assert.equal((await axioth('publish', '--class', 'Order', '--class', 'Customer', '--class', 'Refund', '--exclude', 'email', '--yes')).status, 0);
+  assert.equal((await axioth('publish', '--class', 'Order', '--class', 'Customer', '--class', 'Refund', '--exclude', 'email', '--dry-run')).status, 0);
   assert.deepEqual(parts(), before);
-  assert.equal((await axioth('publish', '--class', 'Party', '--property', 'name', '--yes')).status, 0);
+  assert.equal((await axioth('publish', '--class', 'Party', '--property', 'name', '--dry-run')).status, 0);
   assert.deepEqual(parts().map(([p]) => p), ['data/snapshot/derived.nt', 'data/snapshot/part-1.nt']);
   assert.deepEqual([manifest().coverage[0].included, manifest().coverage[0].total], [301, await asked('?s a ex:Party')]);
-  assert.equal(ws.versions.length, 3);
+  assert.equal(ws.writes().length, 0);
 });

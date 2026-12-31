@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-`axioth`는 온톨로지를 만들면서 그것이 제 몫을 하는지 알고 싶은 사람을 위한 명령줄 프로그램이다. 역량 질문, 질의, 온톨로지 파일을 읽어 어떤 질문에 답할 수 있고 어떤 개념이 아직 없는지 보여 준다. 내 PostgreSQL을 읽기 전용으로 읽어 W3C R2RML 매핑을 실행하고, 그 결과를 내 컴퓨터의 그래프로 두고, 추론한 사실까지 SPARQL로 물을 수도 있다. 자료는 내 컴퓨터에 남는다. 밖으로 보내는 명령은 `axioth publish` 하나이고, 무엇이 나가는지 보여 주고 먼저 묻는다.
+`axioth`는 온톨로지를 만들면서 그것이 제 몫을 하는지 알고 싶은 사람을 위한 명령줄 프로그램이다. 역량 질문, 질의, 온톨로지 파일을 읽어 어떤 질문에 답할 수 있고 어떤 개념이 아직 없는지 보여 준다. 내 PostgreSQL을 읽기 전용으로 읽어 W3C R2RML 매핑을 실행하고, 그 결과를 내 컴퓨터의 그래프로 두고, 추론한 사실까지 SPARQL로 물을 수도 있다. 원본과 행 값, 표본, RDF 데이터, 스냅샷은 크기와 관계없이 내 컴퓨터에만 둔다. Workspace에는 지원하는 모델과 역량 질문 정의만 보낸다. 자료와 보고서는 동기화할 폴더 밖에 둔다.
 
 **처음이면 [15분 따라 하기](docs/tutorial.md)부터 본다.** 샘플 PostgreSQL을 띄우고, 질문하고, 답의 근거까지 본다. 계정은 없어도 된다.
 
@@ -84,7 +84,7 @@ axioth store use native
 | `axioth serve` | 짝지은 브라우저에 로컬 API를 연다. [지표](docs/metrics.md) 변경은 별도 허가가 필요하다 |
 | `axioth llm`, `serve --llm` | 짝지은 페이지가 보낸 글을 내 AI로 실행한다. 기본은 꺼져 있다. 고르면 브라우저를 30일 기억하고, `axioth llm browsers`로 보고 끊는다 |
 | `axioth mcp` | 내 에이전트를 위한 MCP 서버. 행의 값은 켜기 전에는 내주지 않는다 |
-| `axioth publish` | 고른 클래스를 보여 주고 확인을 받은 뒤 Workspace 프로젝트로 보낸다 |
+| `axioth publish --dry-run --class Book` | 네트워크를 쓰지 않고 로컬 스냅샷을 만든다 |
 | `axioth connect`, `login`, `link`, `push`, `status`, `open`, `review`, `files`, `version` | 저장소의 모델 파일을 Workspace 프로젝트에 맞춰 둔다 |
 
 전체 명령은 `axioth --help`, 옵션은 `axioth <명령> --help`에 있다.

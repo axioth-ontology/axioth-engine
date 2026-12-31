@@ -26,7 +26,7 @@ test('dev and prod route independently without touching the legacy project or ma
   const config = join(dir, '.axioth');
   mkdirSync(config);
   mkdirSync(join(dir, 'backend'));
-  writeFileSync(join(dir, 'backend', 'model.ttl'), '<urn:a> <urn:b> <urn:c> .');
+  writeFileSync(join(dir, 'backend', 'model.ttl'), '<urn:a> a <http://www.w3.org/2002/07/owl#Class> .');
   const legacy = JSON.stringify({ url:prod, project:'old', name:'original', dir:'backend' });
   writeFileSync(join(config,'project.json'), legacy);
   const mock = join(dir, 'mock.mjs');
@@ -37,7 +37,7 @@ test('dev and prod route independently without touching the legacy project or ma
       if (options.headers.authorization !== 'Bearer ' + token) throw Error('wrong credentials');
       if (process.env.FAIL_PREVIEW && url.endsWith('/files')) throw Error('preview unavailable');
       console.error(options.method, url);
-      return Response.json({projects:[{id:name, name}], files:[]});
+      return Response.json({projects:[{id:name, name}], localOnly:true, files:[]});
     };
   `);
   const run = (args: string, {cwd=dir, input='', fail=false, offline=false} = {}) => {

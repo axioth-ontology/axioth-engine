@@ -330,7 +330,7 @@ export const USAGE = `axioth: check an ontology against its questions, and conne
   axioth query <file.rq>       read-only SPARQL on the current load
   axioth infer                 re-run inference on a load's facts with the model as it is now
   axioth explain <s> <p> <o>   is this fact asserted or inferred, and from what
-  axioth publish --class <C>   send chosen classes of the current load to the linked project as a data snapshot
+  axioth publish --dry-run --class <C>   write a local snapshot without network access
                                (shows what leaves and asks first; --dry-run writes the files only)
   axioth desktop install       register the Workspace app link for this Linux desktop
   axioth desktop startup on|off   enable or disable the Windows database helper at sign-in

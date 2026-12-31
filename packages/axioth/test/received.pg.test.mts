@@ -77,12 +77,11 @@ test('the commands after it go by the same files: infer takes the model of now, 
   assert.equal(report.loaded.load.modelCurrent, true);
   assert.deepEqual(report.inputs.map(([path]: string[]) => path), ['project/queries/manifest.json', 'project/queries/q.rq']);
 
-  const sent = await axioth('publish', '--class', 'Book', '--yes');
+  const sent = await axioth('publish', '--class', 'Book', '--dry-run', '--out', join(work, 'snapshot'));
   assert.equal(sent.status, 0, sent.stderr);
   assert.doesNotMatch(sent.stdout, /모델 파일이 바뀌었습니다/);
-  const file = ws.files.get('data/snapshot.manifest.json');
-  assert.ok(file);
-  const { manifest } = checkManifest(file.text);
+  const text = readFileSync(join(work, 'snapshot/data/snapshot.manifest.json'), 'utf8');
+  const { manifest } = checkManifest(text);
   assert.ok(manifest);
   const { basis } = manifest;
   assert.deepEqual([...basis.mappings, ...basis.modelFiles].map((f) => f.path), ['repo/map/book.ttl', 'repo/onto.ttl']);

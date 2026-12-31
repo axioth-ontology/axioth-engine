@@ -1,3 +1,4 @@
+import { kindOf } from '@axioth/core/file-kinds';
 // 시험용 Workspace: axioth publish와 push가 쓰는 파일 API만 흉내 낸다. 메모리에만 있고 이 컴퓨터에서만 닿는다.
 // 클라이언트에게 가장 나쁜 경우를 만든다: 요청이 어디에서든 멈출 수 있고(fail), 두 요청이 파일마다 엇갈릴 수 있고(interleave), 지우기를 먼저 할 수도 있다(removeFirst).
 // 진짜 서버가 이렇게 한다는 뜻이 아니다. CLI는 서버가 어떻게 바꾸든 목록을 확인해서 맞춰야 한다.
@@ -62,12 +63,12 @@ export async function fakeWorkspace(t: import('node:test').TestContext | null, {
       const taken = list().filter((f) => ['ontology', 'alignment', 'vendor', 'rules', 'mapping'].includes(f.kind));
       return answer(200, { for: 'load', files: taken.map(({ path, kind, sha256, size }) => ({ path, kind, sha256, size, text: files.get(path)?.text })) });
     }
-    if (req.method === 'GET') return answer(200, { files: list() });
+    if (req.method === 'GET') return answer(200, { localOnly: true, files: list() });
     if (state.connection === 'repo') return answer(409, { error: 'repoConnected' });
     if (text.length > 4 * 1024 * 1024) return answer(413, { error: 'tooLarge' });
     if (!body) throw new Error("Missing body");
     let left = how?.after ?? Infinity;
-    const puts = (body.files ?? []).map((f) => () => put(f.path, f.text, f.kind)), removes = (body.remove ?? []).filter((p) => files.get(p)?.origin === 'source').map((p) => () => files.delete(p));
+    const puts = (body.files ?? []).map((f) => () => put(f.path, f.text, f.kind ?? kindOf(f.path, f.text))), removes = (body.remove ?? []).filter((p) => files.get(p)?.origin === 'source').map((p) => () => files.delete(p));
     const steps = state.removeFirst ? [...removes, ...puts] : [...puts, ...removes];
     for (const step of steps) { if (state.interleave) await new Promise((done) => setTimeout(done, Math.random() * 3)); if (left-- <= 0) return how?.drop ? req.socket.destroy() : answer(500, { error: 'error' }); step(); }
     answer(200, { files: list() });
