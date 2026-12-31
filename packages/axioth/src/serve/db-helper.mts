@@ -77,7 +77,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }: HelperOpti
       if (action !== 'approve' || entry?.key !== key) return reply({ error: 'expired' }, 403);
       tested.delete(ticket);
       if (input.save === true) await vault.save(key, entry.conn);
-      return reply({ ...gate.database(origin, projectId, entry.conn, input.sample === true), driver: entry.conn.driver ?? 'postgres' });
+      return reply({ ...gate.database(origin, projectId, entry.conn, input.sample === true, input.read === true), driver: entry.conn.driver ?? 'postgres' });
     } catch (e) {
       const code = e && typeof e === 'object' && 'code' in e ? e.code : undefined;
       if (code === 'role') return reply({ error: 'role' }, 403);

@@ -7,6 +7,8 @@ import { kindOf, quote } from '../src/db/catalog.mjs';
 import { readSample, readSchema } from '../src/db/schema.mjs';
 import { openReadOnly } from '../src/db/session.mjs';
 import { prepareLoad } from '../src/r2rml/materialize.mjs';
+import { gatekeeper } from '../src/serve/security.mjs';
+import { databaseReads } from '../src/serve/db-read.mjs';
 import { runPlan } from '../src/r2rml/execute.mjs';
 
 const mapping = { kind: 'mapping', path: 'orders.ttl', text: `@prefix rr: <http://www.w3.org/ns/r2rml#>.
@@ -46,6 +48,36 @@ for (const driver of ['postgres','mysql','sqlserver'] as const) {
     const password = process.env.AXIOTH_FIXTURE_PASSWORD;
     assert.ok(password);
     const conn = { driver, host: '127.0.0.1', port, user: 'reader', database: 'fixture', password, ssl: 'disable' };
+    if (process.env.AXIOTH_FIXTURE_BULK) {
+      const origin = 'http://localhost:3179';
+      const gate = gatekeeper({ origins: [origin], port: 17890 });
+      const grant = gate.database(origin,'fixture',conn,false,true);
+      const session = gate.session(origin,'Bearer ' + grant.token)!;
+      const read = databaseReads(2 * 1024 * 1024, () => () => {});
+      const signal = new AbortController().signal;
+      const ids = new Set<string>();
+      let input: Record<string, unknown> = { table: 'bulk_rows', columns: ['label','id'] };
+      let count = 0, pages = 0;
+      for (;;) {
+        const result = await read(session,input,signal);
+        assert.ok('rows' in result);
+        const json = JSON.stringify(result);
+        assert.ok(Buffer.byteLength(json) <= 2 * 1024 * 1024);
+        assert.ok(!json.includes('never-read'));
+        pages++;
+        for (const [,id] of result.rows) {
+          assert.ok(id);
+          ids.add(id);
+          count++;
+        }
+        if (result.cursor === null) break;
+        input = { cursor: result.cursor };
+      }
+      assert.ok(pages > 1);
+      assert.equal(count,12001);
+      assert.equal(ids.size,count);
+      assert.ok(ids.has('12001'));
+    }
     const db = await openReadOnly(conn);
     t.after(() => db.close());
     const orders = (await readSchema(db)).tables.find(t => t.name === 'orders');

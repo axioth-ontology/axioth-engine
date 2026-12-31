@@ -22,6 +22,15 @@ Windows Docker Desktop(Linux 컨테이너)과 Linux Docker Engine에서 같은 D
 - 새 두 드라이버는 R2RML의 `rr:tableName`과 열 참조, 키 조인을 지원합니다. `rr:sqlQuery`는 거부합니다. 이름은 매핑에서 큰따옴표로 감싸고, 스키마가 겹치면 스키마와 표 이름을 각각 지정하세요. MySQL에서는 DB 이름이 스키마입니다. 갱신에 실패하면 마지막 성공 그래프를 다시 열 수 있습니다.
 - `discoverDatabase`의 `drivers`에 있는 `postgres`, `mysql`, `sqlserver`를 `embedDatabase`의 `driver`로 지정합니다. 선택 조회는 `POST /v1/db/sample`에 `{"table":"dbo.orders","columns":["amount","id"],"rows":100}`을 보냅니다. 요청한 순서로 반환하며 기본 5행, 최대 2,000행, 행 데이터 2 MiB입니다. 추가 행이 있거나 크기를 초과하면 `truncated: true`입니다. 누락된 열은 `columns` 오류로 거부합니다. 표본 조회는 그래프를 저장하지 않습니다. 구버전 도우미에 선택 열을 보내지 마세요.
 
+### 전체 읽기와 원천별 그래프
+
+`discoverDatabase`의 `dbRead`가 true인 도우미에서만 전체 읽기를 요청합니다. `embedDatabase`에 `scopes: ['db:schema', 'db:read']`를 넘기고 사용자가 전체 읽기를 체크했는지 반환된 세션의 scopes에서 확인합니다. 표본 권한으로는 전체 조회가 불가능합니다. 전체 읽기는 허용된 Workspace 출처의 이 프로젝트에만 행을 전달합니다. 팀 공유나 외부 전송 권한은 포함하지 않습니다.
+
+1. `POST /v1/db/read`에 `{"table":"dbo.orders","columns":["amount","id"]}`를 보냅니다. 선택한 열을 지정한 순서로 읽습니다. 없어진 열과 이진 열은 거부합니다.
+2. 응답의 `table`, `asOf`, `columns`, `rows`, `cursor`를 확인하고 행을 로컬 임시 저장소에 추가합니다. 같은 세션과 경로에 `{"cursor":"직전 응답의 값"}`을 한 번씩 순서대로 보냅니다. 한 번 시작한 조회의 결과를 나누므로 별도 페이지 정렬이나 행 번호 비교가 필요 없습니다. 전체 행 수 제한은 없고 JSON 응답당 2 MiB입니다. 한 행과 메타데이터가 한 응답에 들어가지 않으면 `row_too_large`로 실패합니다.
+3. `cursor: null`까지 성공해야 로컬 저장본을 교체합니다. 실패나 취소 시 임시 결과만 폐기하고 다시 시작합니다. 취소는 `{"cursor":"직전 응답의 값","cancel":true}`로 요청합니다. 한 승인당 한 건만 열 수 있으며 60초 동안 다음 요청이 없거나 토큰을 폐기하면 조회를 닫습니다.
+4. Docker에서 로컬 그래프를 따로 유지하려면 `approval`에 원천별 `graphSlot`을 지정합니다. 영문자와 숫자, 밑줄, 하이픈으로 1~80자입니다. 기존 프로젝트 연결을 사용하며 기본 그래프와 별개로 저장합니다. 같은 출처, 프로젝트, graphSlot으로 `restore: true`를 재승인해 복원합니다. 이 경로는 `rr:tableName` 전체 적재만 허용합니다. 키 없는 단일 매핑에서 `rowNumber: true`와 템플릿의 `{__axioth_row_number}`를 사용하면 동일한 행도 구분합니다. 이 이름은 해당 모드에서 예약되며 행 번호는 갱신마다 달라질 수 있습니다. 그래프 적재는 전체 읽기와 독립된 새 트랜잭션입니다. 두 실행 사이에 원본이 바뀌면 결과가 다를 수 있습니다.
+
 ### 합성 DB 회귀 시험
 
 비어 있는 격리 시험 DB `fixture`에서만 관리자가 `docker/fixture.sql`을 실행하고 `reader`에 두 표의 SELECT만 부여합니다. SQL Server는 사용 조건에 동의한 개발 환경에서만 직접 준비하세요. 시험 사용자 암호를 `AXIOTH_FIXTURE_PASSWORD` 환경 변수로 제공하고, 각 시험 DB의 루프백 포트를 `AXIOTH_FIXTURE_POSTGRES`, `AXIOTH_FIXTURE_MYSQL`, `AXIOTH_FIXTURE_SQLSERVER`에 설정합니다. `pnpm build` 후 `node --test packages/axioth/test/drivers.test.mjs`로 키와 선택 열, 매핑을 확인합니다. 포트가 없는 DB는 건너뜁니다.

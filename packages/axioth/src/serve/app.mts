@@ -61,6 +61,7 @@ import { withoutPaths } from '../outward.mjs';
 import { REMEMBER_VERSION } from '@axioth/core/pairing';
 import { loadHelper } from './load-helper.mjs';
 import { databaseVault } from './db-vault.mjs';
+import { databaseReads } from './db-read.mjs';
 import { dbHelper, dbPlatform } from './db-helper.mjs';
 import { hostAllowed } from './security.mjs';
 
@@ -103,10 +104,15 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     try { const v: unknown = JSON.parse(text); if (!allowAll && (!v || typeof v !== 'object' || Array.isArray(v))) throw 0; return v; } catch { throw { status: 400, error: 'json' }; }
   }
 
-  // DB에는 요청마다 읽기 전용 세션을 열고 닫는다. 오류에는 주소도 비밀번호도 싣지 않는다.
+  // 전체 읽기는 마지막 청크 또는 취소까지 같은 세션을 점유한다. 오류에는 주소도 비밀번호도 싣지 않는다.
   // 도우미가 승인한 연결은 토큰에 고정한다. 기존 코드로 짝지은 세션은 프로젝트 설정(.axioth/project.json의 db)만 쓴다.
   // 어느 쪽도 연결을 찾지 못하면 환경 변수나 다른 저장 연결을 대신 쓰지 않는다.
   let dbSessions = 0;
+  const reads = databaseReads(MAX_SAMPLE_BYTES, () => {
+    if (dbSessions >= DB_SESSIONS) throw { status: 429, error: 'db_busy' };
+    dbSessions++;
+    return () => { dbSessions--; };
+  });
   async function withDb<T>(approval: Session["database"], work: (session: ReadOnlySession) => Promise<T>) {
     if (!db && !approval) throw { status: 409, error: 'no_db', detail: '프로젝트 폴더에서 axioth db add <이름>을 실행하고 axioth serve를 다시 띄우세요. 연결이 이미 있으면 프로젝트 설정(.axioth/project.json)의 db에 그 이름을 적으세요.' };
     // 페이지가 사용자의 DB 연결 자리를 다 쓰지 못하게, 한 번에 여는 세션의 수를 묶는다.
@@ -180,6 +186,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       // 표 구조 화면이 받는 한도를 넘는지도 함께 알려 준다. 넘으면 페이지가 스키마나 테이블을 고르게 한다.
       return { schema, ddl, problems: schemaProblems(schema, ddl), limits: DDL_LIMITS };
     }) },
+    'POST /v1/db/read': { scope: 'db:read', run: (input, _url, { session, signal }) => reads(session, input, signal) },
     'POST /v1/db/sample': { scope: 'db:sample', run: (input, _url, { session: auth }) => withDb(auth.database, async (session) => {
       const rows = input.rows ?? SAMPLE.rows;
       if (typeof input.table !== 'string' || !input.table || input.table.length > 200) throw { status: 400, error: 'table' };
@@ -230,7 +237,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       if (loader && url.pathname === '/load-helper') return done(await loader(request));
       if (helper && url.pathname === '/db-helper') return done(await helper(request));
       if (desktop?.vault && (!origin || !gate.originAllowed(origin))) return done(json(403, { error: 'origin' }));
-      if (desktop?.vault && !/^\/v1\/(status|loads|model|query|explain|db\/(schema|sample)|load\/(start|status|cancel)|pair\/revoke)$/.test(url.pathname)) {
+      if (desktop?.vault && !/^\/v1\/(status|loads|model|query|explain|db\/(schema|sample|read)|load\/(start|status|cancel)|pair\/revoke)$/.test(url.pathname)) {
         return done(json(404, { error: 'not_found' }));
       }
       if (url.pathname === '/mcp') {
@@ -268,7 +275,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session && known && helper && (autoDiscover || url.searchParams.get('localLoad') === '1' || url.searchParams.get('dbPlatform') === dbPlatform)) {
-            Object.assign(base, { localLoad: true, dbHelper: true, drivers: ['postgres', 'mysql', 'sqlserver'], dbInline: true, loadInline: Boolean(desktop?.vault), dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
+            Object.assign(base, { localLoad: true, dbHelper: true, dbRead: true, drivers: ['postgres', 'mysql', 'sqlserver'], dbInline: true, loadInline: Boolean(desktop?.vault), dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
           }
           if (known && desktop?.secret && desktop.until! >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);

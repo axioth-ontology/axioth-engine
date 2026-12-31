@@ -22,6 +22,7 @@ export interface PrepareOptions {
   mappings: Parameters<typeof fileHashes>[0];
   base: string;
   limitRows?: number;
+  rowNumber?: boolean;
   values?: LoadValues;
 }
 interface LoadReport { progress?: LoadProgress; stage?: string; attempts?: number }
@@ -42,11 +43,11 @@ export interface MaterializeOptions {
 }
 
 // Execution has no dependency on Workspace credentials, publishing or file discovery.
-export function prepareLoad({ found, mappings, base, limitRows, values = {} }: PrepareOptions) {
+export function prepareLoad({ found, mappings, base, limitRows, rowNumber, values = {} }: PrepareOptions) {
   const { files: modelFiles_, hash: modelHash } = modelPartsOf(found);
 
   const mapping = readR2rml(mappings);
-  const steps = planR2rml(mapping, { base, only: values.only ?? [], limitRows });
+  const steps = planR2rml(mapping, { base, only: values.only ?? [], limitRows, rowNumber });
   if (!steps.length) throw new Error('실행할 TriplesMap이 없습니다.');
   const warnings = [];
   if (limitRows) warnings.push(`표본 적재입니다: 논리 테이블마다 앞의 ${limitRows.toLocaleString('en')}행만 읽었습니다. 건수와 관계가 전체와 다릅니다.`);

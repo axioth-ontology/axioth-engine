@@ -6,7 +6,7 @@ function helperClient(origins: string[], project: string | null) {
   if (!peer || (project && (peer === window || peer !== window.top))) return;
   function el(id: 'source' | 'driver'): HTMLSelectElement;
   function el(id: 'controls'): HTMLFieldSetElement;
-  function el(id: 'port' | 'host' | 'password' | 'save' | 'sample'): HTMLInputElement;
+  function el(id: 'port' | 'host' | 'password' | 'save' | 'sample' | 'read'): HTMLInputElement;
   function el(id: string): HTMLElement;
   function el(id: string) { return document.getElementById(id)!; }
   const say = (text: string) => { el('notice').textContent = text; };
@@ -23,7 +23,7 @@ function helperClient(origins: string[], project: string | null) {
     if (event.source !== peer || !origins.includes(event.origin) || event.data?.type !== 'axioth.db.open' ||
         typeof event.data.projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(event.data.projectId) ||
         (project && event.data.projectId !== project) || !Array.isArray(event.data.scopes) ||
-        !event.data.scopes.includes('db:schema') || event.data.scopes.some(s => !['db:schema', 'db:sample'].includes(s))) return;
+        !event.data.scopes.includes('db:schema') || event.data.scopes.some(s => !['db:schema', 'db:sample', 'db:read'].includes(s))) return;
     window.removeEventListener('message', open);
     const { origin, data: { projectId, scopes } } = event;
     type Replies = {
@@ -74,6 +74,7 @@ function helperClient(origins: string[], project: string | null) {
       const platformName = { docker: 'Docker', windows: 'Windows', wsl: 'WSL', mac: 'macOS', linux: 'Linux' }[platform];
       el('context').textContent = platformName + ' · ' + origin + ' · ' + projectId;
       el('duration').textContent = localHost ? '이 프로젝트의 연결을 Docker 볼륨에 암호화해 저장 (Docker 관리자는 접근 가능)' : secure ? 'Windows 계정으로 암호화해 이 프로젝트에 저장' : '도우미가 종료될 때까지 메모리에 저장';
+      el('readRow').hidden = !scopes.includes('db:read');
       el('sampleRow').hidden = !scopes?.includes('db:sample');
       if (cli && (!fixed || fixed === 'postgres')) source.add(new Option('CLI · ' + cli, 'cli'));
       if (saved && (!fixed || fixed === savedDriver)) source.add(new Option('저장됨 · ' + saved, 'saved', true, true));
@@ -107,14 +108,14 @@ function helperClient(origins: string[], project: string | null) {
         editor.hidden = el('test').hidden = true;
         el('confirm').hidden = false;
         el('saveRow').hidden = source.value !== 'new';
-        el('save').checked = el('sample').checked = false;
+        el('save').checked = el('read').checked = el('sample').checked = false;
         say('연결 성공 · ' + result.target);
       });
     };
     el('edit').onclick = edit;
     el('approve').onclick = () => run(async () => {
       if (peer.closed) throw new Error('Workspace에서 다시 열어 주세요.');
-      const session = await request('approve', { ticket, sample: !el('sampleRow').hidden && el('sample').checked, save: !el('saveRow').hidden && el('save').checked });
+      const session = await request('approve', { ticket, read: !el('readRow').hidden && el('read').checked, sample: !el('sampleRow').hidden && el('sample').checked, save: !el('saveRow').hidden && el('save').checked });
       peer.postMessage({ type: 'axioth.db.connected', projectId, ...session }, origin);
       el('controls').hidden = true;
       say('연결했습니다. Workspace로 돌아가세요.');
@@ -152,6 +153,7 @@ select,input:not([type=checkbox]){display:block;width:100%;margin-top:4px}button
 </div><button id="test" class="primary">연결 테스트</button>
 <div id="confirm" hidden>
 <p>위 프로젝트에서 12시간 동안 테이블 구조를 읽도록 허용합니다. AI 사용 권한은 포함되지 않습니다.</p>
+<label id="readRow"><input id="read" type="checkbox"> 이 프로젝트에서 선택하는 열의 모든 행 읽기 및 로컬 저장 허용 (12시간)</label>
 <label id="sampleRow"><input id="sample" type="checkbox"> 표본 행 조회도 허용</label>
 <label id="saveRow"><input id="save" type="checkbox"> <span id="duration"></span></label>
 <button id="approve" class="primary">구조 조회 허용하고 연결</button><button id="edit">다시 입력</button>

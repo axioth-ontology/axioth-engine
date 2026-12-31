@@ -411,7 +411,7 @@ async function probeDatabase(port: number, preferredPlatform?: string, signal?: 
     });
     const info = response.ok ? await readJson(response) : null;
     if (info?.name === 'axioth' && info.dbHelper === true && (!preferredPlatform || info.dbPlatform === preferredPlatform)) {
-      return { address, drivers: strings(info.drivers) ? info.drivers : undefined, desktop: info.dbDesktop, dbPlatform: info.dbPlatform, inline: info.dbInline === true, loadInline: info.loadInline === true, background: info.dbBackground === true };
+      return { address, dbRead: info.dbRead === true, drivers: strings(info.drivers) ? info.drivers : undefined, desktop: info.dbDesktop, dbPlatform: info.dbPlatform, inline: info.dbInline === true, loadInline: info.loadInline === true, background: info.dbBackground === true };
     }
   } catch { /* closed port */ }
 }
@@ -443,7 +443,7 @@ function databaseSession(data: unknown, projectId: string, scopes: string[], hel
   const { address } = helper;
   if (!isObject(data) || data.type !== 'axioth.db.connected' || data.projectId !== projectId ||
       typeof data.token !== 'string' || !/^[\w-]{43}$/.test(data.token) || !strings(data.scopes) ||
-      !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample'].includes(s) || !scopes.includes(s))) return null;
+      !data.scopes.includes('db:schema') || data.scopes.some(s => !['db:schema', 'db:sample', 'db:read'].includes(s) || !scopes.includes(s))) return null;
   return sessionFor({
     address, dbPlatform: helper.dbPlatform, db: data.driver === 'mysql' ? 'MySQL' : data.driver === 'sqlserver' ? 'SQL Server' : 'PostgreSQL', token: data.token, scopes: data.scopes, expiresAt: data.expiresAt,
     send(url, init) {
@@ -464,9 +464,9 @@ export async function discoverDatabase({ preferredPlatform, signal }: DiscoveryO
 export async function embedDatabase({ driver, iframe, helper, projectId, scopes = ['db:schema'], signal, onReady }: EmbedOptions) {
   const peer = iframe?.contentWindow;
   const address = helper?.address;
-  if ((driver && !helper?.drivers?.includes(driver)) || !peer || !Array.from({ length: 21 }, (_, i) => 'http://' + serveAuthority(DEFAULT_PORT + i)).includes(address) ||
+  if ((scopes?.includes('db:read') && !helper?.dbRead) || (driver && !helper?.drivers?.includes(driver)) || !peer || !Array.from({ length: 21 }, (_, i) => 'http://' + serveAuthority(DEFAULT_PORT + i)).includes(address) ||
       typeof projectId !== 'string' || !/^[\w.:-]{1,200}$/.test(projectId) ||
-      !Array.isArray(scopes) || !scopes.includes('db:schema') || scopes.some(s => !['db:schema', 'db:sample'].includes(s))) {
+      !Array.isArray(scopes) || !scopes.includes('db:schema') || scopes.some(s => !['db:schema', 'db:sample', 'db:read'].includes(s))) {
     throw new PairingError('project', '연결 환경과 프로젝트를 확인하세요.');
   }
   if (signal?.aborted) throw new PairingError('aborted', '연결을 취소했습니다.');
@@ -619,10 +619,15 @@ export async function loadEngines(preferred: readonly number[], signal: AbortSig
     (preferred.includes(a.port) ? 0 : Number(!a.background) - Number(!b.background)));
 }
 
-export function approval({ projectId, port, iframe, base, files = [], signal, restore = false }: { projectId: string, port: number, iframe?: (HelperFrame & Pick<HTMLIFrameElement, 'removeAttribute'>) | null, base?: string, files?: unknown[], signal: AbortSignal, restore?: boolean }) {
+export function approval({ projectId, graphSlot, rowNumber, port, iframe, base, files = [], signal, restore = false }: { projectId: string, graphSlot?: string, rowNumber?: boolean, port: number, iframe?: (HelperFrame & Pick<HTMLIFrameElement, 'removeAttribute'>) | null, base?: string, files?: unknown[], signal: AbortSignal, restore?: boolean }) {
   const origin = address(port);
   if (signal.aborted) throw problem('cancelled');
   const params = new URLSearchParams({ origin: location.origin, projectId, base: base || 'https://example.org/data/' });
+  if (graphSlot !== undefined) {
+    if (!/^[\w-]{1,80}$/.test(graphSlot)) throw problem('project');
+    params.set('graphSlot', graphSlot);
+    if (rowNumber) params.set('rowNumber', '1');
+  }
   if (restore) params.set('restore', '1');
   if (iframe) params.set('inline', '1');
   const url = origin + '/load-helper?' + params;
@@ -653,6 +658,7 @@ export function approval({ projectId, port, iframe, base, files = [], signal, re
       const data = event.data;
       if (!isObject(data)) return;
       if (event.source !== popup || event.origin !== origin || data?.projectId !== projectId) return;
+      if (graphSlot && data.graphSlot !== graphSlot) return finish('offline');
       if (data.type === 'axioth:load-ready') {
         ready = true;
         if (!restore && files.length) popup.postMessage({ type: 'axioth:load-files', projectId, files }, origin);

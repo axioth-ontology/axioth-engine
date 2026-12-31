@@ -35,7 +35,9 @@ const el=id=>document.getElementById(id);
 const params=new URLSearchParams(location.search),origin=params.get('origin'),projectId=params.get('projectId');
 const embedded=${Boolean(parentOrigin)};
 const peer=embedded?(window.parent===window?null:window.parent):window.opener, show=text=>el('result').textContent=text;
-el('identity').textContent=origin+' · '+projectId;
+const graphSlot=params.get('graphSlot')||undefined, rowNumber=params.get('rowNumber')==='1';
+el('identity').textContent=origin+' · '+projectId+(graphSlot?' · 별도 그래프 '+graphSlot+(rowNumber?' · 임시 행 번호 사용':''):'');
+if(graphSlot){el('sample').disabled=true;el('sample').parentElement.hidden=true;}
 el('base').value=params.get('base')||'';
 el('remote').style.display='none';
 let remote,ticket,files=[],revision=0;
@@ -74,7 +76,7 @@ async function send(action){
   show(action==='restore'?'그래프와 색인을 복원하고 있습니다. 대용량은 몇 분 걸릴 수 있습니다…':action==='check'?'저장한 연결과 매핑을 점검하고 있습니다…':'승인 중…');
   try{
     const body=action==='restore'?{}:action==='approve'?{ticket}:{files,base:el('base').value,sample:el('sample').checked,emptyAsNull:el('empty').checked};
-    const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,action,...body})});
+    const res=await fetch('/load-helper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin,projectId,graphSlot,...(action==='check'&&rowNumber?{rowNumber:true}:{}),action,...body})});
     const data=await res.json();
     if(!res.ok){el('check').hidden=false;show(errors[data.error]||'점검을 다시 실행하세요.');el('approve').hidden=true;return}
     if(action==='check'){
@@ -86,7 +88,7 @@ async function send(action){
       el('preview').textContent=data.tables.join(', ')+'\\n'+files.map(f=>f.path+(f.kind==='mapping'?'\\n'+f.text:'')).join('\\n');
       el('approve').hidden=false;
     }else{
-      peer.postMessage({type:'axioth:load-approved',projectId,...data},origin);
+      peer.postMessage({type:'axioth:load-approved',projectId,...(graphSlot?{graphSlot}:{}),...data},origin);
       show('Workspace에서 진행 상황을 확인하세요.');el('approve').hidden=true;
       if(!embedded)setTimeout(()=>window.close(),500);
     }
@@ -102,7 +104,7 @@ if(params.get('restore')==='1'){
   el('check').textContent='저장한 그래프 조회 승인';
   el('check').onclick=()=>send('restore');
 }
-if(peer)peer.postMessage({type:'axioth:load-ready',projectId},origin);
+if(peer)peer.postMessage({type:'axioth:load-ready',projectId,...(graphSlot?{graphSlot}:{})},origin);
 else{el('check').disabled=true;show('Workspace에서 이 창을 다시 여세요.')}
 </script></html>`, { headers: {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',

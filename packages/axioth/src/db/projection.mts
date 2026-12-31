@@ -35,6 +35,10 @@ export function projection(my: boolean, catalog: DbTable[], step: PlanStep) {
   }
   const kinds: string[] = [];
   const fields = step.columns.map((c,i) => {
+    if (c === 'row_number() OVER ()') {
+      kinds.push('integer');
+      return (my ? 'ROW_NUMBER() OVER ()' : 'ROW_NUMBER() OVER (ORDER BY (SELECT NULL))') + ' AS c' + i;
+    }
     if (c === '1') { kinds.push('integer'); return '1 AS c0'; }
     const dot = c.indexOf('.');
     const { ref, type } = column(c.slice(0,dot), c.slice(dot+1));

@@ -91,8 +91,12 @@ jobs:
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
           AXIOTH_FIXTURE_MYSQL: ${{ job.services.mysql.ports[3306] }}
           AXIOTH_FIXTURE_PASSWORD: ci-reader-only
+          AXIOTH_FIXTURE_BULK: '1'
         run: |
           { cat docker/fixture.sql
+            echo "CREATE TABLE bulk_rows(id INT PRIMARY KEY, label VARCHAR(320), private_note VARCHAR(40));"
+            echo "SET SESSION cte_max_recursion_depth=13000;"
+            echo "INSERT INTO bulk_rows WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<12001) SELECT n,REPEAT('abc',88),'never-read' FROM seq;"
             echo "CREATE USER 'reader'@'%' IDENTIFIED BY 'ci-reader-only'; GRANT SELECT ON fixture.* TO 'reader'@'%';"
           } | docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot fixture'
           node --test packages/axioth/test/drivers.test.mjs
