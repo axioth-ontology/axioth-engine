@@ -20,6 +20,18 @@ jobs:
     timeout-minutes: 15
     # axioth db의 통합 테스트가 붙는 임시 PostgreSQL. 이 작업이 끝나면 사라지고, 비밀번호는 여기에서만 쓴다.
     services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: fixture
+          MYSQL_ROOT_PASSWORD: ci-only-not-a-secret
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 18
       postgres:
         image: postgres:16-alpine
         env:
@@ -74,6 +86,16 @@ jobs:
         run: pnpm run typecheck
       - name: 린트
         run: pnpm run lint
+      - name: MySQL read-only fixture
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          AXIOTH_FIXTURE_MYSQL: ${{ job.services.mysql.ports[3306] }}
+          AXIOTH_FIXTURE_PASSWORD: ci-reader-only
+        run: |
+          { cat docker/fixture.sql
+            echo "CREATE USER 'reader'@'%' IDENTIFIED BY 'ci-reader-only'; GRANT SELECT ON fixture.* TO 'reader'@'%';"
+          } | docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot fixture'
+          node --test packages/axioth/test/drivers.test.mjs
       - name: 테스트 (core, CLI, PostgreSQL, W3C R2RML)
         run: pnpm test
       # 적재본을 만들어 쓰는 시험을 디스크 저장소로 한 번 더: 명령, serve, MCP, 질문 실행, 내보내기가 같은 답을 내야 한다.

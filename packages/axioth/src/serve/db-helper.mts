@@ -12,12 +12,12 @@ import { helperPage } from './db-page.mjs';
 export const dbPlatform = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac'
   : process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP ? 'wsl' : 'linux';
 
-function connection({ host, port, user, database, password, ssl }: Record<string, unknown>, localHost?: string): Connection {
-  if (typeof host !== 'string' || !/^[a-zA-Z0-9.:-]{1,253}$/.test(host) ||
+function connection({ driver = 'postgres', host, port, user, database, password, ssl }: Record<string, unknown>, localHost?: string): Connection {
+  if ((driver !== 'postgres' && driver !== 'mysql' && driver !== 'sqlserver') || typeof host !== 'string' || !/^[a-zA-Z0-9.:-]{1,253}$/.test(host) ||
       typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535 ||
       !valid(user) || !valid(database) || !valid(password) ||
       !(ssl === 'verify-full' || (ssl === 'disable' && (localHost ? host === localHost : ['localhost', '127.0.0.1', '::1'].includes(host))))) throw new Error('fields');
-  return { host, port, user, database, password, ssl };
+  return { driver, host, port, user, database, password, ssl };
 }
 
 export function dbHelper({ gate, port, db, vault = databaseVault() }: HelperOptions) {
@@ -51,7 +51,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }: HelperOpti
       if (action === 'options') {
         let saved, locked = false;
         try { saved = await vault.load(key); } catch { locked = true; }
-        return reply({ platform: vault.localHost ? 'docker' : dbPlatform, localHost: vault.localHost, secure: vault.secure, saved: saved && describe(saved), locked, cli: db || null });
+        return reply({ platform: vault.localHost ? 'docker' : dbPlatform, localHost: vault.localHost, secure: vault.secure, savedDriver: saved?.driver ?? 'postgres', saved: saved && describe(saved), locked, cli: db || null });
       }
       if (action === 'forget') {
         await vault.forget(key);
@@ -60,7 +60,7 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }: HelperOpti
       if (action === 'test') {
         const conn = input.source === 'saved' ? await vault.load(key)
           : input.source === 'cli' && db ? await resolveConnection(db) : connection(input, vault.localHost);
-        if (!conn) return reply({ error: 'missing' }, 400);
+        if (!conn || (input.driver && input.driver !== (conn.driver ?? 'postgres'))) return reply({ error: 'missing' }, 400);
         const session = await openReadOnly(conn);
         try {
           const role = await inspect(session);
@@ -77,10 +77,11 @@ export function dbHelper({ gate, port, db, vault = databaseVault() }: HelperOpti
       if (action !== 'approve' || entry?.key !== key) return reply({ error: 'expired' }, 403);
       tested.delete(ticket);
       if (input.save === true) await vault.save(key, entry.conn);
-      return reply(gate.database(origin, projectId, entry.conn, input.sample === true));
+      return reply({ ...gate.database(origin, projectId, entry.conn, input.sample === true), driver: entry.conn.driver ?? 'postgres' });
     } catch (e) {
       const code = e && typeof e === 'object' && 'code' in e ? e.code : undefined;
-      const error = action !== 'test' ? 'storage' : code === '28P01' ? 'password' : code === '3D000' ? 'database' : 'connection';
+      if (code === 'role') return reply({ error: 'role' }, 403);
+      const error = action !== 'test' ? 'storage' : ['28P01', 'ER_ACCESS_DENIED_ERROR', 'ELOGIN'].includes(String(code)) ? 'password' : code === '3D000' ? 'database' : 'connection';
       return reply({ error }, 400);
     } finally { busy--; }
   };

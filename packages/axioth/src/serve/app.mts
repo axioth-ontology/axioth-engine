@@ -175,7 +175,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
     } },
     'GET /v1/db/schema': { scope: 'db:schema', run: (_input, url, { session: auth }) => withDb(auth.database, async (session) => {
       const schema = await readSchema(session, { schemas: url.searchParams.getAll('schema'), tables: url.searchParams.getAll('table') });
-      if (auth.database) schema.database = 'PostgreSQL';
+      if (auth.database) schema.database = session.adapter?.label ?? 'PostgreSQL';
       const ddl = schemaDdl(schema);
       // 표 구조 화면이 받는 한도를 넘는지도 함께 알려 준다. 넘으면 페이지가 스키마나 테이블을 고르게 한다.
       return { schema, ddl, problems: schemaProblems(schema, ddl), limits: DDL_LIMITS };
@@ -186,15 +186,19 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
       if (typeof rows !== 'number' || !Number.isInteger(rows) || rows < 1 || rows > SAMPLE.max) throw { status: 400, error: 'rows', max: SAMPLE.max };
       const mask = input.mask ?? [];
       if (!Array.isArray(mask) || mask.some((m) => typeof m !== 'string')) throw { status: 400, error: 'mask' };
-      const s = await readSample(session, input.table, { rows, mask });
+      const columns = input.columns;
+      if (columns !== undefined && (!Array.isArray(columns) || !columns.length || new Set(columns).size !== columns.length ||
+          columns.some(c => typeof c !== 'string' || !c))) throw { status: 400, error: 'columns' };
+      const s = await readSample(session, input.table, { rows, mask, select: columns, probe: !!columns });
       let i: number;
       const all = s.rows.map((r) => (i = 0, s.columns.map((c) => (c.hidden ? null : r[i++]))));
       // 응답의 크기를 묶는다: 넘치면 들어가는 행까지만 싣고 잘렸다고 알린다.
       const kept = [];
       let bytes = 0;
-      for (const row of all) { bytes += Buffer.byteLength(JSON.stringify(row)) + 1; if (bytes > MAX_SAMPLE_BYTES) break; kept.push(row); }
+      for (const row of all.slice(0, rows)) { bytes += Buffer.byteLength(JSON.stringify(row)) + 1; if (bytes > MAX_SAMPLE_BYTES) break; kept.push(row); }
       return { table: `${s.schema}.${s.name}`, asOf: s.asOf, columns: s.columns.map(({ name, type, hidden }) => ({ name, type, ...(hidden ? { hidden } : {}) })),
-        rows: kept, ...(kept.length < all.length ? { truncated: true, maxBytes: MAX_SAMPLE_BYTES } : {}) };
+        rows: kept, ...((columns || kept.length < all.length) && { truncated: kept.length < all.length }),
+        ...(bytes > MAX_SAMPLE_BYTES && { maxBytes: MAX_SAMPLE_BYTES }) };
     }) },
     // LLM 실행. 켜지 않았으면 표에 넣지 않는다: 토큰이 있든 없든 없는 주소(404)다.
     // 그래프와 이어지지 않는다: 이 세 주소는 graph도 withDb도 부르지 않고, 답은 { status, body }로 runner가 정한다(raw).
@@ -264,7 +268,7 @@ export function createApp({ desktop, port, version, gate, graph, dir, root, proj
           // remember: 이 프로그램이 llm:run 연결을 기억할 수 있다(--llm으로 띄웠을 때만).
           const base = { name: 'axioth', version, api: 1, ...(llm ? { remember: REMEMBER_VERSION } : {}) };
           if (!session && known && helper && (autoDiscover || url.searchParams.get('localLoad') === '1' || url.searchParams.get('dbPlatform') === dbPlatform)) {
-            Object.assign(base, { localLoad: true, dbHelper: true, dbInline: true, loadInline: Boolean(desktop?.vault), dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
+            Object.assign(base, { localLoad: true, dbHelper: true, drivers: ['postgres', 'mysql', 'sqlserver'], dbInline: true, loadInline: Boolean(desktop?.vault), dbBackground: Boolean(desktop?.background), dbDesktop: Boolean(desktop && !desktop.vault), dbPlatform: desktop?.vault ? 'docker' : dbPlatform });
           }
           if (known && desktop?.secret && desktop.until! >= Date.now()) Object.assign(base, { launch: desktop.client, cancelled: desktop.cancelled });
           if (!session) return reply(200, base);

@@ -33,6 +33,8 @@ type Get = (column: string) => Cell | null;
 type Read = (index: number) => Cell | null;
 type Bound = (read: Read, skip?: Skip) => Term | null;
 export interface PlanStep {
+  // Dialects other than PostgreSQL compile from identifiers only, never from SQL text.
+  relation?: { table: string; parent?: string; joins?: { child: string; parent: string }[]; limit?: number };
   joinStep?: boolean;
   classStep?: boolean;
   map: string;
@@ -381,6 +383,7 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
       graphs: pom.graphs.map((g) => main.bind(g, 't')),
     }));
     steps.push({
+      ...('table' in tm.logical && { relation: { table: tm.logical.table, limit: limitRows } }),
       classStep: tm.subject.classes.length > 0, map: tm.name, sql: main.sql(), columns: main.columns(), views: 'sql' in tm.logical ? [tm.logical.sql] : [],
       quads(row, kinds, skip, emptyAsNull) {
         const read = reader(row, kinds, emptyAsNull);
@@ -413,6 +416,9 @@ export function planR2rml(mapping: Mapping, { base, only = [], limitRows, graphs
         const predicates = pom.predicates.map((p) => join.bind(p, 'child'));
         const object = join.bind(stripGraphs(parent.subject), 'parent');
         steps.push({
+          ...('table' in tm.logical && 'table' in parent.logical && {
+            relation: { table: tm.logical.table, parent: parent.logical.table, joins: o.joins, limit: limitRows },
+          }),
           joinStep: true, map: tm.name, sql: join.sql(), columns: join.columns(), views: [tm.logical, parent.logical].filter((l) => 'sql' in l).map((l) => l.sql),
           quads(row, kinds, _skip, emptyAsNull) {
             const read = reader(row, kinds, emptyAsNull);

@@ -7,7 +7,9 @@ import type { ReadOnlySession } from '../db/session.mjs';
 import type { LoadProgress } from './progress.mjs';
 import { IncompleteLoad } from './coverage.mjs';
 
-type Session = Pick<ReadOnlySession, 'query' | 'queryText' | 'reassert'>;
+import { catalog } from '../db/catalog.mjs';
+import { projection } from '../db/projection.mjs';
+type Session = Pick<ReadOnlySession, 'adapter' | 'query' | 'queryText' | 'reassert'>;
 interface RunOptions {
   progress?: LoadProgress;
   stage?: (name: string) => void;
@@ -48,6 +50,18 @@ export async function pin(session: Session) {
  * @returns {Promise<string[][]>} 단계마다 열의 종류
  */
 export async function checkPlan(session: Session, steps: readonly PlanStep[]): Promise<string[][]> {
+  const db = session.adapter;
+  if (db) {
+    const tables = await catalog(db);
+    const kinds = [];
+    for (const step of steps) {
+      const compiled = projection(db.my,tables,step);
+      await db.read('SELECT 1 FROM (' + compiled.sql + ') AS checked WHERE 1=0');
+      step.sql = compiled.sql;
+      kinds.push(compiled.kinds);
+    }
+    return kinds;
+  }
   const kinds = [];
   const seen = new Set<string>();
   for (const step of steps) {
@@ -83,7 +97,7 @@ export async function checkPlan(session: Session, steps: readonly PlanStep[]): P
  */
 export async function runPlan(session: Session, steps: readonly PlanStep[], write: (text: string) => unknown, { progress, stage, checkRow, batch = BATCH, line = quadLine, signal, emptyAsNull = false }: RunOptions = {}) {
   const kinds = await checkPlan(session, steps);
-  if (progress) {
+  if (progress && !session.adapter) {
     stage?.('count');
     const sources = steps.filter(step => !step.joinStep);
     progress.tableCount = sources.length;
@@ -112,13 +126,26 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
     stage?.(step.joinStep ? 'join' : 'read');
     const count = { map: step.map, rows: 0, quads: 0 };
     const skipped = new Map<string, Skipped>();
-    await pin(session);
-    await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
+    const stream = session.adapter?.stream(step.sql)[Symbol.asyncIterator]();
+    if (!stream) {
+      await pin(session);
+      await session.query(`DECLARE axioth_rows NO SCROLL CURSOR FOR\n${step.sql}`);
+    }
     for (;;) {
       signal?.throwIfAborted();
       // 묶음마다 다시 건다: 앞 묶음의 행에서 불린 함수가 제한을 풀었어도 이 묶음은 제한 안에서 돈다.
-      await pin(session);
-      const { rows } = await session.queryText(`FETCH FORWARD ${Number(batch)} FROM axioth_rows`);
+      let rows: (string | null)[][];
+      if (stream) {
+        rows = [];
+        while (rows.length < batch) {
+          const next = await stream.next();
+          if (next.done) break;
+          rows.push(next.value);
+        }
+      } else {
+        await pin(session);
+        rows = (await session.queryText(`FETCH FORWARD ${Number(batch)} FROM axioth_rows`)).rows;
+      }
       if (!rows.length) break;
       const before = count.quads;
       let text = '';
@@ -155,7 +182,7 @@ export async function runPlan(session: Session, steps: readonly PlanStep[], writ
       progress?.batch(Boolean(step.joinStep), rows.length, count.quads - before);
       if (rows.length < batch) break;
     }
-    await session.query('CLOSE axioth_rows');
+    if (!stream) await session.query('CLOSE axioth_rows');
     counts.push({ ...count, ...(skipped.size ? { skipped: [...skipped.values()] } : {}) });
   }
   return counts;

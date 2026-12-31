@@ -58,7 +58,13 @@ const lazyPackages: Plugin = {
 function packageOf(file: string) {
   for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
     const at = path.join(dir, 'package.json');
-    if (existsSync(at) && readJson(at).name) return dir;
+    if (existsSync(at) && readJson(at).name) {
+      // Some packages repeat name and version in dist/commonjs without the license.
+      const root = path.resolve(dir, "../..");
+      const manifest = path.join(root, "package.json");
+      if (path.basename(path.dirname(dir)) === "dist" && existsSync(manifest) && readJson(manifest).name === readJson(at).name) return root;
+      return dir;
+    }
   }
   throw new Error(`어느 패키지의 파일인지 모릅니다: ${file}`);
 }

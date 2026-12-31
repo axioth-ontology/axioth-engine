@@ -66,7 +66,7 @@ window.addEventListener('message',e=>{
   el('remote').hidden=false;el('remote').style.display='block';
   el('remote').append(' ('+remote.map(f=>f.path).join(', ')+')');
 });
-const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'지원하지 않는 SQL입니다. 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열 이름과 SELECT 권한을 확인하세요. 검색 경로 밖에서 표 이름이 겹치면 스키마를 지정하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
+const errors={storage:'Docker 디스크 공간과 쓰기 권한을 확인하세요.',incomplete:'적재본이 불완전하거나 손상되어 복원할 수 없습니다.',no_load:'이 프로젝트에서 복원할 수 있는 그래프가 없습니다.',missing:'Workspace에서 같은 프로젝트에 DB를 연결하고 저장하세요.',mapping:'매핑과 온톨로지 파일 형식을 확인하세요.',unsafe:'MySQL과 SQL Server는 rr:tableName만 지원합니다. PostgreSQL은 단일 SELECT와 허용된 내장 함수만 사용하세요.',schema:'테이블·열이 바뀌었다면 다시 선택하세요. SELECT 권한을 확인하세요. 검색 경로 밖에서 표 이름이 겹치면 스키마를 지정하세요.',role:'쓰기 권한이 없는 읽기 전용 계정으로 연결하세요.',connection:'저장한 DB 연결을 다시 확인하세요.',busy:'다른 점검이 끝난 뒤 다시 시도하세요.',expired:'승인이 만료됐습니다. 다시 점검하세요.',too_large:'파일을 합해 4MB 이내로 선택하세요.',input:'기준 IRI와 매핑 파일을 확인하세요.'};
 async function send(action){
   if(el('fields').disabled)return;
   el('fields').disabled=el('check').disabled=el('approve').disabled=true;

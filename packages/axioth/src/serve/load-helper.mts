@@ -31,7 +31,7 @@ const allowed = (gate: Gate, origin: unknown, projectId: unknown) => typeof orig
 
 async function checkRole(session: ReadOnlySession) {
   if ((await inspect(session)).warnings.length) throw new Error('role');
-  await session.query('SET LOCAL standard_conforming_strings = on');
+  if (!session.adapter) await session.query('SET LOCAL standard_conforming_strings = on');
 }
 
 // Only the local page can create a ticket. No paths or SQL are accepted by the
@@ -117,9 +117,12 @@ export function loadHelper({ gate, port, db, vault }: HelperOptions & { vault: D
         error = 'role';
         await checkRole(session);
         error = 'schema';
-        const resolved = await qualifyTables(session, steps, references);
+        if (session.adapter && prepared.queries) return fail('unsafe');
+        const resolved = session.adapter ? [] : await qualifyTables(session, steps, references);
         if (resolved.length) prepared.tables = [...new Set([...prepared.tables.filter(t => t.includes('.')), ...resolved])];
         await checkPlan(session, steps);
+        if (session.adapter) prepared.tables = [...new Set(steps.flatMap(s => s.relation?.parent ?
+          [s.relation.table, s.relation.parent] : [s.relation!.table]))];
       } finally { await session.close(); }
       const id = randomBytes(32).toString('base64url');
       if (tickets.size >= 8) tickets.delete(tickets.keys().next().value!);
