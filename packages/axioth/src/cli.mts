@@ -6,6 +6,7 @@ import { screen } from './screen.mjs';
 
 /** Local commands. */
 const LOCAL = {
+  init: () => import('./commands/init.mjs'),
   cq: () => import('./commands/cq.mjs'),
   db: () => import('./commands/db.mjs'),
   r2rml: () => import('./commands/r2rml.mjs'),

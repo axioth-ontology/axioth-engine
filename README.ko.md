@@ -20,17 +20,37 @@ Windows에서는 PowerShell에서 실행한다.
 irm https://workspace.axioth.com/install.ps1 | iex
 ```
 
-새 터미널을 열어 `axioth --version`으로 확인한다. 새 판은 같은 명령을 다시 실행해 받는다. npm에는 없다.
+새 터미널을 열어 `axioth --version`으로 확인한다. 새 판은 같은 명령을 다시 실행해 받는다.
 
-### 소스에서 빌드하기
+### npm으로 설치하기
 
-Git과 [pnpm](https://pnpm.io/installation)도 필요하다.
+Node.js 22 이상과 npm이 필요하다. 레지스트리에는 아직 공개하지 않았다. 받은 패키지 파일이 있는 폴더에서 실행한다. 설치 중 Docker나 서비스를 실행하지 않는다.
 
 ```sh
-git clone https://github.com/axioth-ontology/axioth-engine.git && cd axioth-engine && pnpm install && pnpm run build:cli && npm install -g ./dist/cli/axioth-cli.tar.gz
+npm install -g --offline --ignore-scripts ./axioth-engine-0.1.0.tgz
+axioth --version
 ```
 
-새 판은 그 폴더에서 `git pull`을 한 뒤 `cd` 다음의 명령을 다시 실행해 받는다.
+또는 공개 GitHub 소스에서 빌드한다. Git과 pnpm 10.33.0도 필요하다.
+
+```sh
+git clone https://github.com/axioth-ontology/axioth-engine.git
+cd axioth-engine
+pnpm install --frozen-lockfile
+pnpm run pack:cli
+npm install -g --offline --ignore-scripts ./dist/cli/axioth-engine-0.1.0.tgz
+```
+
+업데이트는 새 파일로 설치 명령을 반복한다. 소스에서는 먼저 `git pull --ff-only` 후 의존성 설치부터 반복한다. `npm uninstall -g axioth-engine`은 CLI만 제거한다. 다른 설치본과 명령이 겹치면 `axioth --version`과 실행 경로를 확인한다.
+
+Workspace DB를 처음 연결할 때만 Docker Desktop(Linux 컨테이너) 또는 Docker Engine과 Compose 플러그인이 필요하다. 예시 출처를 실제 Workspace 출처로 바꾼다.
+
+```sh
+axioth init
+axioth init --origin https://workspace.example.org --start
+```
+
+첫 명령은 점검만 한다. 두 번째는 새 `axioth-db` 폴더에 Workspace와 같은 [Compose 구성](docker/README.md)을 만들고 시작한다. 설정만 하려면 `--start`를 뺀다. 포트 충돌 시 `--port 17895` 등을 지정한다. 기존 설치는 원래 폴더와 프로젝트를 유지한다. npm 업데이트·제거는 Docker에 영향을 주지 않는다. 원래 폴더에서 `docker compose down`으로 중지하고 볼륨을 보존한다. `-v`를 붙이지 않는다.
 
 ## 해 보기
 

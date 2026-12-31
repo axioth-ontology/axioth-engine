@@ -147,6 +147,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build:cli
           diff -r dist/cli "$GITHUB_WORKSPACE/dist/cli"
+      - run: pnpm run pack:cli
       - uses: actions/upload-artifact@v4
         with:
           name: axioth-cli
@@ -182,6 +183,25 @@ jobs:
         with:
           name: axioth-cli
           path: dist/cli
+      - name: Offline global npm install
+        run: |
+          prefix="$RUNNER_TEMP/npm-cli"
+          npm install -g --prefix "$prefix" --offline --ignore-scripts dist/cli/axioth-engine-*.tgz
+          if [ "$RUNNER_OS" = Windows ]; then prefix=$(cygpath -u "$prefix"); fi
+          export PATH="$prefix/bin:$prefix:$PATH"
+          cd "$RUNNER_TEMP"
+          axioth --version
+          axioth init --help
+          if axioth init --origin https://example.org/path; then exit 1; fi
+          if [ "$RUNNER_OS" = Linux ] && [ "${{ matrix.node }}" = 24 ]; then
+            axioth init --origin https://example.org --project npm-ci --start
+            cd axioth-db
+            trap 'docker compose down -v' EXIT
+            cmp compose.yaml "$GITHUB_WORKSPACE/docker/compose.yaml"
+            cmp axioth-cli.tar.gz "$GITHUB_WORKSPACE/dist/cli/axioth-cli.tar.gz"
+            curl --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 -fsS -H 'Origin: https://example.org' \
+              'http://127.0.0.1:17894/v1/status?localLoad=1' | grep -q '"dbPlatform":"docker"'
+          fi
       # 이 작업에서만 쓰는 PostgreSQL. 비밀번호도 여기에서만 쓴다.
       - name: PostgreSQL 띄우기
         run: |

@@ -118,7 +118,7 @@ export function tar(files: {name: string, data: Uint8Array, mode?: number}[]) {
 }
 
 /** @param {{ out: string }} options @returns {Promise<{ version: string, commit: string, file: string, sha256: string, bytes: number, node: string }>} */
-export async function dist({ out }: {out: string}) {
+export async function dist({ out, npm }: {out: string, npm?: boolean}) {
   const pkg = readJson(path.join(CLI, 'package.json'));
   const commit = await repoCommit();
   if (!commit) throw new Error('커밋을 알 수 없습니다. git 저장소에서 만드세요.');
@@ -158,6 +158,25 @@ export async function dist({ out }: {out: string}) {
     writeFileSync(path.join(out, NAME), gz);
     writeFileSync(path.join(out, NAME + '.sha256'), `${sha256}  ${NAME}\n`);
     writeFileSync(path.join(out, 'axioth-cli.json'), JSON.stringify(about, null, 2) + '\n');
+    if (npm) {
+      const stage = mkdtempSync(path.join(out, 'npm-'));
+      try {
+        for (const file of ['lib', 'bin', 'LICENSE', 'THIRD-PARTY-NOTICES.txt'])
+          cpSync(path.join(work, file), path.join(stage, file), { recursive: true });
+        mkdirSync(path.join(stage, 'docker'));
+        for (const file of ['compose.yaml', 'Dockerfile', '.dockerignore'])
+          cpSync(path.join(ROOT, 'docker', file), path.join(stage, 'docker', file));
+        writeFileSync(path.join(stage, 'docker', NAME), gz);
+        const manifest = readJson(path.join(work, 'package.json'));
+        writeFileSync(path.join(stage, 'package.json'), JSON.stringify({
+          ...manifest, name: 'axioth-engine', private: false,
+          repository: 'https://github.com/axioth-ontology/axioth-engine.git',
+          files: ['bin', 'lib', 'docker', 'THIRD-PARTY-NOTICES.txt'],
+        }, null, 2));
+        const { execFileSync } = await import('node:child_process');
+        execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', '..'], { cwd: stage, stdio: 'inherit', shell: process.platform === 'win32' });
+      } finally { rmSync(stage, { recursive: true, force: true }); }
+    }
     return { ...about, files: files.length, unpacked: files.reduce((n, f) => n + f.data.length, 0), packages: legal.list.length };
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -167,7 +186,7 @@ export async function dist({ out }: {out: string}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const i = process.argv.indexOf('--out');
   const out = path.resolve(i > 0 ? process.argv[i + 1] : path.join(ROOT, 'dist/cli'));
-  const r = await dist({ out });
+  const r = await dist({ out, npm: process.argv.includes('--npm') });
   const mb = (n: number) => (n / 1e6).toFixed(2) + ' MB';
   console.log(`${path.join(out, r.file)}\n  axioth ${r.version}\n  sha256 ${r.sha256}\n  ${mb(r.bytes)} (풀면 ${mb(r.unpacked)}, 파일 ${r.files}개, 묶은 패키지 ${r.packages}개)`);
 }
